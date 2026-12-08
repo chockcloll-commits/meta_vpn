@@ -4,11 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Meta VPN</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
-<!-- BUG 11 — the Material Symbols icon font is bundled locally (www/fonts);
-     no Google Fonts icon CDN is loaded, so icons render offline from first launch. -->
+<!-- BUG 14 — text fonts are bundled locally (www/fonts); the Google Fonts
+     links are gone, so first launch never waits on the network for text. -->
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
 /* Design tokens from the Stitch export (DESIGN.md), bound to CSS variables so
@@ -138,15 +135,16 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 <!-- ================= SPLASH (WISH 5) ================= -->
 <div id="splash" role="status" aria-label="Meta VPN">
   <div class="relative flex items-center justify-center">
+    <span class="mv-splash-glow"></span>
     <span class="mv-splash-ring"></span>
     <span class="mv-splash-ring" style="animation-delay: 0.6s"></span>
-    <svg viewBox="0 0 24 24" class="mv-splash-logo w-24 h-24" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#ffffff"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" style="stroke: var(--mv-primary-container)" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 48 48" class="mv-splash-logo w-24 h-24 relative" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-splash" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-splash)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
   </div>
   <div class="text-center">
     <div class="font-headline-md text-[28px] font-bold tracking-tight leading-none">Meta VPN</div>
     <div class="text-[13px] text-white/80 mt-2">اینترنت آزاد، امن و پرسرعت</div>
   </div>
-  <div class="flex items-center gap-1.5 mt-2">
+  <div class="flex items-center gap-1.5 mt-3">
     <span class="mv-splash-dot"></span><span class="mv-splash-dot"></span><span class="mv-splash-dot"></span>
   </div>
 </div>
@@ -159,7 +157,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <div class="relative flex items-center justify-center w-24 h-24">
         <span class="absolute w-24 h-24 rounded-full bg-[var(--mv-primary-container)]/15"></span>
         <span class="absolute w-[76px] h-[76px] rounded-full bg-[var(--mv-primary-container)]/15"></span>
-        <svg viewBox="0 0 24 24" class="w-16 h-16 mv-logo relative" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg viewBox="0 0 48 48" class="w-16 h-16 mv-logo relative" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-login" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-login)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
       </div>
       <h1 class="font-headline-md text-[26px] font-bold text-[#131e1a] dark:text-white mt-4">Meta VPN</h1>
       <p class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400 mt-1.5">اینترنت آزاد، امن و پرسرعت — در یک لمس</p>
@@ -224,7 +222,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <span class="material-symbols-outlined text-[20px]">person</span>
       </button>
       <div class="flex items-center gap-2">
-        <span class="material-symbols-outlined text-[var(--mv-primary)] text-[20px]">shield</span>
+        <svg viewBox="0 0 48 48" class="w-5 h-5 shrink-0 text-[var(--mv-primary)]" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-home" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-home)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
         <!-- FIX: header was "Home" in English in the Stitch export -->
         <h1 class="font-title-md text-[17px] font-semibold text-[#131e1a] dark:text-white tracking-wide">صفحه اصلی</h1>
       </div>
@@ -305,9 +303,9 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <!-- FIX: the Stitch server list showed a broken "img" placeholder here.
-             Replaced with a proper inline Meta wordmark (shield + Meta). -->
+             Replaced with a proper inline Meta wordmark (M mark + Meta). -->
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-servers" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-servers)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">سرورها</span>
@@ -399,7 +397,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-settings" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-settings)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Home" in English in the Stitch export -->
@@ -439,11 +437,11 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
                  JS wires [data-accent-btn]; the check mark moves to the active one. -->
             <div class="flex items-center gap-2.5" id="accent-picker">
               <button type="button" data-accent-btn="mint" aria-label="سبز نعنایی" class="w-7 h-7 rounded-full bg-[#2dbe8c] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px]">check</span></button>
-              <button type="button" data-accent-btn="blue" aria-label="آبی" class="w-7 h-7 rounded-full bg-[#2563eb] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
-              <button type="button" data-accent-btn="violet" aria-label="بنفش" class="w-7 h-7 rounded-full bg-[#7c3aed] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
-              <button type="button" data-accent-btn="orange" aria-label="نارنجی" class="w-7 h-7 rounded-full bg-[#ea580c] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
-              <button type="button" data-accent-btn="rose" aria-label="صورتی" class="w-7 h-7 rounded-full bg-[#e11d48] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
-              <button type="button" data-accent-btn="teal" aria-label="فیروزه‌ای" class="w-7 h-7 rounded-full bg-[#0d9488] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="blue" aria-label="آبی" class="w-7 h-7 rounded-full bg-[#3b82f6] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="violet" aria-label="بنفش" class="w-7 h-7 rounded-full bg-[#8b5cf6] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="orange" aria-label="نارنجی" class="w-7 h-7 rounded-full bg-[#f97316] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="rose" aria-label="صورتی" class="w-7 h-7 rounded-full bg-[#f43f5e] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="teal" aria-label="فیروزه‌ای" class="w-7 h-7 rounded-full bg-[#14b8a6] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
             </div>
           </div>
         </div>
@@ -608,7 +606,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-profile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-profile)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Profile" in English in the Stitch export -->
@@ -767,7 +765,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 <nav id="bottom-nav" class="fixed bottom-0 w-full z-50 pb-safe px-5 pointer-events-none">
   <div class="pointer-events-auto mx-auto mb-3 max-w-md h-16 rounded-2xl bg-white/90 dark:bg-[#111e1a]/85 backdrop-blur-2xl border border-[#bbcac0]/60 dark:border-white/[0.08] shadow-[0_8px_32px_rgba(19,30,26,0.08)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex items-center justify-around px-2">
     <a href="#" data-nav="home" class="nav-item active flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[var(--mv-primary)] font-semibold">
-      <span class="material-symbols-outlined text-[22px]">shield</span>
+      <svg viewBox="0 0 24 24" class="w-[22px] h-[22px]" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
       <span class="font-label-sm text-[10px]">صفحه اصلی</span>
     </a>
     <a href="#" data-nav="servers" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[#6c7a72] dark:text-slate-400 hover:text-[#131e1a] dark:hover:text-slate-200 transition-colors">

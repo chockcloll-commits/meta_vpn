@@ -155,8 +155,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector('[data-accent-btn="mint"]').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('accent picker restores mint', document.documentElement.dataset.accent === 'mint');
 
+  // REDO 18 — exactly one check mark is visible at a time (round 2 showed
+  // checks on ALL dots; run #9's mechanism is preserved, this asserts it).
+  const visibleChecks = () => [...document.querySelectorAll('.mv-accent-check')].filter((c) => !c.classList.contains('hidden'));
+  document.querySelector('[data-accent-btn="violet"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('exactly one accent check visible (violet active)', visibleChecks().length === 1
+    && visibleChecks()[0].closest('[data-accent-btn]').dataset.accentBtn === 'violet',
+    `visible: ${visibleChecks().length}`);
+  document.querySelector('[data-accent-btn="mint"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('exactly one accent check visible (mint active)', visibleChecks().length === 1
+    && visibleChecks()[0].closest('[data-accent-btn]').dataset.accentBtn === 'mint');
+
   // 15. WISH 5 — splash fades out; login flow works end to end
   check('splash hides after launch', document.getElementById('splash').classList.contains('mv-splash-hide'));
+  // REDO 15 — after the fade the splash leaves layout entirely (no ghosting).
+  await sleep(400);
+  check('splash is display:none after fade (bug #15)',
+    document.getElementById('splash').style.display === 'none',
+    `display: ${document.getElementById('splash').style.display || '(unset)'}`);
   document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('logout-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('logout shows login screen and hides bottom nav',
@@ -170,6 +186,55 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(1200);
   check('code verify signs in and shows home', document.getElementById('screen-home').classList.contains('active')
     && !document.getElementById('bottom-nav').classList.contains('hidden'));
+
+  // 16. REDO round 2 (items 14–19) — one item at a time, run #9 look preserved
+  // 14 — text fonts local, Tailwind Play CDN stays
+  check('no Google Fonts text links in index.html (bug #14)',
+    !html.includes('fonts.googleapis.com') && !html.includes('fonts.gstatic.com'));
+  check('Tailwind Play CDN stays in this round (no precompile)',
+    html.includes('cdn.tailwindcss.com'));
+  for (const f of ['vazirmatn-arabic.woff2', 'vazirmatn-latin.woff2', 'plus-jakarta-sans-latin.woff2']) {
+    const buf = fs.readFileSync(path.join(root, 'www', 'fonts', f));
+    check(`bundled text font ${f} is a woff2`, buf.length > 1000 && buf.slice(0, 4).toString() === 'wOF2', `${buf.length} bytes`);
+  }
+  check('@font-face for Vazirmatn + Plus Jakarta Sans with font-display: swap',
+    css.includes("font-family: 'Vazirmatn'") && css.includes("font-family: 'Plus Jakarta Sans'") && css.includes('font-display: swap'));
+  check('splash lasts 3s (bug #14)', appJs.includes('}, 3000);'));
+  // 15 — splash glow element present (layout + fade covered in section 15)
+  check('splash has glow element (bug #15)', document.querySelector('.mv-splash-glow') !== null);
+  // 17 — M mark everywhere, shield gone
+  check('6 M-mark gradients (splash, login, home header, 3 sub-headers)',
+    document.querySelectorAll('linearGradient[id^="mv-m-grad"]').length === 6,
+    `found ${document.querySelectorAll('linearGradient[id^="mv-m-grad"]').length}`);
+  check('no shield SVG path remains (item #17)', !html.includes('M12 2l8 3v6c0 5-3.5 9.4'));
+  check('no shield ligature remains',
+    [...document.querySelectorAll('.material-symbols-outlined')].every((el) => el.textContent.trim() !== 'shield'));
+  check('bottom-nav home tab uses inline home SVG',
+    document.querySelector('[data-nav="home"] svg') !== null);
+  // 18 — accent specificity + paler palettes + leftover greens
+  check('light accent selectors use :root[data-accent] (bug #18)',
+    ['blue', 'violet', 'orange', 'rose', 'teal'].every((a) => css.includes(`:root[data-accent="${a}"]`)));
+  check('no bare [data-accent] light selector remains',
+    !/^\[data-accent="/m.test(css));
+  check('paler light palettes (blue + violet)',
+    css.includes('--mv-primary: #2563eb; --mv-primary-container: #3b82f6;')
+    && css.includes('--mv-primary: #7c3aed; --mv-primary-container: #8b5cf6;'));
+  check('no hardcoded green on accent surfaces (bug #18 ext)',
+    !css.includes('rgba(0, 108, 76') && !css.includes('rgba(45, 190, 140'));
+  check('accent surfaces use accent tokens',
+    css.includes('color-mix(in srgb, var(--mv-primary-container) 8%, #ffffff)'));
+  const barCalls = (appJs.match(/applySystemBars\(\)/g) || []).length;
+  check('applySystemBars re-applied on accent change + splash hide (bugs #2/#18)',
+    barCalls >= 5, `${barCalls} occurrences`);
+  // 19 — rings modest bump only
+  check('connected rippling rings modest 68% (bug #19)',
+    css.includes('--mv-primary-container) 68%, transparent'));
+  check('no round-2 88% ring opacity', !css.includes(') 88%, transparent'));
+  // 16 — scroll hardening (layout verified separately in real Chromium)
+  check('explicit overflow-y: auto on html/body (bug #16)',
+    css.includes('overflow-x: hidden; overflow-y: auto;'));
+  check('no touch-action declaration that could break the chips row (bug #16)',
+    !/touch-action\s*:/.test(css));
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);
   process.exit(failures === 0 ? 0 : 1);

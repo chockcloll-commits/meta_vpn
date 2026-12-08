@@ -113,6 +113,11 @@ function applyAccent() {
     b.style.setProperty('--tw-ring-color', active ? 'var(--mv-primary)' : 'transparent');
   });
   try { localStorage.setItem('meta-vpn-accent', accent); } catch (e) { /* storage unavailable */ }
+  // BUG 18/BUG 2 — the accent changes the splash/bar colors too: repaint the
+  // system bars now, not only after the splash hides (init used to call
+  // applyTheme before applyAccent, so a saved non-mint accent left the bars
+  // mint until the splash timeout).
+  applySystemBars();
 }
 function setAccent(accent) {
   if (!ACCENT_NAMES[accent]) return;
@@ -693,13 +698,20 @@ function init() {
   // BUG 7 — version comes from APP_VERSION, one place for every screen.
   document.querySelectorAll('.mv-app-version').forEach((el) => { el.textContent = `نسخه ${APP_VERSION}`; });
   showScreen(state.loggedIn ? 'home' : 'login');
-  // Splash (WISH 5): fade out shortly after launch, then repaint the
+  // Splash (WISH 5 + BUG 14): 3s, fade out, then repaint the
   // system bars for the theme (they were mint while the splash showed).
   setTimeout(() => {
     const splash = document.getElementById('splash');
     if (splash) splash.classList.add('mv-splash-hide');
     applySystemBars();
-  }, 1100);
+    // BUG 15 — after the 0.5s fade, remove the splash from layout entirely
+    // so its texts can never ghost over the login/home texts; repaint the
+    // system bars once more now that the splash is fully gone.
+    setTimeout(() => {
+      if (splash) splash.style.display = 'none';
+      applySystemBars();
+    }, 600);
+  }, 3000);
 }
 
 if (typeof document !== 'undefined') {
