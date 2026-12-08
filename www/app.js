@@ -407,22 +407,27 @@ function normalizeHex(hex) {
   const c = hexToRgb(hex);
   return c ? rgbToHex(c.r, c.g, c.b) : null;
 }
-/* Item-24 surface formulas, identical to the preset blocks in styles.css:
-   light = a small % of the container over white; dark = a small % of the
-   primary over the dark base, so dark surfaces stay dark. They reference
-   the vars, so the generated custom palette re-tints them for free. */
-const CUSTOM_SURFACES_LIGHT = {
-  '--mv-surface': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
-  '--mv-surface-dim': 'color-mix(in srgb, var(--mv-primary-container) 12%, #ffffff)',
-  '--mv-surface-bright': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
-  '--mv-surface-lowest': 'color-mix(in srgb, var(--mv-primary-container) 3%, #ffffff)',
-  '--mv-surface-low': 'color-mix(in srgb, var(--mv-primary-container) 8%, #ffffff)',
-  '--mv-surface-container': 'color-mix(in srgb, var(--mv-primary-container) 11%, #ffffff)',
-  '--mv-surface-high': 'color-mix(in srgb, var(--mv-primary-container) 13%, #ffffff)',
-  '--mv-surface-highest': 'color-mix(in srgb, var(--mv-primary-container) 15%, #ffffff)',
-  '--mv-surface-variant': 'color-mix(in srgb, var(--mv-primary-container) 15%, #ffffff)',
-  '--mv-background': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
-};
+/* Item-24 surface formulas, identical percentages to the preset blocks in
+   styles.css. Dark surfaces reference var(--mv-primary) so they re-tint
+   for free; light surfaces are built per pick from the VIVID base below —
+   the old var(--mv-primary-container) reference mixed a small % of the
+   (possibly muted) pick over white, so a muted pick left backgrounds
+   looking untinted (BUG 26). Same percentages, preset-strength base. */
+function customSurfacesLight(vivid) {
+  const m = (pct) => `color-mix(in srgb, ${vivid} ${pct}%, #ffffff)`;
+  return {
+    '--mv-surface': m(6),
+    '--mv-surface-dim': m(12),
+    '--mv-surface-bright': m(6),
+    '--mv-surface-lowest': m(3),
+    '--mv-surface-low': m(8),
+    '--mv-surface-container': m(11),
+    '--mv-surface-high': m(13),
+    '--mv-surface-highest': m(15),
+    '--mv-surface-variant': m(15),
+    '--mv-background': m(6),
+  };
+}
 const CUSTOM_SURFACES_DARK = {
   '--mv-surface': 'color-mix(in srgb, var(--mv-primary) 7%, #0f1715)',
   '--mv-surface-dim': 'color-mix(in srgb, var(--mv-primary) 7%, #0b1512)',
@@ -436,10 +441,25 @@ const CUSTOM_SURFACES_DARK = {
   '--mv-background': 'color-mix(in srgb, var(--mv-primary) 7%, #0f1715)',
 };
 /* Derive the same token set the preset blocks in styles.css override, from
-   one user-picked hex — for light and dark. */
+   one user-picked hex — for light and dark.
+   BUG 26 — preset-strength derivation: the presets' primaries/containers
+   are vivid (light S 77–95%, dark S 45–95% at near-full value), while the
+   old code mixed the pick 45% toward black (light) / 50% toward white
+   (dark) in RGB space — a muted pick like #B55757 became a dark muddy
+   maroon in light mode (#5e2d2d, S 35%) and a washed-out pink in dark
+   mode (#dcb0b0, S 39%). So derive from a VIVID version of the pick in
+   HSV space — same hue, saturation lifted to preset level (>= 0.85,
+   unless the pick is near-gray, where the neutral is honored) and value
+   lifted (>= 0.92) — and use it as the base for primary/secondary/fixed
+   and for the light surface tint. The CONTAINER stays the exact picked
+   hex, so the splash, power disc and palette preview show what the user
+   chose. */
 function deriveCustomAccent(hex) {
   const c = normalizeHex(hex) || '#2dbe8c';
-  const light = { ...CUSTOM_SURFACES_LIGHT };
+  const pickHsv = hexToHsv(c);
+  const vividS = pickHsv.s < 0.2 ? pickHsv.s : Math.max(pickHsv.s, 0.85);
+  const vivid = hsvToHex(pickHsv.h, vividS, Math.max(pickHsv.v, 0.92));
+  const light = customSurfacesLight(vivid);
   const dark = { ...CUSTOM_SURFACES_DARK };
   // Container = the picked color itself; readability comes from the on-color.
   light['--mv-primary-container'] = c;
@@ -450,32 +470,34 @@ function deriveCustomAccent(hex) {
   const pickOn = (bg) => (contrastRatio(onLight, bg) >= contrastRatio(onDark, bg) ? onLight : onDark);
   light['--mv-on-primary-container'] = pickOn(c);
   dark['--mv-on-primary-container'] = pickOn(c);
-  // Primary: dark shade in light mode (reads on white), light tint in dark.
-  light['--mv-primary'] = adjustForContrast(mixHex(c, '#000000', 0.45), '#ffffff', 4.5, '#000000');
+  // Primary: vivid at preset-like value, nudged only as far as contrast
+  // needs (small RGB steps from a vivid start keep the saturation; the
+  // old single 45%/50% jump killed it).
+  light['--mv-primary'] = adjustForContrast(hsvToHex(pickHsv.h, vividS, 0.88), '#ffffff', 4.5, '#000000');
   light['--mv-on-primary'] = '#ffffff';
-  dark['--mv-primary'] = adjustForContrast(mixHex(c, '#ffffff', 0.5), '#0b0f0d', 4.5, '#ffffff');
+  dark['--mv-primary'] = adjustForContrast(hsvToHex(pickHsv.h, vividS, 0.96), '#0b0f0d', 4.5, '#ffffff');
   dark['--mv-on-primary'] = '#0f1715';
   // Secondary: same shape, a touch deeper than primary in light mode.
-  light['--mv-secondary'] = adjustForContrast(mixHex(c, '#000000', 0.55), '#ffffff', 4.5, '#000000');
+  light['--mv-secondary'] = adjustForContrast(hsvToHex(pickHsv.h, vividS, 0.78), '#ffffff', 4.5, '#000000');
   light['--mv-on-secondary'] = '#ffffff';
   dark['--mv-secondary'] = dark['--mv-primary'];
   dark['--mv-on-secondary'] = '#0f1715';
   // Secondary containers: light tint (light) / deep shade (dark) + on-colors.
-  light['--mv-secondary-container'] = mixHex(c, '#ffffff', 0.85);
-  light['--mv-on-secondary-container'] = adjustForContrast(mixHex(c, '#000000', 0.55), light['--mv-secondary-container'], 4.5, '#000000');
-  dark['--mv-secondary-container'] = mixHex(c, '#000000', 0.8);
-  dark['--mv-on-secondary-container'] = adjustForContrast(mixHex(c, '#ffffff', 0.55), dark['--mv-secondary-container'], 4.5, '#ffffff');
+  light['--mv-secondary-container'] = mixHex(vivid, '#ffffff', 0.85);
+  light['--mv-on-secondary-container'] = adjustForContrast(mixHex(vivid, '#000000', 0.55), light['--mv-secondary-container'], 4.5, '#000000');
+  dark['--mv-secondary-container'] = mixHex(vivid, '#000000', 0.8);
+  dark['--mv-on-secondary-container'] = adjustForContrast(mixHex(vivid, '#ffffff', 0.55), dark['--mv-secondary-container'], 4.5, '#ffffff');
   // Tint + inverse + fixed: mirror the preset pattern.
   light['--mv-surface-tint'] = light['--mv-primary'];
   dark['--mv-surface-tint'] = dark['--mv-primary'];
-  light['--mv-inverse-primary'] = mixHex(c, '#ffffff', 0.5);
-  dark['--mv-inverse-primary'] = mixHex(c, '#000000', 0.55);
-  light['--mv-primary-fixed'] = mixHex(c, '#ffffff', 0.75);
+  light['--mv-inverse-primary'] = mixHex(vivid, '#ffffff', 0.5);
+  dark['--mv-inverse-primary'] = mixHex(vivid, '#000000', 0.55);
+  light['--mv-primary-fixed'] = mixHex(vivid, '#ffffff', 0.75);
   dark['--mv-primary-fixed'] = light['--mv-primary-fixed'];
-  light['--mv-primary-fixed-dim'] = mixHex(c, '#ffffff', 0.55);
+  light['--mv-primary-fixed-dim'] = mixHex(vivid, '#ffffff', 0.55);
   dark['--mv-primary-fixed-dim'] = light['--mv-primary-fixed-dim'];
-  light['--mv-on-primary-fixed-variant'] = adjustForContrast(mixHex(c, '#000000', 0.55), light['--mv-primary-fixed'], 4.5, '#000000');
-  dark['--mv-on-primary-fixed-variant'] = mixHex(c, '#ffffff', 0.7);
+  light['--mv-on-primary-fixed-variant'] = adjustForContrast(mixHex(vivid, '#000000', 0.55), light['--mv-primary-fixed'], 4.5, '#000000');
+  dark['--mv-on-primary-fixed-variant'] = mixHex(vivid, '#ffffff', 0.7);
   return { light, dark };
 }
 /* The custom palette lives in a generated <style> block appended last in
@@ -753,7 +775,12 @@ function applySystemBars() {
       color = accent || '#2dbe8c';
       lightIcons = true;
     } else {
-      color = dark ? '#0b1512' : '#f0fcf6';
+      // BUG 26 — the bars were hardcoded to the mint surface for every
+      // accent, so green stayed at the top and bottom of the screen even
+      // with a custom color. Follow the theme surface like everything else.
+      const cs = window.getComputedStyle(document.documentElement);
+      color = (cs.getPropertyValue(dark ? '--mv-surface-dim' : '--mv-surface') || '').trim()
+        || (dark ? '#0b1512' : '#f0fcf6');
       lightIcons = dark;
     }
     const p = plugin.setColors({ statusBar: color, navigationBar: color, lightIcons });
@@ -1168,6 +1195,44 @@ function renderProfile() {
     serverEl.textContent = server ? `${countryOf(server).name}` : '—';
   }
   if (noteEl) noteEl.classList.toggle('hidden', !guest);
+  renderPlanElements();
+}
+
+/* ---------- plan-type elements (owner orders 2026-12-09) ---------- */
+/* The plan TYPE shows ONLY in the account section («حساب کاربری» /
+   Profile) — the owner decided it does not belong on Home
+   («حساب کاربری تر اصلی خوب نیس», 02:38 Tehran). A GB plan shows the
+   real remaining volume + a usage bar (driven by state.profile, updated
+   live by the tunnel's remainingGb via applyTunnelStatus → renderProfile);
+   an unlimited plan shows نامحدود and never a GB number or a fake cap.
+   Source of truth: state.profile.is_unlimited (panel flag) with the
+   null-quota fallback for older panels. */
+function profileIsUnlimited(p) {
+  return !!(p && (p.is_unlimited === true || (p.total_quota_gb == null && p.remaining_gb == null)));
+}
+function renderPlanElements() {
+  const p = state.profile;
+  const shown = state.loggedIn && !!p;
+  const pWrap = document.getElementById('profile-usage-bar-wrap');
+  if (pWrap) {
+    pWrap.classList.toggle('hidden', !shown);
+    if (shown) {
+      const unlimited = profileIsUnlimited(p);
+      const track = document.getElementById('profile-usage-bar-track');
+      const bar = document.getElementById('profile-usage-bar');
+      const text = document.getElementById('profile-usage-text');
+      if (track) track.classList.toggle('hidden', unlimited);
+      if (unlimited) {
+        if (bar) bar.style.width = '0%';
+        if (text) text.textContent = 'نامحدود';
+      } else {
+        const quota = p.total_quota_gb ?? 0;
+        const used = p.used_gb ?? 0;
+        if (bar && quota > 0) bar.style.width = `${Math.min(100, Math.max(0, (used / quota) * 100))}%`;
+        if (text) text.textContent = `${faNum(used)} از ${faNum(quota)} گیگابایت مصرف شده`;
+      }
+    }
+  }
 }
 
 /* ---------- login (real panel login — POST /auth/login, JWT) ---------- */

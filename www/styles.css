@@ -482,6 +482,17 @@
 @keyframes mv-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
 #palette-card { animation: mv-sheet-up 0.28s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
 
+/* Palette footer (BUG 25): the pinned actions must clear the Android system
+   nav bar. The card sits at the viewport bottom (edge-to-edge,
+   viewport-fit=cover), so plain pb-6 left the buttons half under the system
+   bar on the owner's phone — and with no overflow the card could not scroll
+   them into view. max() keeps the 24px breathing room where there is no
+   inset and grows to the inset where the system bar overlaps the WebView.
+   (The sheet's z-[100] also only takes effect once tailwind.css is rebuilt
+   — before the rebuild the class did not exist in the built file, so the
+   bottom nav at z-50 painted over the sheet and ate taps on the buttons.) */
+#palette-actions { padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 1.5rem)); }
+
 /* BUG 22 — Tailwind directives go LAST, not first. The Play CDN injected its
    generated stylesheet AFTER this file, so its utilities (e.g. text-[20px]
    on icons) beat same-specificity custom rules (e.g. the 24px default in

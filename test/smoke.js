@@ -516,7 +516,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('no hardcoded mint track in app.js (bug #24)', !appJs.includes('bg-[#e4f1ea]'));
   check('system-bars fallback is the only hardcoded mint left in app.js (bug #24)',
     (appJs.match(/#f0fcf6/g) || []).length === 1
-    && appJs.includes("color = dark ? '#0b1512' : '#f0fcf6'"));
+    && appJs.includes("|| (dark ? '#0b1512' : '#f0fcf6')"));
   check('surface-glass token defined; frosted headers use it (bug #24)',
     html.includes('--mv-surface-glass:') && html.includes('bg-[var(--mv-surface-glass)]'));
   check('body uses the surface token, not a hardcoded color (bug #24)',
@@ -675,7 +675,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('custom palette has light + dark rules with item-24 surfaces (wish #20 v2)',
     customStyle && customStyle.textContent.includes(':root[data-accent="custom"]')
     && customStyle.textContent.includes('.dark[data-accent="custom"]')
-    && customStyle.textContent.includes('color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)')
+    && /--mv-surface:color-mix\(in srgb, #[0-9a-f]{6} 6%, #ffffff\)/.test(customStyle.textContent)
     && customStyle.textContent.includes('color-mix(in srgb, var(--mv-primary) 7%, #0f1715)'));
   check('custom accent persists in localStorage (wish #20 v2)',
     window.localStorage.getItem('meta-vpn-accent') === 'custom'
@@ -860,6 +860,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     && doc5.getElementById('home-server-ping').textContent.includes('کیلوبایت/ثانیه'));
   check('tunnel: remaining GB from native status updates the profile',
     doc5.getElementById('profile-usage').textContent.includes('۰.۵'));
+  check('plan elements (metered): NO volume card on Home (account section only)',
+    doc5.getElementById('home-plan-card') === null
+    && doc5.getElementById('home-plan-type') === null
+    && doc5.getElementById('home-plan-bar') === null);
+  check('plan elements (metered): profile usage bar tracks live tunnel metering (0.5/10 = 5%)',
+    !doc5.getElementById('profile-usage-bar-wrap').classList.contains('hidden')
+    && doc5.getElementById('profile-usage-bar').style.width === '5%'
+    && doc5.getElementById('profile-usage-text').textContent.includes('۰.۵')
+    && doc5.getElementById('profile-usage-text').textContent.includes('۱۰'));
   const adblock5 = doc5.getElementById('setting-adblock');
   adblock5.checked = true;
   adblock5.dispatchEvent(new win5.Event('change', { bubbles: true }));
@@ -933,6 +942,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('unlimited: native null remainingGb never overwrites نامحدود',
     doc6.getElementById('profile-plan-text').textContent.includes('نامحدود')
     && doc6.getElementById('home-timer').textContent === '۰۰:۰۰:۰۱');
+  check('plan elements (unlimited): NO volume card on Home (account section only)',
+    doc6.getElementById('home-plan-card') === null
+    && doc6.getElementById('home-plan-type') === null
+    && doc6.getElementById('home-plan-bar') === null);
+  check('plan elements (unlimited): usage bar hidden, profile shows نامحدود',
+    doc6.getElementById('profile-usage-bar-track').classList.contains('hidden')
+    && doc6.getElementById('profile-usage-text').textContent === 'نامحدود');
   mockFetch.connectInfo = null;
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);

@@ -181,7 +181,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <div class="relative flex items-center justify-center">
           <div id="power-arc" class="mv-arc absolute -inset-1.5 rounded-full pointer-events-none hidden"></div>
           <button id="power-btn" aria-label="شروع اتصال" class="mv-btn-disconnected relative z-10 w-36 h-36 rounded-full active:scale-95 transition-all duration-300 flex flex-col items-center justify-center cursor-pointer group">
-            <span class="power-disc w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+            <span class="power-disc w-20 h-20 rounded-full bg-surface dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
               <span id="power-icon" class="material-symbols-outlined text-[44px] text-[#6c7a72] dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200">power_settings_new</span>
             </span>
             <span id="power-label" class="text-[11px] font-medium text-[#6c7a72] dark:text-slate-400 mt-1 group-hover:text-[#3d4a42] dark:group-hover:text-slate-200">لمس برای اتصال</span>
@@ -197,7 +197,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="font-label-sm text-[11px] font-medium">هوشمند (کمترین تأخیر)</span>
           </div>
         </div>
-        <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-[#eaf7f0] dark:hover:bg-[#152520] border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
+        <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-surface-container-low dark:hover:bg-surface-container-low border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
           <span class="flex items-center gap-3 min-w-0">
             <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[var(--mv-surface-container)] to-[var(--mv-surface-highest)] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
             <span class="flex flex-col text-right truncate">
@@ -651,6 +651,14 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="font-label-sm text-[10px] text-on-surface-variant">سرور منتخب</span>
           </div>
         </div>
+        <!-- Usage bar (owner order 2026-12-09): metered shows used/quota,
+             unlimited shows نامحدود with no bar and no GB cap. -->
+        <div id="profile-usage-bar-wrap" class="hidden w-full flex flex-col gap-1.5 pt-1">
+          <div id="profile-usage-bar-track" class="w-full h-2 rounded-full bg-surface-container overflow-hidden">
+            <div id="profile-usage-bar" class="h-full rounded-full bg-primary transition-all duration-500" style="width:0%"></div>
+          </div>
+          <span id="profile-usage-text" class="font-label-sm text-[11px] text-on-surface-variant text-center">—</span>
+        </div>
         <p id="profile-note" class="font-label-sm text-[11px] text-on-surface-variant text-center">پس از ورود به حساب، اشتراک و مصرف واقعی شما اینجا نمایش داده می‌شود</p>
       </section>
 
@@ -786,7 +794,11 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
      level, so it never interferes with the per-screen scrollers. -->
 <div id="palette-sheet" class="hidden fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-label="پالت رنگ دلخواه">
   <div id="palette-dim" class="absolute inset-0 bg-black/50"></div>
-  <div id="palette-card" class="absolute bottom-0 left-0 right-0 max-w-md mx-auto bg-surface-container-lowest rounded-t-[28px] shadow-2xl px-5 pt-2.5 pb-6 flex flex-col gap-4 max-h-[92dvh] overflow-y-auto">
+  <div id="palette-card" class="absolute bottom-0 left-0 right-0 max-w-md mx-auto bg-surface-container-lowest rounded-t-[28px] shadow-2xl flex flex-col gap-4 max-h-[92dvh]">
+    <!-- Scrollable body: handle, header, preview, SV square, hue strip,
+         shades. The actions live in the pinned footer below, so they are
+         always reachable even on short screens. -->
+    <div id="palette-body" class="flex-1 min-h-0 overflow-y-auto px-5 pt-2.5 flex flex-col gap-4">
     <div class="w-10 h-1.5 rounded-full bg-surface-container-highest mx-auto shrink-0"></div>
     <div class="flex items-center justify-between shrink-0">
       <div class="flex flex-col">
@@ -818,8 +830,11 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <span class="font-label-md text-[12px] text-on-surface-variant font-medium">پیشنهادها</span>
       <div id="palette-shades" class="flex items-center gap-3" dir="ltr"></div>
     </div>
-    <!-- Actions. -->
-    <div class="flex items-center gap-3 shrink-0">
+    </div>
+    <!-- Pinned footer: the actions never scroll away. #palette-actions (see
+         styles.css) clears the Android system nav bar via the safe-area
+         inset, so the buttons are never half under the system bar. -->
+    <div id="palette-actions" class="shrink-0 px-5 flex items-center gap-3">
       <button id="palette-cancel" type="button" class="flex-1 py-3 rounded-2xl font-label-md text-[14px] font-bold text-on-surface-variant bg-surface-container active:scale-[0.98] transition-transform">لغو</button>
       <button id="palette-confirm" type="button" class="flex-1 py-3 rounded-2xl bg-primary text-on-primary font-label-md text-[14px] font-bold shadow-sm active:scale-[0.98] transition-transform">تأیید</button>
     </div>
