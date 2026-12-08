@@ -1,8 +1,8 @@
 /* Smoke test for the Meta VPN web UI (www/).
    Loads www/index.html in jsdom, evals www/app.js, and exercises:
-   navigation, the simulated connect flow, server-list rendering/search,
-   theme switching, the login/splash flow, the accent picker, and the
-   Stitch-defect fixes. */
+   navigation, the REAL panel wiring (mocked fetch — live checks run in the
+   Chromium harness instead), server-list rendering/search, theme switching,
+   the login/splash flow, the accent picker, and the Stitch-defect fixes. */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -17,6 +17,109 @@ const html = fs.readFileSync(path.join(root, 'www', 'index.html'), 'utf-8');
 const appJs = fs.readFileSync(path.join(root, 'www', 'app.js'), 'utf-8');
 const css = fs.readFileSync(path.join(root, 'www', 'styles.css'), 'utf-8');
 
+/* ---------- mocked panel API (mirrors the live shapes probed 2026-12-09) ---------- */
+const MOCK_USER = {
+  username: 'app_test', plan_type: 'STARTER', remaining_gb: 10, used_gb: 0,
+  total_quota_gb: 10, remaining_days: 30, total_days: 30,
+  max_devices: 1, active_devices: 1, expiry_date: '2027-01-07 20:50:31',
+};
+const MOCK_SERVERS = {
+  status: 200,
+  message: 'سرورها با موفقیت دریافت شدند',
+  categories: [{
+    id: 14, name: 'سرورهای برنامه', sort: 0,
+    servers: [
+      {
+        id: 1, name: 'آلمان', image: '🇩🇪',
+        children: [
+          { id: 11, name: 'فرانکفورت ۰۱', link: 'vless://mock' },
+          { id: 12, name: 'فرانکفورت ۰۲', link: 'vless://mock' },
+        ],
+      },
+      {
+        id: 2, name: 'هلند', image: '🇳🇱',
+        children: [{ id: 21, name: 'آمستردام ۰۱', link: 'vless://mock' }],
+      },
+    ],
+  }],
+};
+const MOCK_MESSAGES = {
+  status: 200,
+  current: '📢 به Meta VPN خوش آمدید! 🎉\n\nاین یک پیام تست از سمت سرور است.',
+  messages: [{
+    id: 1,
+    body: '📢 به Meta VPN خوش آمدید! 🎉\n\nاین یک پیام تست از سمت سرور است. پنل متا با موفقیت نصب شد و به‌زودی سرورها اضافه می‌شوند.',
+    created_ts: 1796763033, date: '2026-12-08', time: '12:00',
+  }],
+};
+function mockFetch(url, opts = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
+  const u = String(url);
+  const path = u.replace(/^https?:\/\/[^/]+\/meta-api/, ''); // strip host + API base
+  const headers = opts.headers || {};
+  const auth = headers.Authorization || headers.authorization || '';
+  const parseBody = () => {
+    const b = opts.body;
+    if (b == null) return {};
+    if (typeof b === 'string') {
+      try { return JSON.parse(b); } catch (e) {
+        const out = {};
+        new URLSearchParams(b).forEach((v, k) => { out[k] = v; });
+        return out;
+      }
+    }
+    return {};
+  };
+  const body = parseBody();
+  const resp = (status, data) => ({
+    ok: status >= 200 && status < 300, status,
+    json: async () => data,
+  });
+  if (path === '/auth/login' && method === 'POST') {
+    if (body.username === 'app_test' && body.password === 'TestMeta-2026!') {
+      return Promise.resolve(resp(200, { status: 200, token: 'mock-token', auth_user: MOCK_USER }));
+    }
+    if (body.username === 'test_meta' && body.force) {
+      return Promise.resolve(resp(200, {
+        status: 200, token: 'mock-token-meta', device_switched: true,
+        auth_user: { ...MOCK_USER, username: 'test_meta', plan_type: 'STARTER' },
+      }));
+    }
+    if (body.username === 'test_meta') {
+      return Promise.resolve(resp(422, { status: 422, message: 'این اکانت در گوشی دیگری فعال می باشد', code: 'device_locked', switch_available: true }));
+    }
+    return Promise.resolve(resp(422, { status: 422, message: 'نام کاربری یا رمز عبور اشتباه است', code: 'auth_failed' }));
+  }
+  if (path === '/auth/user' && method === 'GET') {
+    if (auth === 'Bearer mock-token') return Promise.resolve(resp(200, { status: 200, auth_user: MOCK_USER }));
+    if (auth === 'Bearer mock-token-meta') return Promise.resolve(resp(200, { status: 200, auth_user: { ...MOCK_USER, username: 'test_meta' } }));
+    return Promise.resolve(resp(401, { status: 401, message: 'توکن ارسال نشده است', code: 'auth_required' }));
+  }
+  if (path === '/servers' && method === 'GET') {
+    if (mockFetch.emptyServers) return Promise.resolve(resp(200, { status: 200, message: 'سرورها با موفقیت دریافت شدند', categories: [] }));
+    return Promise.resolve(resp(200, MOCK_SERVERS));
+  }
+  if (path === '/messages' && method === 'GET') return Promise.resolve(resp(200, MOCK_MESSAGES));
+  if (path === '/off-code-check' && method === 'POST') {
+    if (body.code === 'META-TEST1') {
+      return Promise.resolve(resp(200, {
+        status: 200, message: 'کد هدیه با موفقیت اعمال شد (+۵ گیگابایت، +۷ روز)',
+        auth_user: { ...MOCK_USER, remaining_gb: 15, total_quota_gb: 15, remaining_days: 37, total_days: 37 },
+      }));
+    }
+    return Promise.resolve(resp(404, { status: 404, message: 'کد هدیه نامعتبر است یا منقضی شده است', code: 'code_not_found' }));
+  }
+  if (path === '/connect' && method === 'POST') {
+    // §23: connectInfo lets the tunnel harness return a (mock) encrypted
+    // config; the default null keeps the honest no-config behaviour.
+    return Promise.resolve(resp(200, { status: 200, message: 'اتصال موفق', info: mockFetch.connectInfo || null }));
+  }
+  if (path === '/auth/logout' && method === 'POST') {
+    return Promise.resolve(resp(200, { status: 200, message: 'خروج با موفقیت انجام شد' }));
+  }
+  return Promise.resolve(resp(404, { error: 'Not Found' }));
+}
+
 const dom = new JSDOM(html, {
   url: 'http://localhost/',
   pretendToBeVisual: true,
@@ -25,7 +128,10 @@ const dom = new JSDOM(html, {
   // Round 4, item 22 — Tailwind is precompiled (no CDN script, no inline
   // config block). The stub stays as a harmless guard for any stray
   // window.tailwind reference.
-  beforeParse(window) { window.tailwind = { config: {} }; },
+  beforeParse(window) {
+    window.tailwind = { config: {} };
+    window.fetch = mockFetch; // the app talks to the panel through fetch
+  },
 });
 const { window } = dom;
 const { document } = window;
@@ -40,13 +146,17 @@ function check(name, cond, extra = '') {
 // eval and would run in Node scope, where `document` is undefined), then fire
 // DOMContentLoaded to trigger init().
 vm.runInContext(appJs, dom.getInternalVMContext());
-// The app gates on login: seed a signed-in session so init lands on home.
-window.localStorage.setItem('meta-vpn-logged-in', '1');
+// The app gates on a stored JWT: seed a signed-in session so init lands on
+// home, then validates the token against the mocked /auth/user.
+window.localStorage.setItem('meta-vpn-token', 'mock-token');
+window.localStorage.setItem('meta-vpn-identity', 'app_test');
 document.dispatchEvent(new window.Event('DOMContentLoaded'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
+  // Let init's async session validation + server/message refresh settle.
+  await sleep(50);
   // 1. Initial state
   check('home screen active on load', document.getElementById('screen-home').classList.contains('active'));
   check('home title starts as disconnected', document.getElementById('home-title').textContent === 'غیرفعال');
@@ -64,23 +174,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const imgPlaceholder = document.body.textContent.includes('img') && [...document.querySelectorAll('header')].some((h) => h.textContent.trim() === 'img');
   check('no "img" placeholder in headers (fix #3)', !imgPlaceholder);
 
-  // 4. Server list rendered (fix #1: rebuilt, no overlap possible — static layout)
+  // 4. Server list rendered from the (mocked) panel — 2 countries, 3 nodes
   const countryGroups = document.querySelectorAll('#country-list > div');
-  check('6 country groups rendered', countryGroups.length === 6, `found ${countryGroups.length}`);
+  check('2 country groups rendered', countryGroups.length === 2, `found ${countryGroups.length}`);
   const allRows = document.querySelectorAll('#pinned-list [data-server], #country-list [data-server]');
-  check('server rows present (pinned + expanded Germany)', allRows.length >= 6, `found ${allRows.length}`);
+  check('server rows present (pinned + expanded Germany)', allRows.length === 3, `found ${allRows.length}`);
   const rows = document.querySelectorAll('#country-list [data-server]');
-  check('Germany group expanded by default shows 4 servers', rows.length === 4, `found ${rows.length}`);
+  check('Germany group expanded by default shows 2 servers', rows.length === 2, `found ${rows.length}`);
   const pinned = document.querySelectorAll('#pinned-list [data-server]');
-  check('2 pinned servers', pinned.length === 2, `found ${pinned.length}`);
+  check('1 pinned server (the first one)', pinned.length === 1, `found ${pinned.length}`);
   check('featured card mentions Frankfurt', document.getElementById('featured-card').textContent.includes('فرانکفورت'));
+  check('home card chip shows the country flag, not the numeric group id',
+    document.getElementById('home-server-code').textContent === '🇩🇪');
+  check('servers count reads ۲ کشور • ۳ سرور',
+    document.getElementById('servers-count').textContent.includes('۲ کشور')
+    && document.getElementById('servers-count').textContent.includes('۳ سرور'));
 
   // 5. Search filters
   const search = document.getElementById('server-search');
-  search.value = 'ترکیه';
+  search.value = 'هلند';
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   const afterSearch = document.querySelectorAll('#country-list > div');
-  check('search "ترکیه" narrows to 1 country group', afterSearch.length === 1, `found ${afterSearch.length}`);
+  check('search "هلند" narrows to 1 country group', afterSearch.length === 1, `found ${afterSearch.length}`);
   search.value = 'zzzz-no-match';
   search.dispatchEvent(new window.Event('input', { bubbles: true }));
   check('no-match search shows empty state', document.getElementById('country-list').textContent.includes('سروری با این مشخصات یافت نشد'));
@@ -95,26 +210,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector('[data-nav="home"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   check('nav back home works', document.getElementById('screen-home').classList.contains('active'));
 
-  // 7. Simulated connect flow: disconnected -> connecting -> connected, timer runs
+  // 7. Real connect flow: the panel's /connect returns info:null (no usable
+  // config yet), so the app must NEVER fake "connected" — it shows the
+  // honest no-server toast and stays disconnected.
   document.getElementById('power-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('power tap enters connecting state', document.getElementById('home-title').textContent === 'در حال اتصال...');
-  await sleep(2100);
-  check('reaches connected state after handshake', document.getElementById('home-title').textContent === 'متصل');
-  check('server ping badge shows connected', document.getElementById('home-server-ping').textContent === 'متصل');
-  await sleep(2100);
-  const t = document.getElementById('home-timer').textContent;
-  check('connection timer counts up', t !== '۰۰:۰۰:۰۰', `timer: ${t}`);
+  await sleep(100);
+  check('no config back: stays disconnected (never fakes connected)',
+    document.getElementById('home-title').textContent === 'غیرفعال');
+  check('no config back: honest no-server toast',
+    document.getElementById('toast-message').textContent.includes('سروری برای اتصال در دسترس نیست'));
 
   // 7b. WISH 30b — first open: the tour comes by itself. The harness
   // seeded a restored session (no login happened yet), so the tour must
   // already be open from init, once the splash is gone.
+  await sleep(3600);
   check('tour auto-shows on first open for a restored session (wish #30b)',
     !document.getElementById('tour-overlay').classList.contains('hidden'));
 
-  // 8. Disconnect returns to idle
+  // 8. Power tap while disconnected stays disconnected (no crash, no fake state)
   document.getElementById('power-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('power tap disconnects', document.getElementById('home-title').textContent === 'غیرفعال');
-  check('timer resets after disconnect', document.getElementById('home-timer').textContent === '۰۰:۰۰:۰۰');
+  await sleep(100);
+  check('power tap again stays disconnected', document.getElementById('home-title').textContent === 'غیرفعال');
+  check('timer stays at zero without a tunnel', document.getElementById('home-timer').textContent === '۰۰:۰۰:۰۰');
 
   // 9. Theme switching (settings segmented control)
   document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
@@ -123,19 +241,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector('[data-theme-btn="light"]').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('light theme removes .dark', !document.documentElement.classList.contains('dark'));
 
-  // 10. WISH 25 — tapping a server connects at once and goes to Home
+  // 10. WISH 25 — tapping a server goes to Home at once; with no usable
+  // config back it must NOT fake a connection.
   document.querySelector('[data-nav="servers"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
-  // Istanbul group is collapsed; expand Turkey first via its header
-  document.querySelector('[data-country="tr"]').dispatchEvent(new window.Event('click', { bubbles: true }));
-  document.querySelector('[data-server="istanbul-01"]').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('tapping Istanbul updates home server name', document.getElementById('home-server-name').textContent.includes('استانبول'));
+  // Netherlands group is collapsed; expand it first via its header
+  document.querySelector('[data-country="2"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  document.querySelector('[data-server="21"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('tapping Amsterdam updates home server name', document.getElementById('home-server-name').textContent.includes('آمستردام'));
   check('tapping a server switches to the Home screen (wish #25)', document.getElementById('screen-home').classList.contains('active'));
-  check('tapping a server starts connecting at once (wish #25)', document.getElementById('home-title').textContent === 'در حال اتصال...');
-  // let the handshake finish, then disconnect so later sections see the idle state
-  await sleep(2100);
-  check('server tap reaches connected state (wish #25)', document.getElementById('home-title').textContent === 'متصل');
-  document.getElementById('power-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('power tap disconnects after server-tap connect', document.getElementById('home-title').textContent === 'غیرفعال');
+  await sleep(100);
+  check('tapping a server does NOT fake a connection (wish #25)',
+    document.getElementById('home-title').textContent === 'غیرفعال'
+    && document.getElementById('toast-message').textContent.includes('سروری برای اتصال در دسترس نیست'));
 
   // 10b. BUG 28 — no hover:bg-on-primary-container anywhere: in light mode
   // --mv-on-primary-container is #ffffff, and sticky :hover on touch turns
@@ -145,14 +262,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     document.getElementById('invite-btn').className.includes('bg-primary')
     && !document.getElementById('invite-btn').className.includes('hover:bg-on-primary-container'));
 
-  // 10c. WISH 29 — a place to enter (redeem) an invite code, on Profile
+  // 10c. WISH 29 — a place to enter (redeem) an invite code, on Profile.
+  // Real: POST /off-code-check validates AND applies the gift in one call.
   document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   check('redeem invite code input exists (wish #29)', !!document.getElementById('redeem-code-input'));
   check('redeem invite code button exists (wish #29)', !!document.getElementById('redeem-code-btn'));
   const redeemInput = document.getElementById('redeem-code-input');
-  redeemInput.value = 'META-9999';
+  redeemInput.value = 'META-TEST1';
   document.getElementById('redeem-code-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('submitting a code clears the input (wish #29)', redeemInput.value === '');
+  await sleep(100);
+  check('redeeming a valid code clears the input (wish #29)', redeemInput.value === '');
+  check('redeeming a valid code shows the applied message (wish #29)',
+    document.getElementById('toast-message').textContent.includes('اعمال شد'));
+  check('redeeming a valid code updates the profile quota (wish #29)',
+    document.getElementById('profile-plan-text').textContent.includes('۱۵'));
+  redeemInput.value = 'NOPE-0000';
+  document.getElementById('redeem-code-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('an invalid code keeps the input for correction (wish #29)', redeemInput.value === 'NOPE-0000');
+  check('an invalid code shows the not-found message (wish #29)',
+    document.getElementById('toast-message').textContent.includes('نامعتبر است'));
 
   // 11. BUG 11 — icons bundled locally, no icon CDN at runtime
   check('no Material Symbols CDN link in index.html (bug #11)',
@@ -207,9 +336,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     `display: ${document.getElementById('splash').style.display || '(unset)'}`);
   document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('logout-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
   check('logout shows login screen and hides bottom nav',
     document.getElementById('screen-login').classList.contains('active')
     && document.getElementById('bottom-nav').classList.contains('hidden'));
+  check('logout clears the stored token',
+    window.localStorage.getItem('meta-vpn-token') === null);
   // WISH 23 — username + password only: fields exist, code flow + guest gone.
   check('login has username field with نام کاربری placeholder (bug #23)',
     document.getElementById('login-identity') !== null
@@ -237,22 +369,54 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.getElementById('login-password-visibility').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('password visibility toggle hides it again (bug #23)',
     document.getElementById('login-password').type === 'password');
-  // Simulated validation: empty username / short password stay on login.
+  // Client-side validation: empty username / short password stay on login.
   document.getElementById('login-identity').value = '';
   document.getElementById('login-password').value = '';
   document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('empty username is rejected (bug #23)',
     document.getElementById('screen-login').classList.contains('active'));
-  document.getElementById('login-identity').value = 'arshia';
+  document.getElementById('login-identity').value = 'app_test';
   document.getElementById('login-password').value = '123';
   document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('password shorter than 4 chars is rejected (bug #23)',
     document.getElementById('screen-login').classList.contains('active'));
-  document.getElementById('login-password').value = '1234';
+  // Real login (mocked panel): wrong password → Persian error, stays on login.
+  document.getElementById('login-identity').value = 'app_test';
+  document.getElementById('login-password').value = 'wrongpass';
   document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('wrong password stays on login with a Persian error',
+    document.getElementById('screen-login').classList.contains('active')
+    && document.getElementById('login-error').textContent.includes('نام کاربری یا رمز عبور اشتباه است'));
+  // device_locked → the force button appears; force login switches devices.
+  document.getElementById('login-identity').value = 'test_meta';
+  document.getElementById('login-password').value = 'whatever1234';
+  document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('device_locked shows the force-login button',
+    document.getElementById('screen-login').classList.contains('active')
+    && !document.getElementById('login-force-btn').classList.contains('hidden')
+    && document.getElementById('login-error').textContent.includes('دستگاه دیگری'));
+  document.getElementById('login-force-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('force login switches devices and shows home',
+    document.getElementById('screen-home').classList.contains('active')
+    && !document.getElementById('bottom-nav').classList.contains('hidden'));
+  // Back to the app_test account with the real password.
+  document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+  document.getElementById('logout-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  document.getElementById('login-identity').value = 'app_test';
+  document.getElementById('login-password').value = 'TestMeta-2026!';
+  document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
   check('username + password signs in and shows home (bug #23)',
     document.getElementById('screen-home').classList.contains('active')
     && !document.getElementById('bottom-nav').classList.contains('hidden'));
+  check('login stores the JWT (bug #23)', window.localStorage.getItem('meta-vpn-token') === 'mock-token');
+  check('profile shows the real plan after login',
+    document.getElementById('profile-username').textContent === 'app_test'
+    && document.getElementById('profile-plan-text').textContent.includes('STARTER'));
 
   // 16. REDO round 2 (items 14–19) — one item at a time, run #9 look preserved
   // 14 — text fonts local, Tailwind Play CDN stays
@@ -394,37 +558,32 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // With the flag set, a later login shows no tour.
   document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('logout-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  document.getElementById('login-identity').value = 'arshia';
-  document.getElementById('login-password').value = '1234';
+  await sleep(100);
+  document.getElementById('login-identity').value = 'app_test';
+  document.getElementById('login-password').value = 'TestMeta-2026!';
   document.getElementById('login-password-submit').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
   check('tour does NOT show when the flag is set (wish #30)',
     document.getElementById('tour-overlay').classList.contains('hidden')
     && document.getElementById('screen-home').classList.contains('active'));
 
-  // 18. WISH 31 — پیام‌های روز inbox
+  // 18. WISH 31 — پیام‌های روز inbox (real panel announcements, mocked here;
+  // the live announcement is asserted in the Chromium harness).
   document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   check('messages row exists in settings (wish #31)', !!document.getElementById('messages-row-btn'));
-  check('unread badge hidden while 0 (wish #31)', document.getElementById('messages-unread-badge').classList.contains('hidden'));
-  document.getElementById('messages-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('messages row opens messages screen (wish #31)', document.getElementById('screen-messages').classList.contains('active'));
-  check('empty state shows (wish #31)',
-    !document.getElementById('messages-empty').classList.contains('hidden')
-    && document.getElementById('messages-empty').textContent.includes('هنوز پیامی نرسیده است'));
-  document.getElementById('messages-back-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('back returns to settings (wish #31)', document.getElementById('screen-settings').classList.contains('active'));
-  // A stored server message renders; the unread badge shows its count.
-  window.localStorage.setItem('meta-vpn-server-messages', JSON.stringify([{ title: 'سلام متا', body: 'به‌زودی سرور جدید اضافه می‌شود', date: '۱۸ آذر', read: false }]));
-  window.renderMessages();
-  check('unread badge shows ۱ for one unread message (wish #31)',
+  check('unread badge shows ۱ for the real announcement (wish #31)',
     !document.getElementById('messages-unread-badge').classList.contains('hidden')
     && document.getElementById('messages-unread-badge').textContent.trim() === '۱');
   document.getElementById('messages-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('stored message renders in the list (wish #31)',
-    document.getElementById('messages-list').textContent.includes('سلام متا')
+  await sleep(100);
+  check('messages row opens messages screen (wish #31)', document.getElementById('screen-messages').classList.contains('active'));
+  check('real announcement renders in the list (wish #31)',
+    document.getElementById('messages-list').textContent.includes('به Meta VPN خوش آمدید')
     && document.getElementById('messages-empty').classList.contains('hidden'));
   check('opening the inbox clears the badge (wish #31)',
     document.getElementById('messages-unread-badge').classList.contains('hidden'));
   document.getElementById('messages-back-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('back returns to settings (wish #31)', document.getElementById('screen-settings').classList.contains('active'));
 
   // 19. WISH 32 — adblock + direct routing for Iranian sites
   check('adblock toggle exists (wish #32)', !!document.getElementById('setting-adblock'));
@@ -538,11 +697,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Persistence across a reload: fresh JSDOM seeded with the stored keys.
   const dom2 = new JSDOM(html, {
     url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
-    runScripts: 'dangerously', beforeParse(window2) { window2.tailwind = { config: {} }; },
+    runScripts: 'dangerously', beforeParse(window2) { window2.tailwind = { config: {} }; window2.fetch = mockFetch; },
   });
   const win2 = dom2.window; const doc2 = win2.document;
   vm.runInContext(appJs, dom2.getInternalVMContext());
-  win2.localStorage.setItem('meta-vpn-logged-in', '1');
+  win2.localStorage.setItem('meta-vpn-token', 'mock-token');
+  win2.localStorage.setItem('meta-vpn-identity', 'app_test');
   win2.localStorage.setItem('meta-vpn-accent', 'custom');
   win2.localStorage.setItem('meta-vpn-custom-color', '#7c3aed');
   doc2.dispatchEvent(new win2.Event('DOMContentLoaded'));
@@ -559,6 +719,165 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('mint default unchanged (wish #20 v2)',
     !css.includes('[data-accent="custom"]')
     && html.includes('--mv-primary-container: #2dbe8c'));
+
+  // 21. Panel wiring — real API, no simulation left
+  check('API base points at the live Meta panel',
+    appJs.includes("const API_BASE = 'https://meta.socialito.shop/meta-api'"));
+  check('login goes through POST /auth/login (not a local check)',
+    appJs.includes("api.request('/auth/login'"));
+  check('server list comes from GET /servers',
+    appJs.includes("api.request('/servers'"));
+  check('messages come from GET /messages',
+    appJs.includes("api.request('/messages'"));
+  check('redeem posts form-encoded to /off-code-check',
+    appJs.includes("api.request('/off-code-check'") && appJs.includes('form: true'));
+  check('connect calls POST /connect with the server id',
+    appJs.includes("api.request('/connect'") && appJs.includes('server_id: serverId'));
+  check('session is validated via GET /auth/user on start',
+    appJs.includes("api.request('/auth/user'"));
+  check('JWT is stored under meta-vpn-token',
+    appJs.includes("localStorage.setItem('meta-vpn-token'"));
+  check('device id persists in localStorage (one id per install)',
+    window.localStorage.getItem('meta-vpn-device-id') !== null);
+  check('no fake sample servers left in app.js',
+    !appJs.includes('frankfurt-01') && !appJs.includes('Frankfurt')
+    && !appJs.includes('۱۶ سرور') && !appJs.includes('const COUNTRIES = ['));
+  check('no fake invite code left in app.js',
+    !appJs.includes('META-4812') && !appJs.includes('clipboard.writeText'));
+  check('invite button points at the reseller instead of a fake code',
+    appJs.includes('کد دعوت شخصی شما را نماینده‌ی فروش صادر می‌کند'));
+  // Dead token drops to the login screen (fresh JSDOM, bad token).
+  const dom3 = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(window3) { window3.tailwind = { config: {} }; window3.fetch = mockFetch; },
+  });
+  const win3 = dom3.window; const doc3 = win3.document;
+  vm.runInContext(appJs, dom3.getInternalVMContext());
+  win3.localStorage.setItem('meta-vpn-token', 'dead-token');
+  win3.localStorage.setItem('meta-vpn-identity', 'app_test');
+  doc3.dispatchEvent(new win3.Event('DOMContentLoaded'));
+  await sleep(100);
+  check('dead token drops back to the login screen',
+    doc3.getElementById('screen-login').classList.contains('active')
+    && win3.localStorage.getItem('meta-vpn-token') === null);
+  // Android must allow the cleartext HTTP API base (owner chose HTTP + IP).
+  const manifest = fs.readFileSync(path.join(root, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf-8');
+  check('AndroidManifest allows cleartext traffic for the HTTP API base',
+    manifest.includes('android:usesCleartextTraffic="true"'));
+
+  // 22. Empty server list (panel with no upstreams yet) — the honest empty
+  // state must still work even now that the live panel HAS servers.
+  mockFetch.emptyServers = true;
+  const dom4 = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(window4) { window4.tailwind = { config: {} }; window4.fetch = mockFetch; },
+  });
+  const win4 = dom4.window; const doc4 = win4.document;
+  vm.runInContext(appJs, dom4.getInternalVMContext());
+  win4.localStorage.setItem('meta-vpn-token', 'mock-token');
+  win4.localStorage.setItem('meta-vpn-identity', 'app_test');
+  doc4.dispatchEvent(new win4.Event('DOMContentLoaded'));
+  await sleep(100);
+  check('empty server list shows the honest empty state',
+    doc4.getElementById('country-list').textContent.includes('هنوز سروری از سمت متا اضافه نشده است'));
+  check('empty server list counts ۰ کشور • ۰ سرور',
+    doc4.getElementById('servers-count').textContent.includes('۰ کشور'));
+  check('home card shows the no-server state when the list is empty',
+    doc4.getElementById('home-server-name').textContent.includes('سروری در دسترس نیست'));
+  doc4.getElementById('power-btn').dispatchEvent(new win4.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('power tap with no servers shows the honest no-server toast',
+    doc4.getElementById('toast-message').textContent.includes('سروری برای اتصال در دسترس نیست')
+    && doc4.getElementById('home-title').textContent === 'غیرفعال');
+  mockFetch.emptyServers = false;
+
+  // 23. Native tunnel bridge (MetaVpn Capacitor plugin) — mocked, because
+  // jsdom has no Android runtime. The mock plugin records calls and
+  // resolves connect; /connect returns a (mock) encrypted config here.
+  mockFetch.connectInfo = 'MOCK-ENCRYPTED-INFO';
+  const pluginCalls = { connect: [], disconnect: 0, setOptions: [], statusListeners: [] };
+  let mockStatus = {
+    state: 'connected', uplinkTotal: 1048576, downlinkTotal: 2097152,
+    uplinkRate: 10240, downlinkRate: 20480, error: null, remainingGb: 9.5,
+  };
+  const dom5 = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(window5) {
+      window5.tailwind = { config: {} };
+      window5.fetch = mockFetch;
+      window5.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          MetaVpn: {
+            connect: async (opts) => { pluginCalls.connect.push(opts); return { state: 'connected' }; },
+            disconnect: async () => { pluginCalls.disconnect += 1; return { state: 'disconnected' }; },
+            getStatus: async () => ({ ...mockStatus }),
+            setOptions: async (opts) => { pluginCalls.setOptions.push(opts); return {}; },
+            addListener: (event, cb) => { pluginCalls.statusListeners.push({ event, cb }); return { remove: () => {} }; },
+          },
+        },
+      };
+    },
+  });
+  const win5 = dom5.window; const doc5 = win5.document;
+  vm.runInContext(appJs, dom5.getInternalVMContext());
+  win5.localStorage.setItem('meta-vpn-token', 'mock-token');
+  win5.localStorage.setItem('meta-vpn-identity', 'app_test');
+  doc5.dispatchEvent(new win5.Event('DOMContentLoaded'));
+  await sleep(100);
+  check('tunnel harness: logged in with a real server list',
+    doc5.getElementById('home-server-name').textContent.includes('آلمان'));
+  doc5.getElementById('power-btn').dispatchEvent(new win5.Event('click', { bubbles: true }));
+  check('tunnel: power tap enters connecting state',
+    doc5.getElementById('home-title').textContent === 'در حال اتصال...');
+  await sleep(100);
+  check('tunnel: native connect resolves → home shows متصل',
+    doc5.getElementById('home-title').textContent === 'متصل');
+  check('tunnel: plugin.connect got the encrypted blob + token + settings',
+    pluginCalls.connect.length === 1
+    && pluginCalls.connect[0].config === 'MOCK-ENCRYPTED-INFO'
+    && pluginCalls.connect[0].token === 'mock-token'
+    && pluginCalls.connect[0].serverId === '11'
+    && pluginCalls.connect[0].adblock === false
+    && pluginCalls.connect[0].directIr === false);
+  check('tunnel: status listener subscribed (vpnStatus)',
+    pluginCalls.statusListeners.some((l) => l.event === 'vpnStatus'));
+  await sleep(1100);
+  check('tunnel: connected timer ticks (1 s)',
+    doc5.getElementById('home-timer').textContent === '۰۰:۰۰:۰۱');
+  check('tunnel: live speed readout appears in the server card',
+    doc5.getElementById('home-server-ping').textContent.includes('↓')
+    && doc5.getElementById('home-server-ping').textContent.includes('کیلوبایت/ثانیه'));
+  check('tunnel: remaining GB from native status updates the profile',
+    doc5.getElementById('profile-usage').textContent.includes('۰.۵'));
+  const adblock5 = doc5.getElementById('setting-adblock');
+  adblock5.checked = true;
+  adblock5.dispatchEvent(new win5.Event('change', { bubbles: true }));
+  await sleep(50);
+  check('tunnel: adblock toggle syncs live to the native tunnel',
+    pluginCalls.setOptions.length >= 1 && pluginCalls.setOptions[pluginCalls.setOptions.length - 1].adblock === true);
+  check('tunnel: kill-switch toggle exists in Settings',
+    doc5.getElementById('setting-killswitch') !== null);
+  doc5.getElementById('power-btn').dispatchEvent(new win5.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('tunnel: power tap while connected disconnects',
+    doc5.getElementById('home-title').textContent === 'غیرفعال'
+    && doc5.getElementById('home-timer').textContent === '۰۰:۰۰:۰۰');
+  check('tunnel: plugin.disconnect called once',
+    pluginCalls.disconnect === 1);
+  // Native permission error: VpnService consent needed → honest toast.
+  win5.Capacitor.Plugins.MetaVpn.connect = async () => {
+    throw { code: 'vpn_permission_required', message: 'VPN permission required' };
+  };
+  doc5.getElementById('power-btn').dispatchEvent(new win5.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('tunnel: VPN-permission rejection stays disconnected with an honest toast',
+    doc5.getElementById('home-title').textContent === 'غیرفعال'
+    && doc5.getElementById('toast-message').textContent.includes('اجازهٔ VPN'));
+  mockFetch.connectInfo = null;
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);
   process.exit(failures === 0 ? 0 : 1);

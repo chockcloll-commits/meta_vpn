@@ -2,16 +2,214 @@
 /* ============================================================================
    Meta VPN — scaffold app logic
    ----------------------------------------------------------------------------
-   PLACEHOLDER — SIMULATED CONNECTION ONLY. There is no real VPN/VLESS tunnel
-   yet: the power button pretends to connect (disconnected -> connecting ->
-   connected) so the UI flow can be reviewed. The real tunnel will be wired
-   through a native Android VpnService bridge in a later step.
-   Sample server data below is copied from the Stitch design export; it is NOT
-   live data and must be replaced by the Meta backend API (login, subscription,
-   server list, config delivery).
+   LIVE DATA — wired to the Meta panel API (https://meta.socialito.shop/meta-api)
+   on 2026-12-09: real username+password login (JWT), real server list,
+   real «پیام‌های روز» inbox, real invite-code redeem. The server list is
+   EMPTY until Meta gets its own upstream accounts — the UI says so honestly
+   and never invents servers.
+   REAL TUNNEL (2026-12-09): /connect returns the (encrypted) config and the
+   native Android VpnService + sing-box (libbox) bridge starts it for real
+   (the Tunnel object below; native code in
+   android/app/src/main/java/com/meta/vpn/). The bridge exists only inside
+   the Android app — in the web preview there is no native plugin, so the
+   app NEVER shows a fake "connected" state: with a config it says so and
+   stays disconnected.
    ========================================================================== */
 
-/* ---------- helpers ---------- */
+/* ---------- Meta panel API (live) ---------- */
+const API_BASE = 'https://meta.socialito.shop/meta-api';
+
+/* Minimal API client. request() throws { code, status, message } on HTTP
+   errors ('network' when the server cannot be reached at all — retried
+   once, in case the panel backend is briefly restarting). */
+const api = {
+  token: null,
+  deviceId: null,
+  getDeviceId() {
+    if (this.deviceId) return this.deviceId;
+    try {
+      let id = localStorage.getItem('meta-vpn-device-id');
+      if (!id) {
+        id = (window.crypto && window.crypto.randomUUID)
+          ? window.crypto.randomUUID()
+          : `dev-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+        localStorage.setItem('meta-vpn-device-id', id);
+      }
+      this.deviceId = id;
+    } catch (e) {
+      this.deviceId = `dev-${Date.now().toString(36)}`;
+    }
+    return this.deviceId;
+  },
+  saveToken(token) {
+    this.token = token || null;
+    try {
+      if (token) localStorage.setItem('meta-vpn-token', token);
+      else localStorage.removeItem('meta-vpn-token');
+    } catch (e) { /* storage unavailable */ }
+  },
+  async request(path, opts = {}) {
+    const method = opts.method || 'GET';
+    const headers = {};
+    if (opts.form) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    else if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.auth !== false && this.token) headers.Authorization = `Bearer ${this.token}`;
+    const init = { method, headers };
+    if (opts.body !== undefined) {
+      init.body = opts.form ? new URLSearchParams(opts.body).toString() : JSON.stringify(opts.body);
+    }
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch(API_BASE + path, init);
+        let data = {};
+        try { data = await res.json(); } catch (e) { data = {}; }
+        if (!res.ok) {
+          throw { code: data.code || 'http_error', status: res.status, message: data.message || `خطای سرور (${res.status})` };
+        }
+        return data;
+      } catch (e) {
+        if (e && (e.code === 'http_error' || e.status)) throw e;
+        lastErr = { code: 'network', status: 0, message: 'به سرور متصل نشد' };
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    throw lastErr;
+  },
+};
+
+/* ---------- native tunnel bridge (MetaVpn Capacitor plugin) ----------
+   Contract (native: android/app/src/main/java/com/meta/vpn/MetaVpnPlugin.java
+   + MetaVpnService.java, sing-box/libbox core):
+   - connect({config, serverName, serverId, token, adblock, directIr,
+     killSwitch, autoConnect}) → resolves {state:'connected'} once the core
+     reports traffic; rejects {code, message} on failure. The encrypted
+     `config` blob is passed through untouched — decryption + protocol
+     translation (VLESS/VMess/Trojan/Shadowsocks/Hysteria2/TUIC/WireGuard)
+     happen in native code so the AES key never enters the web layer.
+   - disconnect() → resolves when the tunnel is down.
+   - getStatus() → {state, uplinkTotal, downlinkTotal, uplinkRate,
+     downlinkRate, error, remainingGb}.
+   - setOptions({adblock, directIr, killSwitch}) → live routing reload.
+   - event 'vpnStatus' with the getStatus shape, pushed on state change
+     and every 1 s tick while connected.
+   Absent plugin (web preview / tests) → Tunnel.available is false and the
+   UI stays honestly disconnected; usage metering then cannot run, because
+   there is no tunnel to meter. */
+const Tunnel = {
+  _plugin() {
+    try {
+      const C = window.Capacitor;
+      if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
+      const p = C.Plugins && C.Plugins.MetaVpn;
+      return (p && typeof p.connect === 'function') ? p : null;
+    } catch (e) { return null; }
+  },
+  get available() { return !!this._plugin(); },
+  settings() {
+    let adblock = false, directIr = false, killSwitch = false, autoConnect = true;
+    try {
+      adblock = localStorage.getItem('meta-vpn-adblock') === '1';
+      directIr = localStorage.getItem('meta-vpn-direct-ir') === '1';
+      killSwitch = localStorage.getItem('meta-vpn-killswitch') === '1';
+      autoConnect = localStorage.getItem('meta-vpn-autoconnect') !== '0';
+    } catch (e) { /* storage unavailable */ }
+    return { adblock, directIr, killSwitch, autoConnect };
+  },
+  connect(opts) {
+    const p = this._plugin();
+    if (!p) return Promise.reject({ code: 'no_native', message: 'تونل واقعی در نسخهٔ بعد فعال می‌شود' });
+    return p.connect(opts);
+  },
+  disconnect() {
+    const p = this._plugin();
+    if (!p) return Promise.resolve({ state: 'disconnected' });
+    return p.disconnect();
+  },
+  getStatus() {
+    const p = this._plugin();
+    if (!p) {
+      return Promise.resolve({
+        state: 'disconnected', uplinkTotal: 0, downlinkTotal: 0,
+        uplinkRate: 0, downlinkRate: 0, error: null, remainingGb: null,
+      });
+    }
+    return p.getStatus();
+  },
+  setOptions(opts) {
+    const p = this._plugin();
+    if (!p) return Promise.resolve();
+    return p.setOptions(opts);
+  },
+  onStatus(cb) {
+    try {
+      const p = this._plugin();
+      if (p && typeof p.addListener === 'function') return p.addListener('vpnStatus', cb);
+    } catch (e) { /* no listener support */ }
+    return null;
+  },
+};
+
+/* Bytes/s → Persian-friendly rate (used for the live speed readout). */
+function formatSpeed(bytesPerSec) {
+  const b = Math.max(0, Number(bytesPerSec) || 0);
+  if (b < 1024) return `${toFa(Math.round(b))} بایت/ثانیه`;
+  if (b < 1024 * 1024) return `${toFa((b / 1024).toFixed(1))} کیلوبایت/ثانیه`;
+  return `${toFa((b / (1024 * 1024)).toFixed(1))} مگابایت/ثانیه`;
+}
+
+/* Auth + data calls (mobile API — see meta-panel-plan.md §3.2). */
+async function apiLogin(username, password, force) {
+  const data = await api.request('/auth/login', {
+    method: 'POST',
+    auth: false,
+    body: {
+      username, password,
+      unique_id: api.getDeviceId(),
+      device_info: 'Meta VPN Android 1.0',
+      force: !!force,
+    },
+  });
+  api.saveToken(data.token);
+  return data.auth_user || null;
+}
+async function apiValidateSession() {
+  if (!api.token) return null;
+  try {
+    const data = await api.request('/auth/user', { method: 'GET' });
+    return data.auth_user || null;
+  } catch (e) {
+    if (e.status === 401) api.saveToken(null);
+    return null;
+  }
+}
+async function apiLogout() {
+  try { await api.request('/auth/logout', { method: 'POST' }); } catch (e) { /* best effort */ }
+  api.saveToken(null);
+}
+async function apiFetchServers() {
+  const data = await api.request('/servers', { method: 'GET' });
+  return Array.isArray(data.categories) ? data.categories : [];
+}
+async function apiFetchMessages() {
+  const data = await api.request('/messages', { method: 'GET' });
+  const list = Array.isArray(data.messages) ? data.messages : [];
+  if (list.length === 0 && typeof data.current === 'string' && data.current.trim()) {
+    return [{ id: 'current', body: data.current, date: '', time: '' }];
+  }
+  return list;
+}
+async function apiConnect(serverId) {
+  return api.request('/connect', { method: 'POST', body: { server_id: serverId || '' } });
+}
+/* off-code-check reads form data (parseBody), not JSON — and one call both
+   validates AND applies the gift (adds GB/days, returns the updated user). */
+async function apiRedeem(code) {
+  return api.request('/off-code-check', { method: 'POST', form: true, body: { code } });
+}
+
+/* ---------- helpers (restored from the pre-wiring file — they were in the
+   replaced header block) ---------- */
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 const toFa = (s) => String(s).replace(/\d/g, (d) => FA_DIGITS[Number(d)]);
 const faNum = (n) => toFa(n);
@@ -22,40 +220,94 @@ const formatTimer = (totalSeconds) => {
   return toFa(`${h}:${m}:${s}`);
 };
 
-/* ---------- sample server data (from the Stitch export) ---------- */
-const COUNTRIES = [
-  { id: 'de', name: 'آلمان', nameEn: 'Germany', flag: '🇩🇪', region: 'europe', note: 'بهترین سرعت', servers: 4 },
-  { id: 'nl', name: 'هلند', nameEn: 'Netherlands', flag: '🇳🇱', region: 'europe', note: 'آمستردام و روتردام', servers: 3 },
-  { id: 'fi', name: 'فنلاند', nameEn: 'Finland', flag: '🇫🇮', region: 'europe', note: 'هلسینکی', servers: 2 },
-  { id: 'fr', name: 'فرانسه', nameEn: 'France', flag: '🇫🇷', region: 'europe', note: 'پاریس و مارسی', servers: 3 },
-  { id: 'gb', name: 'انگلستان', nameEn: 'United Kingdom', flag: '🇬🇧', region: 'europe', note: 'لندن و منچستر', servers: 2 },
-  { id: 'tr', name: 'ترکیه', nameEn: 'Türkiye', flag: '🇹🇷', region: 'asia', note: 'پینگ نزدیک', servers: 2 },
-];
-
-const SERVERS = [
-  { id: 'frankfurt-01', country: 'de', city: 'فرانکفورت ۰۱', label: 'استاندارد', ping: 32, load: 28, pinned: true, starred: true, featured: true, featuredNote: 'سازگار با ایرانسل و همراه‌اول' },
-  { id: 'frankfurt-02', country: 'de', city: 'فرانکفورت ۰۲', label: 'ضد فیلتر', ping: 35, load: 31, pinned: false, starred: true, tag: 'همراه اول و ایرانسل' },
-  { id: 'berlin-01', country: 'de', city: 'برلین ۰۱', label: 'پرسرعت', ping: 38, load: 44, pinned: false, starred: false, tag: 'ویژه دانلود' },
-  { id: 'nuremberg-03', country: 'de', city: 'نورنبرگ ۰۳', label: '', ping: 42, load: 20, pinned: false, starred: false },
-  { id: 'amsterdam-01', country: 'nl', city: 'آمستردام ۰۱', label: 'پرسرعت', ping: 45, load: 36, pinned: true, starred: false },
-  { id: 'amsterdam-02', country: 'nl', city: 'آمستردام ۰۲', label: '', ping: 47, load: 41, pinned: false, starred: false },
-  { id: 'rotterdam-02', country: 'nl', city: 'روتردام ۰۲', label: '', ping: 48, load: 33, pinned: false, starred: false },
-  { id: 'helsinki-01', country: 'fi', city: 'هلسینکی ۰۱', label: '', ping: 52, load: 29, pinned: false, starred: false },
-  { id: 'helsinki-02', country: 'fi', city: 'هلسینکی ۰۲', label: '', ping: 55, load: 38, pinned: false, starred: false },
-  { id: 'paris-01', country: 'fr', city: 'پاریس ۰۱', label: '', ping: 74, load: 47, pinned: false, starred: false },
-  { id: 'paris-02', country: 'fr', city: 'پاریس ۰۲', label: '', ping: 76, load: 52, pinned: false, starred: false },
-  { id: 'marseille-02', country: 'fr', city: 'مارسی ۰۲', label: '', ping: 79, load: 44, pinned: false, starred: false },
-  { id: 'london-01', country: 'gb', city: 'لندن ۰۱', label: '', ping: 82, load: 58, pinned: false, starred: false },
-  { id: 'manchester-02', country: 'gb', city: 'منچستر ۰۲', label: '', ping: 86, load: 61, pinned: false, starred: false },
-  { id: 'istanbul-01', country: 'tr', city: 'استانبول ۰۱', label: '', ping: 40, load: 34, pinned: false, starred: false },
-  { id: 'istanbul-02', country: 'tr', city: 'استانبول ۰۲', label: 'پینگ پایین', ping: 42, load: 30, pinned: false, starred: false },
-];
+/* ---------- live server data (from GET /servers) ---------- */
+/* Categories from the panel: [{ id, name, servers: [{ id, name, image,
+   link, children: [{ id, name, link }] }] }]. Parents with children are
+   country folders; children are the nodes. Ping/load are not reported by
+   the panel — they render as '—' until measured. */
+let COUNTRIES = [];
+let SERVERS = [];
+const COUNTRY_FLAGS = {
+  'آلمان': '🇩🇪', Germany: '🇩🇪', 'هلند': '🇳🇱', Netherlands: '🇳🇱',
+  'فنلاند': '🇫🇮', Finland: '🇫🇮', 'فرانسه': '🇫🇷', France: '🇫🇷',
+  'انگلستان': '🇬🇧', 'بریتانیا': '🇬🇧', 'انگلیس': '🇬🇧', 'United Kingdom': '🇬🇧',
+  'ترکیه': '🇹🇷', 'Türkiye': '🇹🇷', Turkey: '🇹🇷',
+  'آمریکا': '🇺🇸', 'United States': '🇺🇸', 'کانادا': '🇨🇦', Canada: '🇨🇦',
+  'سوئیس': '🇨🇭', Switzerland: '🇨🇭', 'سوئد': '🇸🇪', Sweden: '🇸🇪',
+  'نروژ': '🇳🇴', Norway: '🇳🇴', 'لهستان': '🇵🇱', Poland: '🇵🇱',
+  'ایتالیا': '🇮🇹', Italy: '🇮🇹', 'اسپانیا': '🇪🇸', Spain: '🇪🇸',
+  'امارات': '🇦🇪', 'قطر': '🇶🇦', 'ژاپن': '🇯🇵', Japan: '🇯🇵',
+  'کره': '🇰🇷', Korea: '🇰🇷', 'سنگاپور': '🇸🇬', Singapore: '🇸🇬',
+  'هند': '🇮🇳', India: '🇮🇳', 'روسیه': '🇷🇺', Russia: '🇷🇺',
+};
+const COUNTRY_REGIONS = {
+  'آلمان': 'europe', Germany: 'europe', 'هلند': 'europe', Netherlands: 'europe',
+  'فنلاند': 'europe', Finland: 'europe', 'فرانسه': 'europe', France: 'europe',
+  'انگلستان': 'europe', 'بریتانیا': 'europe', 'United Kingdom': 'europe',
+  'ترکیه': 'asia', 'Türkiye': 'asia', Turkey: 'asia',
+  'آمریکا': 'america', 'United States': 'america', 'کانادا': 'america', Canada: 'america',
+  'سوئیس': 'europe', Switzerland: 'europe', 'سوئد': 'europe', Sweden: 'europe',
+  'نروژ': 'europe', Norway: 'europe', 'لهستان': 'europe', Poland: 'europe',
+  'ایتالیا': 'europe', Italy: 'europe', 'اسپانیا': 'europe', Spain: 'europe',
+  'امارات': 'asia', 'قطر': 'asia', 'ژاپن': 'asia', Japan: 'asia',
+  'کره': 'asia', Korea: 'asia', 'سنگاپور': 'asia', Singapore: 'asia',
+  'هند': 'asia', India: 'asia', 'روسیه': 'europe', Russia: 'europe',
+};
+function flagForCountry(name, image) {
+  // The panel may send a flag emoji in `image`; a URL there is not a flag.
+  if (typeof image === 'string' && image && !image.startsWith('http') && image.length <= 8) return image;
+  return COUNTRY_FLAGS[name] || '🌐';
+}
+function applyServerData(categories) {
+  const countries = [];
+  const servers = [];
+  (categories || []).forEach((cat) => {
+    (cat.servers || []).forEach((folder) => {
+      const kids = Array.isArray(folder.children) ? folder.children : [];
+      const countryId = String(folder.id);
+      const country = {
+        id: countryId,
+        name: folder.name || '',
+        nameEn: '',
+        flag: flagForCountry(folder.name, folder.image),
+        region: COUNTRY_REGIONS[folder.name] || '',
+        note: '',
+        servers: kids.length,
+      };
+      const addNode = (node, pinned) => {
+        servers.push({
+          id: String(node.id), country: countryId,
+          city: node.name || '', label: '', ping: null, load: null,
+          pinned: !!pinned, starred: false,
+        });
+      };
+      if (kids.length > 0) {
+        countries.push(country);
+        kids.forEach((k) => addNode(k, false));
+      } else if (folder.link) {
+        // Standalone node (no children, has a link): its own one-node group.
+        countries.push(country);
+        addNode(folder, false);
+      }
+    });
+  });
+  COUNTRIES = countries;
+  SERVERS = servers;
+  // The first server is pinned by default (it is also the tour's step-2
+  // target); the user can star/unstar the rest.
+  if (SERVERS.length > 0) SERVERS[0].pinned = true;
+  state.expanded = {};
+  if (COUNTRIES.length > 0) state.expanded[COUNTRIES[0].id] = true;
+  state.selectedServerId = SERVERS.length > 0 ? SERVERS[0].id : '';
+}
+async function refreshServers() {
+  const categories = await apiFetchServers();
+  applyServerData(categories);
+  renderHome();
+  renderServers();
+}
 
 const countryOf = (server) => COUNTRIES.find((c) => c.id === server.country);
-const serverLabel = (server) => {
-  const c = countryOf(server);
-  return `${c.name} - ${server.city.replace(/ ۰\d$/, '').replace(/ ۰\d$/, '')}`;
-};
 
 /* ---------- app version (single source; shown in Settings/Profile/Login) ---------- */
 const APP_VERSION = '۱.۰'; // package.json 1.0.0 / versionCode 1 / versionName "1.0"
@@ -68,14 +320,18 @@ const state = {
   accent: 'mint',            // mint | blue | violet | orange | rose | teal | custom
   customColor: '#2dbe8c',    // user-picked accent (WISH 20 — "مداد رنگی")
   loggedIn: false,
-  identity: '',              // phone or email used to sign in (demo flow)
-  selectedServerId: 'frankfurt-01',
+  identity: '',              // username signed in with (real panel account)
+  profile: null,             // auth_user from the panel (/auth/login, /auth/user)
+  selectedServerId: '',
+  serverMessages: [],        // real announcements from GET /messages
+  lastConfig: null,          // encrypted config from /connect (handed to the native tunnel)
+  liveSpeed: { down: 0, up: 0 }, // bytes/s from the native tunnel status stream
   connectedSeconds: 0,
   timerId: null,
   connectTimeoutId: null,
   search: '',
   region: 'all',             // all | favorites | europe | asia | america
-  expanded: { de: true },
+  expanded: {},
 };
 
 /* ---------- theme ---------- */
@@ -337,6 +593,21 @@ let paletteDraft = null;
 const PALETTE_SHADES = [
   { s: 0.85, v: 0.35 }, { s: 0.9, v: 0.55 }, { s: 0.85, v: 0.75 }, { s: 0.65, v: 0.92 }, { s: 0.4, v: 0.97 },
 ];
+/* Shades-row rebuild cache (palette jank fix, 2026-12-09): the shade colors
+   depend only on the hue, and the ring highlight only on the nearest
+   shade — so during an SV drag (hue fixed) rebuilding 5 buttons +
+   listeners on every pointermove is pure churn on a phone WebView. Rebuild
+   only when the hue or the nearest shade actually changes. */
+let lastShadeHue = null;
+let lastShadeNearest = -1;
+function nearestShadeIndex(s, v) {
+  let best = 0; let bestD = Infinity;
+  PALETTE_SHADES.forEach((sh, i) => {
+    const d = Math.abs(sh.s - s) + Math.abs(sh.v - v);
+    if (d < bestD) { bestD = d; best = i; }
+  });
+  return best;
+}
 /* The palette opens on the color the app is showing now: the saved custom
    color, else the active accent's container (real Chromium resolves the
    var; jsdom does not, so it falls back to the saved custom color). */
@@ -349,6 +620,12 @@ function paletteCurrentHex() {
   return isValidHex(state.customColor) ? state.customColor : '#2dbe8c';
 }
 function openPalette() {
+  // BUG (palette hang, 2026-12-09): the guided tour sits above the palette
+  // (z-90) and its dim swallows every tap, so a user who opens the palette
+  // mid-tour sees nothing respond. Opening the palette is a deliberate
+  // move away from the tour — hide the tour overlay first (without
+  // marking it done; it still owes its once-after-login showing).
+  if (tourStepIndex >= 0) hideTourOverlay();
   paletteDraft = hexToHsv(paletteCurrentHex());
   renderPalette();
   const sheet = document.getElementById('palette-sheet');
@@ -375,22 +652,30 @@ function renderPalette() {
   if (hexEl) hexEl.textContent = hex.toUpperCase();
   const shadesEl = document.getElementById('palette-shades');
   if (shadesEl) {
-    shadesEl.innerHTML = '';
-    PALETTE_SHADES.forEach((sh) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'palette-shade w-9 h-9 rounded-full shadow-sm shrink-0 transition-transform active:scale-90';
-      const shHex = hsvToHex(h, sh.s, sh.v);
-      b.style.background = shHex;
-      b.setAttribute('aria-label', shHex);
-      if (Math.abs(sh.s - s) < 0.06 && Math.abs(sh.v - v) < 0.06) {
-        b.classList.add('ring-2', 'ring-offset-2');
-        b.style.setProperty('--tw-ring-color', 'var(--mv-primary)');
-        b.style.setProperty('--tw-ring-offset-color', 'var(--mv-surface-lowest)');
-      }
-      b.addEventListener('click', () => { paletteDraft = { h, s: sh.s, v: sh.v }; renderPalette(); });
-      shadesEl.appendChild(b);
-    });
+    // Rebuild only when the hue or the nearest shade changed (see cache
+    // above) — during a drag the thumb/preview/hex update every move, the
+    // shade buttons do not need to be recreated.
+    const hueKey = Math.round(h);
+    const nearKey = nearestShadeIndex(s, v);
+    if (shadesEl.childElementCount === 0 || hueKey !== lastShadeHue || nearKey !== lastShadeNearest) {
+      lastShadeHue = hueKey; lastShadeNearest = nearKey;
+      shadesEl.innerHTML = '';
+      PALETTE_SHADES.forEach((sh, si) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'palette-shade w-9 h-9 rounded-full shadow-sm shrink-0 transition-transform active:scale-90';
+        const shHex = hsvToHex(h, sh.s, sh.v);
+        b.style.background = shHex;
+        b.setAttribute('aria-label', shHex);
+        if (si === nearKey) {
+          b.classList.add('ring-2', 'ring-offset-2');
+          b.style.setProperty('--tw-ring-color', 'var(--mv-primary)');
+          b.style.setProperty('--tw-ring-offset-color', 'var(--mv-surface-lowest)');
+        }
+        b.addEventListener('click', () => { paletteDraft = { h, s: sh.s, v: sh.v }; renderPalette(); });
+        shadesEl.appendChild(b);
+      });
+    }
   }
 }
 /* Pointer drag on a picker area: pointer events where available, mouse
@@ -491,6 +776,15 @@ function showToast(message) {
 /* ---------- navigation ---------- */
 function showScreen(name) {
   state.screen = name;
+  // BUG (palette hang, 2026-12-09): the guided tour is a guide, not a
+  // lock. If the user navigates away on their own (bottom nav, back
+  // buttons), hide its overlay so it stops swallowing taps — but do NOT
+  // mark the tour done: it still owes the user its once-after-login
+  // showing (the smoke tour test and the approved tour behavior require
+  // the flag to be set only by an explicit تمام / رد کردن / dim tap).
+  // Tour-driven navigation (goTourStep) sets tourOwnNav so advancing the
+  // tour does not hide it.
+  if (tourStepIndex >= 0 && !tourOwnNav) hideTourOverlay();
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === `screen-${name}`));
   // The login screen is a full-screen flow: hide the bottom navigation.
   const bottomNav = document.getElementById('bottom-nav');
@@ -514,6 +808,9 @@ const TOUR_STEPS = [
   { screen: 'settings', target: '#theme-segmented', text: 'تم و رنگ اکسنت را از اینجا عوض کنید' },
 ];
 let tourStepIndex = -1; // -1 = tour not open
+/* Set while goTourStep navigates to its step's screen, so the
+   user-navigation check in showScreen does not end the tour. */
+let tourOwnNav = false;
 
 function isTourDone() {
   try { return localStorage.getItem('meta-vpn-tour-done') === '1'; } catch (e) { return false; }
@@ -545,7 +842,9 @@ function goTourStep(i) {
   const overlay = document.getElementById('tour-overlay');
   if (!overlay || !step) return;
   overlay.classList.remove('hidden');
+  tourOwnNav = true;
   showScreen(step.screen);
+  tourOwnNav = false;
   document.getElementById('tour-text').textContent = step.text;
   document.getElementById('tour-step-label').textContent = `${faNum(i + 1)} از ${faNum(TOUR_STEPS.length)}`;
   document.querySelectorAll('#tour-dots .tour-dot').forEach((d, di) => {
@@ -556,6 +855,16 @@ function goTourStep(i) {
 }
 
 function startTour() { goTourStep(0); }
+
+/* Hide the tour overlay WITHOUT marking the tour done: the user walked
+   away (navigated, opened the palette), so the overlay must stop
+   blocking — but the tour still owes its once-after-login showing, which
+   only an explicit تمام / رد کردن / dim tap completes (finishTour). */
+function hideTourOverlay() {
+  tourStepIndex = -1;
+  const overlay = document.getElementById('tour-overlay');
+  if (overlay) overlay.classList.add('hidden');
+}
 
 function finishTour() {
   tourStepIndex = -1;
@@ -644,30 +953,155 @@ function updateTimerLabel() {
 }
 
 function renderHomeServerCard() {
-  const server = SERVERS.find((s) => s.id === state.selectedServerId) || SERVERS[0];
-  const country = countryOf(server);
   const nameEl = document.getElementById('home-server-name');
   const codeEl = document.getElementById('home-server-code');
   const pingEl = document.getElementById('home-server-ping');
+  const subEl = document.getElementById('home-server-sub');
   if (!nameEl) return;
+  const server = SERVERS.find((s) => s.id === state.selectedServerId);
+  if (!server) {
+    // Honest empty state: no upstream accounts yet, so no servers at all.
+    nameEl.textContent = 'سروری در دسترس نیست';
+    codeEl.textContent = '—';
+    pingEl.textContent = '—';
+    if (subEl) subEl.textContent = 'هنوز سروری از سمت متا اضافه نشده است';
+    return;
+  }
+  const country = countryOf(server);
   nameEl.textContent = `${country.name} – ${server.city.replace(/ ۰\d$/, '')}`;
-  codeEl.textContent = country.id.toUpperCase();
-  pingEl.textContent = state.homeState === 'connected' ? 'متصل' : `${faNum(server.ping)} ms`;
+  // The chip shows the country flag. (It used to show country.id — fine
+  // when ids were 'de'/'nl', but the live panel sends numeric group ids
+  // like 88001, which rendered as a bare number on the card.)
+  codeEl.textContent = country.flag || '🌐';
+  pingEl.textContent = state.homeState === 'connected' ? 'متصل' : (server.ping == null ? '—' : `${faNum(server.ping)} ms`);
+  if (subEl) subEl.textContent = 'تونل مستقیم ابری • پایداری ۹۹.۹٪';
 }
 
-function startConnect() {
+/* Real connect — /connect returns the (encrypted) config in `info`, and
+   when the native tunnel is present the blob goes straight to it
+   (decryption + protocol translation happen in native code). In the web
+   preview there is no native plugin, so the app stays honestly
+   disconnected. The connected state + timer only become reachable through
+   the native bridge. */
+async function startConnect() {
   if (state.homeState !== 'disconnected') return;
+  if (SERVERS.length === 0) {
+    showToast('سروری برای اتصال در دسترس نیست');
+    return;
+  }
   state.homeState = 'connecting';
   renderHome();
-  // PLACEHOLDER: simulated handshake delay. Real flow: ask the native
-  // VpnService bridge to start the tunnel with the selected server config.
-  state.connectTimeoutId = setTimeout(() => {
-    state.homeState = 'connected';
-    state.connectedSeconds = 0;
-    updateTimerLabel();
-    state.timerId = setInterval(() => { state.connectedSeconds += 1; updateTimerLabel(); }, 1000);
+  try {
+    const res = await apiConnect(state.selectedServerId);
+    if (!res || !res.info) {
+      state.homeState = 'disconnected';
+      renderHome();
+      showToast('سروری برای اتصال در دسترس نیست');
+      return;
+    }
+    state.lastConfig = res.info;
+    try { localStorage.setItem('meta-vpn-last-server', state.selectedServerId); } catch (e) { /* ignore */ }
+    if (!Tunnel.available) {
+      // Web preview: config received, but no native tunnel to run it.
+      state.homeState = 'disconnected';
+      renderHome();
+      showToast('تنظیمات اتصال دریافت شد؛ تونل واقعی در نسخهٔ بعد فعال می‌شود');
+      return;
+    }
+    const server = SERVERS.find((s) => s.id === state.selectedServerId);
+    const s = Tunnel.settings();
+    try { localStorage.setItem('meta-vpn-was-connected', '1'); } catch (e) { /* ignore */ }
+    await Tunnel.connect({
+      config: res.info,
+      serverName: server ? `${countryOf(server)?.name || ''} – ${server.city}` : '',
+      serverId: String(state.selectedServerId),
+      token: api.token || '',
+      adblock: s.adblock, directIr: s.directIr, killSwitch: s.killSwitch, autoConnect: s.autoConnect,
+    });
+    setConnected();
+  } catch (e) {
+    state.homeState = 'disconnected';
     renderHome();
-  }, 1800);
+    if (e && e.code === 'vpn_permission_required') {
+      showToast('برای اتصال، اجازهٔ VPN را در پنجرهٔ سیستم تأیید کنید');
+    } else if (e && e.code === 'network') {
+      showToast('به سرور متصل نشد؛ اینترنت را بررسی کنید');
+    } else if (e && e.code === 'no_native') {
+      showToast('تنظیمات اتصال دریافت شد؛ تونل واقعی در نسخهٔ بعد فعال می‌شود');
+    } else {
+      showToast(e && e.message ? e.message : 'اتصال ناموفق بود؛ دوباره تلاش کنید');
+    }
+  }
+}
+
+/* Connected: the 1 s interval ticks the timer and polls native status for
+   the live speed readout + the server's fresh remaining GB (the tunnel
+   reports usage deltas to the panel itself, so metering survives the UI
+   being closed; remainingGb arrives with each report's auth_user). */
+function setConnected() {
+  state.homeState = 'connected';
+  state.connectedSeconds = 0;
+  state.liveSpeed = { down: 0, up: 0 };
+  renderHome();
+  if (state.timerId) clearInterval(state.timerId);
+  state.timerId = setInterval(() => {
+    state.connectedSeconds += 1;
+    updateTimerLabel();
+    Tunnel.getStatus().then((st) => { if (st) applyTunnelStatus(st); }).catch(() => { /* keep timer */ });
+  }, 1000);
+  Tunnel.onStatus((st) => { if (st) applyTunnelStatus(st); });
+}
+
+function applyTunnelStatus(st) {
+  if (!st) return;
+  state.liveSpeed = { down: st.downlinkRate || 0, up: st.uplinkRate || 0 };
+  if (st.state === 'error' || st.state === 'disconnected') {
+    // The tunnel died unexpectedly (with kill-switch on, the native side
+    // holds the TUN blocked until the user reconnects or turns it off).
+    if (state.homeState === 'connected') {
+      clearInterval(state.timerId);
+      state.timerId = null;
+      state.homeState = 'disconnected';
+      state.connectedSeconds = 0;
+      state.liveSpeed = { down: 0, up: 0 };
+      renderHome();
+      showToast(st.error || 'اتصال قطع شد');
+    }
+    return;
+  }
+  if (st.remainingGb != null && state.profile) {
+    state.profile.remaining_gb = st.remainingGb;
+    if (state.profile.total_quota_gb != null) {
+      state.profile.used_gb = Math.max(0, Math.round((state.profile.total_quota_gb - st.remainingGb) * 10000) / 10000);
+    }
+    renderProfile();
+  }
+  renderSpeed();
+}
+
+/* Live up/down readout in the server card's ping slot (connected only). */
+function renderSpeed() {
+  const pingEl = document.getElementById('home-server-ping');
+  if (!pingEl || state.homeState !== 'connected') return;
+  pingEl.textContent = `↓ ${formatSpeed(state.liveSpeed.down)}  ↑ ${formatSpeed(state.liveSpeed.up)}`;
+}
+
+/* ---------- auto-connect (native app only) ----------
+   After a fresh login or a restored session, if auto-connect is on and the
+   app was connected when it last closed, reconnect to the last server
+   (or the first available one). Runs once per app start. */
+let _autoConnectTried = false;
+function maybeAutoConnect() {
+  if (_autoConnectTried || !Tunnel.available || !state.loggedIn) return;
+  _autoConnectTried = true;
+  const s = Tunnel.settings();
+  let wasConnected = false;
+  try { wasConnected = localStorage.getItem('meta-vpn-was-connected') === '1'; } catch (e) { /* ignore */ }
+  if (!s.autoConnect || !wasConnected || SERVERS.length === 0) return;
+  let lastId = null;
+  try { lastId = localStorage.getItem('meta-vpn-last-server'); } catch (e) { /* ignore */ }
+  const target = SERVERS.find((x) => String(x.id) === String(lastId)) || SERVERS[0];
+  if (target) connectToServer(target.id);
 }
 
 function disconnect() {
@@ -675,8 +1109,16 @@ function disconnect() {
   clearInterval(state.timerId);
   state.timerId = null;
   state.connectedSeconds = 0;
+  state.liveSpeed = { down: 0, up: 0 };
+  try { localStorage.setItem('meta-vpn-was-connected', '0'); } catch (e) { /* ignore */ }
+  const wasConnected = state.homeState !== 'disconnected';
   state.homeState = 'disconnected';
   renderHome();
+  // State flips synchronously so a server switch can startConnect at once;
+  // the native teardown runs in the background.
+  if (wasConnected && Tunnel.available) {
+    Tunnel.disconnect().catch(() => { /* best effort */ });
+  }
 }
 
 function onPowerButton() {
@@ -685,44 +1127,77 @@ function onPowerButton() {
   // taps while connecting are ignored
 }
 
-/* ---------- profile (WISH 9 — neutral placeholder until a real backend exists) ---------- */
+/* ---------- profile (real panel account — /auth/user) ---------- */
 function renderProfile() {
   const nameEl = document.getElementById('profile-username');
   const initialEl = document.getElementById('profile-initial');
   const chip = document.getElementById('profile-status-chip');
   const planText = document.getElementById('profile-plan-text');
+  const usageEl = document.getElementById('profile-usage');
+  const devicesEl = document.getElementById('profile-devices');
+  const serverEl = document.getElementById('profile-server');
+  const noteEl = document.getElementById('profile-note');
   if (!nameEl) return;
+  const p = state.profile;
   const guest = !state.loggedIn || !state.identity;
   const identity = state.identity || '';
   nameEl.textContent = guest ? 'مهمان' : identity;
   if (initialEl) initialEl.textContent = guest ? 'م' : (identity.trim().charAt(0) || 'م');
-  if (chip) chip.textContent = guest ? 'مهمان' : 'وارد شده‌اید';
-  if (planText) planText.textContent = guest
-    ? 'هنوز اشتراکی ثبت نشده است'
-    : 'اشتراک شما پس از اتصال به سرور متا فعال می‌شود';
+  if (chip) chip.textContent = guest ? 'مهمان' : (p && p.plan_type ? p.plan_type : 'وارد شده‌اید');
+  if (planText) {
+    planText.textContent = guest
+      ? 'هنوز اشتراکی ثبت نشده است'
+      : (p ? `${p.plan_type || ''} — ${faNum(p.remaining_gb ?? 0)} گیگابایت، ${faNum(p.remaining_days ?? 0)} روز مانده` : 'اشتراک شما پس از اتصال به سرور متا فعال می‌شود');
+  }
+  if (usageEl) usageEl.textContent = guest ? '—' : `${faNum(p ? (p.used_gb ?? 0) : 0)} گیگابایت`;
+  if (devicesEl) {
+    devicesEl.textContent = guest
+      ? '—'
+      : `${faNum(p ? (p.active_devices ?? 0) : 0)} از ${faNum(p ? (p.max_devices ?? 0) : 0)}`;
+  }
+  if (serverEl) {
+    const server = SERVERS.find((s) => s.id === state.selectedServerId);
+    serverEl.textContent = server ? `${countryOf(server).name}` : '—';
+  }
+  if (noteEl) noteEl.classList.toggle('hidden', !guest);
 }
 
-/* ---------- login (WISH 5 — UI-only demo flow; there is NO Meta backend yet,
-   so sign-in is simulated and will be wired to the real backend later) ---------- */
-function loginSuccess(identity) {
+/* ---------- login (real panel login — POST /auth/login, JWT) ---------- */
+function showLoginError(message) {
+  const el = document.getElementById('login-error');
+  if (!el) return;
+  if (message) { el.textContent = message; el.classList.remove('hidden'); }
+  else el.classList.add('hidden');
+}
+function showForceLoginBtn(show) {
+  const btn = document.getElementById('login-force-btn');
+  if (btn) btn.classList.toggle('hidden', !show);
+}
+
+function loginSuccess(identity, profile) {
   state.loggedIn = true;
   state.identity = identity || '';
+  state.profile = profile || null;
   try {
-    localStorage.setItem('meta-vpn-logged-in', '1');
     localStorage.setItem('meta-vpn-identity', state.identity);
   } catch (e) { /* storage unavailable */ }
   renderProfile();
   showScreen('home');
-  showToast('خوش آمدید! (ورود نمایشی — اتصال واقعی به‌زودی)');
+  showToast('خوش آمدید!');
+  // Refresh live data now that we have a token.
+  refreshServers().then(() => maybeAutoConnect()).catch(() => { /* toast comes from the caller */ });
+  refreshServerMessages().catch(() => { /* inbox stays empty until opened */ });
   // WISH 30 — the tour runs once, right after the first successful login.
   if (!isTourDone()) startTour();
 }
 
-function logout() {
+async function logout() {
+  await apiLogout();
   state.loggedIn = false;
   state.identity = '';
+  state.profile = null;
+  state.serverMessages = [];
   try {
-    localStorage.removeItem('meta-vpn-logged-in');
     localStorage.removeItem('meta-vpn-identity');
   } catch (e) { /* storage unavailable */ }
   renderProfile();
@@ -730,16 +1205,42 @@ function logout() {
   showToast('از حساب خارج شدید');
 }
 
-/* ---------- server messages inbox (WISH 31) ---------- */
-/* Messages arrive from the Meta panel later; it fills the same
-   localStorage key, so the inbox below needs no change then.
-   Shape: [{ title, body, date, read }] — read=false counts as unread. */
-function loadServerMessages() {
+/* ---------- server messages inbox (WISH 31 — real panel announcements) ---------- */
+/* GET /messages returns { current, messages: [{ id, body, created_ts, date,
+   time }] } — no titles from the server, so the first line of the body is
+   the title. Read state is local (ids in localStorage); the server has no
+   read flag. */
+function messageTitle(m) {
+  const first = String(m.body || '').split('\n')[0].trim();
+  return first ? first.slice(0, 60) : 'پیام سرور';
+}
+function getReadMessageIds() {
   try {
-    const raw = localStorage.getItem('meta-vpn-server-messages');
-    const arr = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr : [];
-  } catch (e) { return []; }
+    const arr = JSON.parse(localStorage.getItem('meta-vpn-read-messages') || '[]');
+    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+  } catch (e) { return new Set(); }
+}
+function markMessagesRead() {
+  try {
+    const ids = state.serverMessages.map((m) => String(m.id));
+    localStorage.setItem('meta-vpn-read-messages', JSON.stringify(ids));
+  } catch (e) { /* ignore */ }
+}
+async function refreshServerMessages() {
+  if (!state.loggedIn) return false;
+  try {
+    const list = await apiFetchMessages();
+    state.serverMessages = list.map((m) => ({
+      id: m.id,
+      title: messageTitle(m),
+      body: m.body || '',
+      date: [m.date, m.time].filter(Boolean).join(' '),
+    }));
+    renderMessages();
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 function escapeHtml(s) {
@@ -751,8 +1252,9 @@ function renderMessages() {
   const empty = document.getElementById('messages-empty');
   const badge = document.getElementById('messages-unread-badge');
   if (!list || !empty) return;
-  const msgs = loadServerMessages();
-  const unread = msgs.filter((m) => !m.read).length;
+  const msgs = state.serverMessages || [];
+  const read = getReadMessageIds();
+  const unread = msgs.filter((m) => !read.has(String(m.id))).length;
   if (badge) {
     badge.textContent = faNum(unread);
     badge.classList.toggle('hidden', unread === 0);
@@ -774,21 +1276,23 @@ function renderMessages() {
     </article>`).join('');
 }
 
-function openMessages() {
-  renderMessages();
+async function openMessages() {
   showScreen('messages');
-  // Opening the inbox marks everything read; the badge clears.
-  try {
-    const msgs = loadServerMessages();
-    if (msgs.some((m) => !m.read)) {
-      localStorage.setItem('meta-vpn-server-messages', JSON.stringify(msgs.map((m) => ({ ...m, read: true }))));
-      renderMessages();
-    }
-  } catch (e) { /* ignore */ }
+  renderMessages();
+  const ok = await refreshServerMessages();
+  if (ok) {
+    // Opening the inbox marks everything read; the badge clears.
+    markMessagesRead();
+    renderMessages();
+  }
 }
 
 /* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
 function pingBadge(server) {
+  // The panel reports no ping yet — show '—' instead of a fake number.
+  if (server.ping == null) {
+    return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-surface-container dark:bg-surface-container-lowest text-on-surface-variant">—</span>';
+  }
   const good = server.ping <= 50;
   return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-surface-container dark:bg-surface-container-lowest text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
 }
@@ -803,7 +1307,7 @@ function serverRow(server, opts = {}) {
       <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
       <span class="flex flex-col min-w-0 text-right">
         <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}${server.label ? ` — ${server.label}` : ''}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${country.name} • بار مصرفی: ${faNum(server.load)}٪${server.tag ? ` • ${server.tag}` : ''}</span>
+        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${country.name}${server.load == null ? '' : ` • بار مصرفی: ${faNum(server.load)}٪`}${server.tag ? ` • ${server.tag}` : ''}</span>
       </span>
     </span>
     <span class="flex items-center gap-2 shrink-0">
@@ -817,7 +1321,9 @@ function countryGroup(country) {
   const servers = SERVERS.filter((s) => s.country === country.id);
   const visible = servers.filter((s) => matchesFilters(s));
   if (state.search && visible.length === 0) return '';
-  const avgPing = Math.round(servers.reduce((a, s) => a + s.ping, 0) / servers.length);
+  const avgPing = servers.some((s) => s.ping != null)
+    ? Math.round(servers.filter((s) => s.ping != null).reduce((a, s) => a + s.ping, 0) / servers.filter((s) => s.ping != null).length)
+    : null;
   const open = !!state.expanded[country.id];
   const rows = (open ? visible : []).map((s) => serverRow(s)).join('');
   return `
@@ -827,7 +1333,7 @@ function countryGroup(country) {
         <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
         <span class="flex flex-col min-w-0">
           <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
-          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور • میانگین پینگ: ${faNum(avgPing)}ms • ${country.note}</span>
+          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور${avgPing == null ? '' : ` • میانگین پینگ: ${faNum(avgPing)}ms`}${country.note ? ` • ${country.note}` : ''}</span>
         </span>
       </span>
       <span class="flex items-center gap-2 shrink-0">
@@ -854,20 +1360,30 @@ function matchesFilters(server) {
 }
 
 function renderServers() {
-  const featured = SERVERS.find((s) => s.featured);
-  const fc = countryOf(featured);
-  document.getElementById('featured-card').innerHTML = `
+  const featuredEl = document.getElementById('featured-card');
+  const featured = SERVERS.find((s) => s.pinned) || SERVERS[0];
+  if (featured) {
+    const fc = countryOf(featured);
+    featuredEl.innerHTML = `
     <div class="flex items-start justify-between gap-2">
       <div class="flex flex-col gap-1 min-w-0">
         <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--mv-primary)]"><span class="material-symbols-outlined text-[14px]">verified</span>پیشنهادی ویژه Meta</span>
         <span class="font-bold text-[15px] text-[#131e1a] dark:text-white">${fc.flag} ${fc.name} - ${featured.city.replace(/ ۰\d$/, '')}</span>
-        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.featuredNote}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">تأخیر: ${faNum(featured.ping)} میلی‌ثانیه • بار ترافیک: ${faNum(32)}٪</span>
+        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.label || 'سریع‌ترین مسیر در دسترس'}</span>
+        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">تأخیر: ${featured.ping == null ? '—' : `${faNum(featured.ping)} میلی‌ثانیه`}</span>
       </div>
       <button data-connect-server="${featured.id}" class="shrink-0 px-4 py-2 rounded-xl bg-[var(--mv-primary-container)] text-white text-[12px] font-bold flex items-center gap-1.5 active:scale-95 transition-transform">
         <span class="material-symbols-outlined text-[16px]">power_settings_new</span>اتصال
       </button>
     </div>`;
+  } else {
+    // Honest empty state — no upstream accounts yet, so no servers at all.
+    featuredEl.innerHTML = `
+    <div class="flex flex-col gap-1">
+      <span class="font-bold text-[15px] text-[#131e1a] dark:text-white">هنوز سروری اضافه نشده است</span>
+      <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">به‌محض اضافه شدن سرورها از سمت متا، اینجا نمایش داده می‌شوند</span>
+    </div>`;
+  }
 
   const pinned = SERVERS.filter((s) => s.pinned && matchesFilters(s));
   document.getElementById('pinned-list').innerHTML = pinned.length
@@ -881,9 +1397,9 @@ function renderServers() {
     .join('');
   document.getElementById('country-list').innerHTML = groups
     || `<div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl p-6 text-center">
-          <span class="material-symbols-outlined text-[32px] text-[#6c7a72] dark:text-slate-400">search_off</span>
-          <p class="font-semibold text-[14px] text-[#131e1a] dark:text-white mt-2">سروری با این مشخصات یافت نشد</p>
-          <p class="text-[12px] text-[#6c7a72] dark:text-slate-400 mt-1">لطفاً نام کشور، شهر یا اختصار دیگری را امتحان کنید.</p>
+          <span class="material-symbols-outlined text-[32px] text-[#6c7a72] dark:text-slate-400">dns</span>
+          <p class="font-semibold text-[14px] text-[#131e1a] dark:text-white mt-2">${SERVERS.length === 0 ? 'هنوز سروری از سمت متا اضافه نشده است' : 'سروری با این مشخصات یافت نشد'}</p>
+          <p class="text-[12px] text-[#6c7a72] dark:text-slate-400 mt-1">${SERVERS.length === 0 ? 'به‌محض اضافه شدن سرورها، اینجا نمایش داده می‌شوند.' : 'لطفاً نام کشور، شهر یا اختصار دیگری را امتحان کنید.'}</p>
         </div>`;
 
   document.getElementById('servers-count').textContent =
@@ -900,6 +1416,10 @@ function selectServer(id, opts = {}) {
 }
 
 function connectToServer(id) {
+  if (SERVERS.length === 0) {
+    showToast('سروری برای اتصال در دسترس نیست');
+    return;
+  }
   selectServer(id, { silent: true });
   showScreen('home');
   if (state.homeState === 'connected') disconnect();
@@ -920,10 +1440,11 @@ function init() {
     if (savedAccent && ACCENT_NAMES[savedAccent]) state.accent = savedAccent;
     const savedCustom = localStorage.getItem('meta-vpn-custom-color');
     if (savedCustom) { const c = normalizeHex(savedCustom); if (c) state.customColor = c; }
-    const savedLogin = localStorage.getItem('meta-vpn-logged-in');
-    // WISH 23 — only a real username+password login grants entry; a stored
-    // 'guest' marker from the old build no longer opens the app.
-    state.loggedIn = savedLogin === '1';
+    // Real session: a stored JWT grants entry; it is validated against
+    // /auth/user below. The old 'meta-vpn-logged-in' flag (and any 'guest'
+    // marker) no longer opens the app on its own.
+    api.token = localStorage.getItem('meta-vpn-token') || null;
+    state.loggedIn = !!api.token;
     state.identity = localStorage.getItem('meta-vpn-identity') || '';
   } catch (e) { /* storage unavailable */ }
   applyTheme();
@@ -966,29 +1487,34 @@ function init() {
   if (customSwatch) customSwatch.addEventListener('click', openPalette);
   initPalette();
 
-  // Settings: auto-connect toggle persists locally (placeholder for native pref)
+  // Settings: auto-connect toggle persists locally; on the native app it
+  // also reaches the tunnel (auto-connect on boot / network return).
   const autoConnect = document.getElementById('setting-auto-connect');
   if (autoConnect) {
     try { autoConnect.checked = localStorage.getItem('meta-vpn-autoconnect') !== '0'; } catch (e) { /* ignore */ }
     autoConnect.addEventListener('change', () => {
       try { localStorage.setItem('meta-vpn-autoconnect', autoConnect.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      Tunnel.setOptions(Tunnel.settings()).catch(() => { /* no tunnel */ });
       showToast('تنظیم با موفقیت به‌روزرسانی شد');
     });
   }
-  // WISH 32 — adblock + direct routing for Iranian sites. Saved settings
-  // only until the real tunnel (Meta panel) activates them — same as the
-  // other simulated settings. Default OFF (opt-in), unlike auto-connect.
+  // WISH 32 — adblock + direct routing for Iranian sites + kill switch.
+  // These are REAL tunnel settings now: the native tunnel reloads its
+  // routing rules live when they change while connected (and applies them
+  // on the next connect otherwise). Default OFF (opt-in), unlike auto-connect.
   function bindSettingToggle(id, key) {
     const el = document.getElementById(id);
     if (!el) return;
     try { el.checked = localStorage.getItem(key) === '1'; } catch (e) { /* ignore */ }
     el.addEventListener('change', () => {
       try { localStorage.setItem(key, el.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      Tunnel.setOptions(Tunnel.settings()).catch(() => { /* no tunnel */ });
       showToast('تنظیم با موفقیت به‌روزرسانی شد');
     });
   }
   bindSettingToggle('setting-adblock', 'meta-vpn-adblock');
   bindSettingToggle('setting-direct-ir', 'meta-vpn-direct-ir');
+  bindSettingToggle('setting-killswitch', 'meta-vpn-killswitch');
   document.querySelectorAll('[data-settings-row]').forEach((row) => {
     row.addEventListener('click', () => showToast(row.dataset.settingsRow));
   });
@@ -998,6 +1524,12 @@ function init() {
   if (tourNext) tourNext.addEventListener('click', nextTourStep);
   const tourSkip = document.getElementById('tour-skip');
   if (tourSkip) tourSkip.addEventListener('click', finishTour);
+  // BUG (palette hang, 2026-12-09): the tour dim had no handler, so a
+  // user tapping outside the tour card (the standard way to dismiss a
+  // sheet) got nothing at all — the app looked frozen. Tapping the dim
+  // now ends the tour, like the palette's own dim ends the palette.
+  const tourDim = document.getElementById('tour-dim');
+  if (tourDim) tourDim.addEventListener('click', finishTour);
   const tourReplay = document.getElementById('tour-replay-btn');
   if (tourReplay) tourReplay.addEventListener('click', startTour);
   window.addEventListener('resize', () => { if (tourStepIndex >= 0) positionTourRing(); });
@@ -1023,19 +1555,27 @@ function init() {
   });
   const pingAll = document.getElementById('ping-all-btn');
   if (pingAll) {
-    pingAll.addEventListener('click', () => {
-      // PLACEHOLDER: fake re-ping. Real flow: measure latency to each node.
-      SERVERS.forEach((s) => { s.ping = Math.max(18, s.ping + Math.floor(Math.random() * 7) - 3); });
-      renderServers();
-      renderHome();
-      showToast('پینگ سرورها به‌روز شد');
+    pingAll.addEventListener('click', async () => {
+      // Real refresh: re-fetch the server list from the panel (the panel
+      // reports no ping values, so there is nothing to "re-measure" yet).
+      try {
+        await refreshServers();
+        showToast('لیست سرورها به‌روز شد');
+      } catch (e) {
+        showToast('به سرور متصل نشد؛ اینترنت را بررسی کنید');
+      }
     });
   }
   const autoBtn = document.getElementById('auto-connect-btn');
   if (autoBtn) {
     autoBtn.addEventListener('click', () => {
-      const fastest = [...SERVERS].sort((a, b) => a.ping - b.ping)[0];
-      connectToServer(fastest.id);
+      if (SERVERS.length === 0) {
+        showToast('سروری برای اتصال در دسترس نیست');
+        return;
+      }
+      // No ping values from the panel yet — take the first (pinned) server.
+      const first = [...SERVERS].sort((a, b) => (a.ping ?? Infinity) - (b.ping ?? Infinity))[0];
+      connectToServer(first.id);
     });
   }
   const serversSection = document.getElementById('screen-servers');
@@ -1066,32 +1606,46 @@ function init() {
   // Profile: invite code + plan button + logout (real logout now)
   const inviteBtn = document.getElementById('invite-btn');
   if (inviteBtn) {
-    inviteBtn.addEventListener('click', async () => {
-      const code = 'META-4812';
-      try { await navigator.clipboard.writeText(code); showToast(`کد دعوت کپی شد: ${code}`); }
-      catch (e) { showToast(`کد دعوت شما: ${code}`); }
+    inviteBtn.addEventListener('click', () => {
+      // The panel issues no per-user invite code (no such endpoint) — never
+      // copy a fake code. The personal code is issued by the reseller.
+      showToast('کد دعوت شخصی شما را نماینده‌ی فروش صادر می‌کند');
     });
   }
   const planBtn = document.getElementById('profile-plan-btn');
   if (planBtn) planBtn.addEventListener('click', () => showScreen('login'));
 
-  // WISH 29 — redeem an invite code (simulated until the Meta backend exists)
+  // WISH 29 — redeem an invite code (real: POST /off-code-check, which
+  // validates AND applies the gift in one call).
   const redeemInput = document.getElementById('redeem-code-input');
   const redeemBtn = document.getElementById('redeem-code-btn');
-  function redeemCode() {
+  async function redeemCode() {
     const code = (redeemInput.value || '').trim();
     if (!code) { showToast('اول کد دعوت را وارد کنید'); return; }
-    try { localStorage.setItem('meta-vpn-redeemed-code', code); } catch (e) { /* ignore */ }
-    redeemInput.value = '';
-    showToast(`کد دعوت ${code} ثبت شد`);
+    redeemBtn.disabled = true;
+    try {
+      const res = await apiRedeem(code);
+      if (res.auth_user) { state.profile = res.auth_user; renderProfile(); }
+      redeemInput.value = '';
+      showToast(res.message || 'کد هدیه با موفقیت اعمال شد');
+    } catch (e) {
+      if (e.status === 404) showToast('کد هدیه نامعتبر است یا منقضی شده است');
+      else if (e.status === 409) showToast('شما قبلاً از این کد هدیه استفاده کرده‌اید');
+      else if (e.status === 410) showToast('ظرفیت استفاده از این کد هدیه به پایان رسیده است');
+      else if (e.code === 'network') showToast('به سرور متصل نشد؛ اینترنت را بررسی کنید');
+      else showToast('ثبت کد ناموفق بود');
+    } finally {
+      redeemBtn.disabled = false;
+    }
   }
   if (redeemBtn) redeemBtn.addEventListener('click', redeemCode);
   if (redeemInput) redeemInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') redeemCode(); });
   const logoutBtn = document.getElementById('logout-btn');
   if (logoutBtn) logoutBtn.addEventListener('click', logout);
 
-  // Login flow (WISH 5 + WISH 23 — username + password only, simulated
-  // until the Meta backend exists; no code flow, no guest entry)
+  // Login flow (real panel login — POST /auth/login, JWT). No code flow,
+  // no guest entry (WISH 23). On device_locked the "force" button appears:
+  // «خروج از دستگاه‌های دیگر و ورود» retries with force:true.
   const identityInput = document.getElementById('login-identity');
   const passwordInput = document.getElementById('login-password');
   const pwToggle = document.getElementById('login-password-visibility');
@@ -1107,14 +1661,43 @@ function init() {
     });
   }
   const passwordSubmit = document.getElementById('login-password-submit');
+  const forceBtn = document.getElementById('login-force-btn');
+  async function submitLogin(force) {
+    const username = (identityInput.value || '').trim();
+    const pw = (passwordInput.value || '');
+    if (!username) { showLoginError('نام کاربری را وارد کنید'); return; }
+    if (pw.length < 4) { showLoginError('رمز عبور را کامل وارد کنید'); return; }
+    showLoginError(null);
+    showForceLoginBtn(false);
+    passwordSubmit.disabled = true;
+    passwordSubmit.textContent = 'در حال ورود...';
+    try {
+      const profile = await apiLogin(username, pw, force);
+      loginSuccess(username, profile);
+    } catch (e) {
+      if (e.code === 'device_locked') {
+        showLoginError('این اکانت در دستگاه دیگری فعال است');
+        showForceLoginBtn(true);
+      } else if (e.code === 'auth_failed') {
+        showLoginError('نام کاربری یا رمز عبور اشتباه است');
+      } else if (e.code === 'network') {
+        showLoginError('به سرور متصل نشد؛ اینترنت را بررسی کنید');
+      } else {
+        showLoginError(e.message || 'ورود ناموفق بود');
+      }
+    } finally {
+      passwordSubmit.disabled = false;
+      passwordSubmit.textContent = 'ورود';
+    }
+  }
   if (passwordSubmit) {
-    passwordSubmit.addEventListener('click', () => {
-      const username = (identityInput.value || '').trim();
-      const pw = (passwordInput.value || '');
-      if (!username) { showToast('نام کاربری را وارد کنید'); return; }
-      if (pw.length < 4) { showToast('رمز عبور را کامل وارد کنید'); return; }
-      loginSuccess(username);
-    });
+    passwordSubmit.addEventListener('click', () => submitLogin(false));
+  }
+  if (forceBtn) {
+    forceBtn.addEventListener('click', () => submitLogin(true));
+  }
+  if (passwordInput) {
+    passwordInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') submitLogin(false); });
   }
 
   renderHome();
@@ -1123,6 +1706,27 @@ function init() {
   // BUG 7 — version comes from APP_VERSION, one place for every screen.
   document.querySelectorAll('.mv-app-version').forEach((el) => { el.textContent = `نسخه ${APP_VERSION}`; });
   showScreen(state.loggedIn ? 'home' : 'login');
+  // Restored session: validate the stored JWT with the panel. A dead token
+  // (expired/revoked) drops back to the login screen; a live one loads the
+  // real profile + servers + messages. Re-login on every launch would burn
+  // the panel's device slots (each login counts as a new device).
+  if (state.loggedIn) {
+    apiValidateSession().then((profile) => {
+      if (profile) {
+        state.profile = profile;
+        renderProfile();
+        refreshServers().then(() => maybeAutoConnect()).catch(() => { /* empty list until the panel answers */ });
+        refreshServerMessages().catch(() => { /* inbox stays empty until opened */ });
+      } else {
+        state.loggedIn = false;
+        state.identity = '';
+        state.profile = null;
+        try { localStorage.removeItem('meta-vpn-identity'); } catch (e) { /* ignore */ }
+        renderProfile();
+        showScreen('login');
+      }
+    });
+  }
   // Splash (WISH 5 + BUG 14): 3s, fade out, then repaint the
   // system bars for the theme (they were mint while the splash showed).
   setTimeout(() => {
@@ -1149,5 +1753,10 @@ if (typeof document !== 'undefined') {
 
 /* Exposed for local verification only (not used by the UI). */
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { SERVERS, COUNTRIES, formatTimer, toFa, matchesFilters, state };
+  module.exports = {
+    get SERVERS() { return SERVERS; },
+    get COUNTRIES() { return COUNTRIES; },
+    formatTimer, toFa, matchesFilters, state, api, API_BASE, applyServerData,
+    Tunnel, formatSpeed,
+  };
 }

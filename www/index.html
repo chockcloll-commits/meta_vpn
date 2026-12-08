@@ -91,8 +91,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
   </div>
 </div>
 
-<!-- ================= LOGIN (WISH 5 — UI only; no Meta backend exists yet,
-     so the flow is simulated and will be wired to the real backend later) ================= -->
+<!-- ================= LOGIN (real panel login — POST /auth/login, JWT) ================= -->
 <section id="screen-login" class="screen flex-col min-h-screen">
   <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-surface dark:bg-surface-dim">
     <div class="flex flex-col items-center text-center">
@@ -123,12 +122,14 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           </div>
         </div>
         <button id="login-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_color-mix(in_srgb,var(--mv-primary-container)_35%,transparent)]">ورود</button>
+        <p id="login-error" class="hidden text-center font-body-md text-[13px] text-error font-medium"></p>
+        <button id="login-force-btn" type="button" class="hidden w-full h-11 rounded-xl bg-error-container/30 text-error font-bold text-[13px] active:scale-[0.99] transition-all">خروج از دستگاه‌های دیگر و ورود</button>
       </div>
 
     </div>
 
     <div class="mt-auto pt-10 flex flex-col items-center gap-1.5">
-      <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">ورود واقعی با اتصال به سرور متا به‌زودی فعال می‌شود</span>
+      <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">اتصال مستقیم به سرور متا</span>
       <span class="mv-app-version font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">نسخه ۱.۰</span>
     </div>
   </main>
@@ -201,7 +202,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[var(--mv-surface-container)] to-[var(--mv-surface-highest)] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
             <span class="flex flex-col text-right truncate">
               <span id="home-server-name" class="font-title-md text-[15px] text-[#131e1a] dark:text-white font-semibold truncate">آلمان – فرانکفورت</span>
-              <span class="font-label-sm text-[11px] text-[#3d4a42] dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
+              <span id="home-server-sub" class="font-label-sm text-[11px] text-[#3d4a42] dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
             </span>
           </span>
           <span class="flex items-center gap-2.5 shrink-0">
@@ -423,16 +424,22 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             </span>
             <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
           </button>
-          <button data-settings-row="قطع اضطراری در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
-            <span class="flex flex-col">
+          <!-- Kill switch — real tunnel setting (2026-12-09): while connected
+               the native tunnel holds the TUN blocked if the core dies, so
+               no traffic leaks; off by default (opt-in). -->
+          <div class="flex items-center justify-between p-3">
+            <div class="flex flex-col">
               <span class="flex items-center gap-1.5">
                 <span class="font-title-md font-semibold text-on-surface text-[14px]">قطع اضطراری (Kill Switch)</span>
                 <span class="font-label-sm text-[11px] bg-error-container text-on-error-container px-1.5 rounded">سیستم‌عامل</span>
               </span>
               <span class="font-body-md text-[12px] text-on-surface-variant">مسدودسازی کامل اینترنت در صورت قطع اتصال</span>
-            </span>
-            <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
-          </button>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0 mr-3">
+              <input id="setting-killswitch" type="checkbox" class="sr-only peer">
+              <span class="w-12 h-7 bg-surface-container-highest peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:absolute after:top-[4px] after:right-[4px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:-translate-x-5"></span>
+            </label>
+          </div>
         </div>
       </section>
 
@@ -555,8 +562,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
   </main>
 </section>
 
-<!-- ================= MESSAGES (WISH 31 — in-app inbox; fed by the Meta
-     panel later via localStorage key 'meta-vpn-server-messages') ================= -->
+<!-- ================= MESSAGES (WISH 31 — real panel announcements via GET /messages) ================= -->
 <section id="screen-messages" class="screen flex-col min-h-screen">
   <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
@@ -633,19 +639,19 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         </div>
         <div class="grid grid-cols-3 gap-2 pt-1">
           <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
-            <span class="font-bold text-[13px] text-on-surface">—</span>
+            <span id="profile-usage" class="font-bold text-[13px] text-on-surface">—</span>
             <span class="font-label-sm text-[10px] text-on-surface-variant">مصرف این دوره</span>
           </div>
           <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
-            <span class="font-bold text-[13px] text-on-surface">۱ از ۳</span>
+            <span id="profile-devices" class="font-bold text-[13px] text-on-surface">—</span>
             <span class="font-label-sm text-[10px] text-on-surface-variant">دستگاه‌ها</span>
           </div>
           <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
-            <span class="font-bold text-[13px] text-on-surface">آلمان</span>
+            <span id="profile-server" class="font-bold text-[13px] text-on-surface">—</span>
             <span class="font-label-sm text-[10px] text-on-surface-variant">سرور منتخب</span>
           </div>
         </div>
-        <p class="font-label-sm text-[11px] text-on-surface-variant text-center">پس از ورود به حساب، اشتراک و مصرف واقعی شما اینجا نمایش داده می‌شود</p>
+        <p id="profile-note" class="font-label-sm text-[11px] text-on-surface-variant text-center">پس از ورود به حساب، اشتراک و مصرف واقعی شما اینجا نمایش داده می‌شود</p>
       </section>
 
       <!-- Invite banner (slim) -->
@@ -662,7 +668,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <button id="invite-btn" type="button" class="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-label-md font-bold active:scale-95 transition-transform shrink-0 text-[11px]">کد دعوت</button>
       </section>
 
-      <!-- Redeem invite code (WISH 29 — simulated until the Meta backend exists) -->
+      <!-- Redeem invite code (WISH 29 — real: POST /off-code-check) -->
       <section class="w-full rounded-2xl bg-surface-container-lowest shadow-sm p-3 flex items-center gap-2">
         <input id="redeem-code-input" type="text" placeholder="کد دعوت را وارد کنید" autocomplete="off" class="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface border border-outline-variant/40 text-on-surface text-[13px] placeholder:text-on-surface-variant outline-none focus:border-primary">
         <button id="redeem-code-btn" type="button" class="px-4 h-10 rounded-xl bg-primary text-on-primary font-label-md font-bold active:scale-95 transition-transform shrink-0 text-[12px]">ثبت کد</button>
@@ -778,7 +784,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
      The draft lives only in the sheet until «تأیید»; «لغو», the dim or
      the X discards it without touching the theme. Fixed overlay at body
      level, so it never interferes with the per-screen scrollers. -->
-<div id="palette-sheet" class="hidden fixed inset-0 z-[80]" role="dialog" aria-modal="true" aria-label="پالت رنگ دلخواه">
+<div id="palette-sheet" class="hidden fixed inset-0 z-[100]" role="dialog" aria-modal="true" aria-label="پالت رنگ دلخواه">
   <div id="palette-dim" class="absolute inset-0 bg-black/50"></div>
   <div id="palette-card" class="absolute bottom-0 left-0 right-0 max-w-md mx-auto bg-surface-container-lowest rounded-t-[28px] shadow-2xl px-5 pt-2.5 pb-6 flex flex-col gap-4 max-h-[92dvh] overflow-y-auto">
     <div class="w-10 h-1.5 rounded-full bg-surface-container-highest mx-auto shrink-0"></div>
