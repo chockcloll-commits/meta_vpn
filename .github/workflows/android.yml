@@ -33,7 +33,10 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          # Pin the exact patch: setup-java's '17' installs the latest
+          # 17.x (17.0.17), but AGP 8.7.2 supports at most Java 17.0.16 —
+          # run #5 died on ':app:compileDebugJavaWithJavac' for this.
+          java-version: '17.0.16'
 
       - name: Install Android SDK
         run: |
@@ -96,7 +99,12 @@ jobs:
           done
 
       - name: Build debug APK
-        run: cd android && ./gradlew assembleDebug --stacktrace
+        # The runner preinstalls an Android SDK at /usr/local/lib/android/sdk
+        # and sets ANDROID_SDK_ROOT to it, while our SDK install step sets
+        # ANDROID_HOME to $HOME/android-sdk. Gradle refuses two different
+        # SDK paths (run #5 died on this), so drop ANDROID_SDK_ROOT here
+        # and build with ANDROID_HOME only.
+        run: cd android && unset ANDROID_SDK_ROOT && ./gradlew assembleDebug --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
