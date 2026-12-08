@@ -1,0 +1,619 @@
+package com.meta.vpn;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Unit tests for {@link ConfigTranslator}.
+ *
+ * <p>Runs under {@code ./gradlew testDebugUnitTest} on the host JVM.
+ * All fixtures use synthetic credentials only (TEST-NET addresses,
+ * made-up UUIDs/passwords) — never real server data.</p>
+ */
+public class ConfigTranslatorTest {
+
+    // Synthetic fixtures only.
+    private static final String UUID = "11111111-2222-3333-4444-555555555555";
+    private static final String HOST = "203.0.113.10";
+    private static final String PBK = "dGVzdHB1YmxpY2tleQ"; // base64url-ish, synthetic
+
+    // ------------------------------------------------------------------
+    // decryptInfo
+    // ------------------------------------------------------------------
+
+    @Test
+    public void decryptRoundTrip() throws Exception {
+        String payload = "{\"remarks\":\"test\",\"outbounds\":[]}";
+        byte[] iv = new byte[16];
+        for (int i = 0; i < 16; i++) {
+            iv[i] = (byte) i;
+        }
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        SecretKeySpec key = new SecretKeySpec(
+                ConfigTranslator.DECRYPT_KEY.getBytes(StandardCharsets.UTF_8), "AES");
+        cipher.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(iv));
+        byte[] ct = cipher.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+        String encrypted = Base64.getEncoder().encodeToString(ct)
+                + ":" + Base64.getEncoder().encodeToString(iv);
+        assertEquals(payload, ConfigTranslator.decryptInfo(encrypted));
+    }
+
+    @Test
+    public void decryptRejectsMalformedInput() {
+        assertDecryptFails(null);
+        assertDecryptFails("");
+        assertDecryptFails("no-colon-here");
+        assertDecryptFails("!!!:@@@");
+        assertDecryptFails("aGVsbG8=:aGk="); // valid base64, bad IV length
+    }
+
+    private static void assertDecryptFails(String input) {
+        try {
+            ConfigTranslator.decryptInfo(input);
+            fail("decryptInfo should have thrown for: " + input);
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Xray JSON -> sing-box
+    // ------------------------------------------------------------------
+
+    /** Real verified shape: VLESS over TCP + REALITY (panel converter). */
+    @Test
+    public void xrayVlessTcpReality() throws Exception {
+        String xray = new JSONObject()
+                .put("remarks", "TestServer")
+                .put("log", new JSONObject().put("loglevel", "warning"))
+                .put("inbounds", new JSONArray()
+                        .put(new JSONObject().put("tag", "socks").put("port", 10808)
+                                .put("protocol", "socks"))
+                        .put(new JSONObject().put("tag", "http").put("port", 10809)
+                                .put("protocol", "http")))
+                .put("outbounds", new JSONArray()
+                        .put(new JSONObject()
+                                .put("tag", "proxy")
+                                .put("protocol", "vless")
+                                .put("settings", new JSONObject().put("vnext", new JSONArray()
+                                        .put(new JSONObject()
+                                                .put("address", HOST)
+                                                .put("port", 443)
+                                                .put("users", new JSONArray()
+                                                        .put(new JSONObject()
+                                                                .put("id", UUID)
+                                                                .put("encryption", "none")
+                                                                .put("flow", "xtls-rprx-vision"))))))
+                                .put("streamSettings", new JSONObject()
+                                        .put("network", "tcp")
+                                        .put("security", "reality")
+                                        .put("realitySettings", new JSONObject()
+                                                .put("serverName", "www.microsoft.com")
+                                                .put("publicKey", PBK)
+                                                .put("shortId", "ab12")
+                                                .put("fingerprint", "chrome"))))
+                        .put(new JSONObject().put("tag", "dns-out").put("protocol", "dns"))
+                        .put(new JSONObject().put("tag", "direct").put("protocol", "freedom"))
+                        .put(new JSONObject().put("tag", "block").put("protocol", "blackhole")))
+                .put("routing", new JSONObject().put("domainStrategy", "IPIfNonMatch"))
+                .toString();
+
+        String singBox = ConfigTranslator.toSingBoxConfig(xray, new ConfigTranslator.Options());
+        JSONObject cfg = new JSONObject(singBox);
+        JSONObject proxy = findOutbound(cfg, "proxy");
+        assertEquals("vless", proxy.getString("type"));
+        assertEquals(HOST, proxy.getString("server"));
+        assertEquals(443, proxy.getInt("server_port"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        assertEquals("xtls-rprx-vision", proxy.getString("flow"));
+        JSONObject tls = proxy.getJSONObject("tls");
+        assertTrue(tls.getBoolean("enabled"));
+        assertEquals("www.microsoft.com", tls.getString("server_name"));
+        JSONObject reality = tls.getJSONObject("reality");
+        assertTrue(reality.getBoolean("enabled"));
+        assertEquals(PBK, reality.getString("public_key"));
+        assertEquals("ab12", reality.getString("short_id"));
+        assertFalse("plain TCP must not add a transport object", proxy.has("transport"));
+        assertCommonSkeleton(cfg);
+        ConfigTranslator.validate(singBox);
+    }
+
+    /** Real verified shape: VLESS over XHTTP + REALITY. */
+    @Test
+    public void xrayVlessXhttpReality() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "xhttp")
+                .put("security", "reality")
+                .put("realitySettings", new JSONObject()
+                        .put("serverName", "www.microsoft.com")
+                        .put("publicKey", PBK)
+                        .put("shortId", "")
+                        .put("fingerprint", "chrome"))
+                .put("xhttpSettings", new JSONObject()
+                        .put("path", "/xhttp-path")
+                        .put("host", "cdn.example.test"))
+                .put("splithttpSettings", new JSONObject()
+                        .put("path", "/xhttp-path")
+                        .put("host", "cdn.example.test"));
+        String xray = xrayWithProxy("vless", vlessSettings("tcp"), stream);
+        String singBox = ConfigTranslator.toSingBoxConfig(xray, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("vless", proxy.getString("type"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        JSONObject transport = proxy.getJSONObject("transport");
+        assertEquals("httpupgrade", transport.getString("type"));
+        assertEquals("/xhttp-path", transport.getString("path"));
+        assertEquals("cdn.example.test", transport.getString("host"));
+        assertTrue(proxy.getJSONObject("tls").getJSONObject("reality").getBoolean("enabled"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    /** VLESS over WebSocket + TLS (panel converter shape). */
+    @Test
+    public void xrayVlessWsTls() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("security", "tls")
+                .put("tlsSettings", new JSONObject()
+                        .put("serverName", "example.test")
+                        .put("allowInsecure", false)
+                        .put("fingerprint", "chrome")
+                        .put("alpn", new JSONArray().put("h2").put("http/1.1")))
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/ws-path")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        String xray = xrayWithProxy("vless", vlessSettings("tcp"), stream);
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toSingBoxConfig(xray, new ConfigTranslator.Options())), "proxy");
+        JSONObject transport = proxy.getJSONObject("transport");
+        assertEquals("ws", transport.getString("type"));
+        assertEquals("/ws-path", transport.getString("path"));
+        assertEquals("example.test", transport.getJSONObject("headers").getString("Host"));
+        JSONObject tls = proxy.getJSONObject("tls");
+        assertEquals("example.test", tls.getString("server_name"));
+        assertEquals("h2", tls.getJSONArray("alpn").getString(0));
+        assertEquals("chrome", tls.getJSONObject("utls").getString("fingerprint"));
+    }
+
+    @Test
+    public void xrayVmessWsTls() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("security", "tls")
+                .put("tlsSettings", new JSONObject().put("serverName", "example.test"))
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/vmess")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        JSONObject settings = new JSONObject().put("vnext", new JSONArray()
+                .put(new JSONObject()
+                        .put("address", HOST)
+                        .put("port", 8443)
+                        .put("users", new JSONArray()
+                                .put(new JSONObject()
+                                        .put("id", UUID)
+                                        .put("alterId", 0)
+                                        .put("security", "auto")))));
+        String xray = xrayWithProxy("vmess", settings, stream);
+        String singBox = ConfigTranslator.toSingBoxConfig(xray, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("vmess", proxy.getString("type"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        assertEquals("auto", proxy.getString("security"));
+        assertEquals(0, proxy.getInt("alter_id"));
+        assertEquals("ws", proxy.getJSONObject("transport").getString("type"));
+        assertEquals("example.test", proxy.getJSONObject("tls").getString("server_name"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void xrayShadowsocks() throws Exception {
+        // Real verified shape from /opt/metavpn/worker/src/xray.ts (ss branch).
+        JSONObject settings = new JSONObject().put("servers", new JSONArray()
+                .put(new JSONObject()
+                        .put("address", HOST)
+                        .put("port", 8388)
+                        .put("method", "2022-blake3-aes-128-gcm")
+                        .put("password", "c3ludGhlc2lzLXBhc3N3b3Jk")
+                        .put("level", 0)));
+        String xray = xrayWithProxy("shadowsocks", settings, null);
+        String singBox = ConfigTranslator.toSingBoxConfig(xray, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("shadowsocks", proxy.getString("type"));
+        assertEquals(HOST, proxy.getString("server"));
+        assertEquals(8388, proxy.getInt("server_port"));
+        assertEquals("2022-blake3-aes-128-gcm", proxy.getString("method"));
+        assertEquals("c3ludGhlc2lzLXBhc3N3b3Jk", proxy.getString("password"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void xrayUnknownProtocolThrows() throws Exception {
+        String xray = xrayWithProxy("socks", new JSONObject(), null);
+        assertTranslationFails(xray, "socks");
+    }
+
+    @Test
+    public void xrayWithoutProxyOutboundThrows() {
+        String xray = new JSONObject()
+                .put("outbounds", new JSONArray()
+                        .put(new JSONObject().put("tag", "direct").put("protocol", "freedom")))
+                .toString();
+        assertTranslationFails(xray, "proxy");
+    }
+
+    // ------------------------------------------------------------------
+    // Raw URIs
+    // ------------------------------------------------------------------
+
+    @Test
+    public void uriVlessReality() throws Exception {
+        String uri = "vless://" + UUID + "@" + HOST + ":443"
+                + "?type=tcp&security=reality&sni=www.microsoft.com&fp=chrome"
+                + "&pbk=" + PBK + "&sid=ab12&flow=xtls-rprx-vision#Test";
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options())), "proxy");
+        assertEquals("vless", proxy.getString("type"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        assertEquals("xtls-rprx-vision", proxy.getString("flow"));
+        assertEquals(PBK, proxy.getJSONObject("tls").getJSONObject("reality").getString("public_key"));
+    }
+
+    @Test
+    public void uriVmess() throws Exception {
+        JSONObject vmess = new JSONObject()
+                .put("v", "2").put("ps", "Test").put("add", HOST).put("port", "443")
+                .put("id", UUID).put("aid", "0").put("net", "ws").put("type", "none")
+                .put("host", "example.test").put("path", "/vmess").put("tls", "tls")
+                .put("sni", "example.test").put("scy", "auto");
+        String uri = "vmess://" + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(vmess.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options())), "proxy");
+        assertEquals("vmess", proxy.getString("type"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        assertEquals("ws", proxy.getJSONObject("transport").getString("type"));
+        assertEquals("example.test", proxy.getJSONObject("tls").getString("server_name"));
+    }
+
+    @Test
+    public void uriTrojan() throws Exception {
+        String uri = "trojan://synthetic-trojan-pass@" + HOST + ":443"
+                + "?sni=example.test&alpn=h2,http/1.1#Test";
+        String singBox = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("trojan", proxy.getString("type"));
+        assertEquals("synthetic-trojan-pass", proxy.getString("password"));
+        assertTrue(proxy.getJSONObject("tls").getBoolean("enabled"));
+        assertEquals("example.test", proxy.getJSONObject("tls").getString("server_name"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void uriShadowsocksBothForms() throws Exception {
+        // Form 1: ss://base64(method:password)@host:port
+        String auth1 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("aes-256-gcm:synthetic-ss-pass".getBytes(StandardCharsets.UTF_8));
+        JSONObject p1 = findOutbound(new JSONObject(ConfigTranslator.toSingBoxConfig(
+                "ss://" + auth1 + "@" + HOST + ":8388#Test", new ConfigTranslator.Options())), "proxy");
+        assertEquals("shadowsocks", p1.getString("type"));
+        assertEquals("aes-256-gcm", p1.getString("method"));
+        assertEquals("synthetic-ss-pass", p1.getString("password"));
+        assertEquals(8388, p1.getInt("server_port"));
+
+        // Form 2: ss://base64(method:password@host:port)
+        String auth2 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(("chacha20-ietf-poly1305:synthetic-ss-pass2@" + HOST + ":8389")
+                        .getBytes(StandardCharsets.UTF_8));
+        JSONObject p2 = findOutbound(new JSONObject(ConfigTranslator.toSingBoxConfig(
+                "ss://" + auth2, new ConfigTranslator.Options())), "proxy");
+        assertEquals("chacha20-ietf-poly1305", p2.getString("method"));
+        assertEquals("synthetic-ss-pass2", p2.getString("password"));
+        assertEquals(8389, p2.getInt("server_port"));
+    }
+
+    @Test
+    public void uriHysteria2() throws Exception {
+        String uri = "hysteria2://synthetic-hy2-pass@" + HOST + ":443"
+                + "?sni=example.test&obfs=salamander&obfs-password=synthetic-obfs&upmbps=100&downmbps=100#Test";
+        String singBox = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("hysteria2", proxy.getString("type"));
+        assertEquals("synthetic-hy2-pass", proxy.getString("password"));
+        assertEquals("salamander", proxy.getJSONObject("obfs").getString("type"));
+        assertEquals("synthetic-obfs", proxy.getJSONObject("obfs").getString("password"));
+        assertEquals(100, proxy.getInt("up_mbps"));
+        assertEquals(100, proxy.getInt("down_mbps"));
+        assertEquals("h3", proxy.getJSONObject("tls").getJSONArray("alpn").getString(0));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void uriHysteria2AliasHy2() throws Exception {
+        String uri = "hy2://synthetic-hy2-pass@" + HOST + ":443?sni=example.test#Test";
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options())), "proxy");
+        assertEquals("hysteria2", proxy.getString("type"));
+        assertFalse(proxy.has("obfs"));
+    }
+
+    @Test
+    public void uriTuic() throws Exception {
+        String uri = "tuic://" + UUID + ":synthetic-tuic-pass@" + HOST + ":8443"
+                + "?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=example.test#Test";
+        String singBox = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options());
+        JSONObject proxy = findOutbound(new JSONObject(singBox), "proxy");
+        assertEquals("tuic", proxy.getString("type"));
+        assertEquals(UUID, proxy.getString("uuid"));
+        assertEquals("synthetic-tuic-pass", proxy.getString("password"));
+        assertEquals("bbr", proxy.getString("congestion_control"));
+        assertEquals("native", proxy.getString("udp_relay_mode"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void uriWireGuardGoesToEndpoints() throws Exception {
+        String uri = "wireguard://c2VydmVyLXB1YmxpYy1rZXk@" + HOST + ":51820"
+                + "?privateKey=Y2xpZW50LXByaXZhdGUta2V5&address=10.0.0.2/32"
+                + "&allowedIps=0.0.0.0/0,::/0&keepalive=25#Test";
+        String singBox = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options());
+        JSONObject cfg = new JSONObject(singBox);
+        // No proxy outbound — WireGuard is an endpoint, not an outbound.
+        JSONArray outbounds = cfg.getJSONArray("outbounds");
+        for (int i = 0; i < outbounds.length(); i++) {
+            assertFalse("proxy must not be an outbound for WireGuard",
+                    "proxy".equals(outbounds.getJSONObject(i).optString("tag")));
+        }
+        JSONArray endpoints = cfg.getJSONArray("endpoints");
+        assertEquals(1, endpoints.length());
+        JSONObject wg = endpoints.getJSONObject(0);
+        assertEquals("wireguard", wg.getString("type"));
+        assertEquals("proxy", wg.getString("tag"));
+        assertFalse(wg.getBoolean("system"));
+        assertEquals("Y2xpZW50LXByaXZhdGUta2V5", wg.getString("private_key"));
+        JSONObject peer = wg.getJSONArray("peers").getJSONObject(0);
+        assertEquals(HOST, peer.getString("address"));
+        assertEquals(51820, peer.getInt("port"));
+        assertEquals("c2VydmVyLXB1YmxpYy1rZXk", peer.getString("public_key"));
+        assertEquals("proxy", cfg.getJSONObject("route").getString("final"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void uriWireGuardJsonForm() throws Exception {
+        JSONObject wgJson = new JSONObject()
+                .put("private_key", "Y2xpZW50LXByaXZhdGUta2V5")
+                .put("address", new JSONArray().put("10.0.0.2/32"))
+                .put("peers", new JSONArray().put(new JSONObject()
+                        .put("address", HOST).put("port", 51820)
+                        .put("public_key", "c2VydmVyLXB1YmxpYy1rZXk")
+                        .put("allowed_ips", new JSONArray().put("0.0.0.0/0"))));
+        String singBox = ConfigTranslator.toSingBoxConfig(wgJson.toString(), new ConfigTranslator.Options());
+        JSONObject cfg = new JSONObject(singBox);
+        assertEquals("wireguard", cfg.getJSONArray("endpoints").getJSONObject(0).getString("type"));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void unknownSchemeThrows() {
+        assertTranslationFails("foo://user@" + HOST + ":443", "foo");
+        assertTranslationFails("http://example.test/", "http");
+        assertTranslationFails("not json and not a uri", "neither");
+    }
+
+    // ------------------------------------------------------------------
+    // Routing options
+    // ------------------------------------------------------------------
+
+    @Test
+    public void adblockRulesOnlyWhenEnabled() throws Exception {
+        String plain = ConfigTranslator.toSingBoxConfig(
+                "trojan://synthetic-pass@" + HOST + ":443?sni=example.test",
+                new ConfigTranslator.Options(false, false));
+        assertFalse("adblock off must not mention doubleclick",
+                plain.contains("doubleclick.net"));
+
+        String blocked = ConfigTranslator.toSingBoxConfig(
+                "trojan://synthetic-pass@" + HOST + ":443?sni=example.test",
+                new ConfigTranslator.Options(true, false));
+        assertTrue("adblock on must include the inline domain list",
+                blocked.contains("doubleclick.net"));
+        JSONObject cfg = new JSONObject(blocked);
+        JSONArray rules = cfg.getJSONObject("route").getJSONArray("rules");
+        boolean foundBlock = false;
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject r = rules.getJSONObject(i);
+            if ("block".equals(r.optString("outbound"))
+                    && r.optJSONArray("domain_suffix") != null) {
+                foundBlock = true;
+            }
+        }
+        assertTrue("adblock on must add a block route rule", foundBlock);
+    }
+
+    @Test
+    public void directIrRulesOnlyWhenEnabled() throws Exception {
+        String uri = "trojan://synthetic-pass@" + HOST + ":443?sni=example.test";
+        String off = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options(false, false));
+        assertFalse("directIr off must not route .ir direct", off.contains("\".ir\""));
+
+        String on = ConfigTranslator.toSingBoxConfig(uri, new ConfigTranslator.Options(false, true));
+        assertTrue("directIr on must include a .ir rule", on.contains(".ir"));
+        JSONObject cfg = new JSONObject(on);
+        JSONArray rules = cfg.getJSONObject("route").getJSONArray("rules");
+        boolean foundDirect = false;
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject r = rules.getJSONObject(i);
+            if ("direct".equals(r.optString("outbound"))
+                    && r.optJSONArray("domain_suffix") != null) {
+                foundDirect = true;
+            }
+        }
+        assertTrue("directIr on must add a direct route rule", foundDirect);
+    }
+
+    @Test
+    public void ruleSetFilesReferencedWhenPresent() throws Exception {
+        java.io.File dir = new java.io.File(
+                System.getProperty("java.io.tmpdir"),
+                "meta-vpn-ruleset-test-" + System.nanoTime());
+        assertTrue(dir.mkdirs());
+        try {
+            new java.io.FileOutputStream(new java.io.File(dir, "geosite-ir.srs")).close();
+            new java.io.FileOutputStream(new java.io.File(dir, "geoip-ir.srs")).close();
+            ConfigTranslator.Options opts = new ConfigTranslator.Options(false, true, dir.getAbsolutePath());
+            String out = ConfigTranslator.toSingBoxConfig(
+                    "trojan://synthetic-pass@" + HOST + ":443?sni=example.test", opts);
+            JSONObject cfg = new JSONObject(out);
+            assertTrue("geosite-ir rule set must be referenced",
+                    out.contains("\"tag\":\"geosite-ir\"") || out.contains("geosite-ir"));
+            assertTrue("rule_set must be type local",
+                    cfg.getJSONObject("route").getJSONArray("rule_set").getJSONObject(0)
+                            .getString("type").equals("local"));
+            assertFalse("inline .ir suffix must not appear when the rule set exists",
+                    out.contains("\".ir\""));
+        } finally {
+            for (java.io.File f : dir.listFiles()) {
+                f.delete();
+            }
+            dir.delete();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Skeleton + validate()
+    // ------------------------------------------------------------------
+
+    @Test
+    public void commonSkeletonPresent() throws Exception {
+        String singBox = ConfigTranslator.toSingBoxConfig(
+                "trojan://synthetic-pass@" + HOST + ":443?sni=example.test",
+                new ConfigTranslator.Options());
+        assertCommonSkeleton(new JSONObject(singBox));
+        ConfigTranslator.validate(singBox);
+    }
+
+    @Test
+    public void validateRejectsBadConfigs() {
+        assertValidateFails("");
+        assertValidateFails("{not json");
+        assertValidateFails(new JSONObject().put("log", new JSONObject()).toString());
+        assertValidateFails(new JSONObject()
+                .put("inbounds", new JSONArray().put(new JSONObject().put("type", "socks")))
+                .put("dns", new JSONObject())
+                .put("outbounds", new JSONArray())
+                .put("route", new JSONObject().put("final", "proxy"))
+                .toString());
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    private static JSONObject findOutbound(JSONObject cfg, String tag) throws Exception {
+        JSONArray outbounds = cfg.getJSONArray("outbounds");
+        for (int i = 0; i < outbounds.length(); i++) {
+            JSONObject ob = outbounds.getJSONObject(i);
+            if (tag.equals(ob.optString("tag"))) {
+                return ob;
+            }
+        }
+        fail("no outbound tagged \"" + tag + "\" in " + cfg);
+        return null; // unreachable
+    }
+
+    private static void assertCommonSkeleton(JSONObject cfg) throws Exception {
+        JSONObject tun = cfg.getJSONArray("inbounds").getJSONObject(0);
+        assertEquals("tun", tun.getString("type"));
+        assertEquals("tun-in", tun.getString("tag"));
+        assertEquals("172.19.0.1/30", tun.getJSONArray("address").getString(0));
+        assertEquals(1500, tun.getInt("mtu"));
+        assertTrue(tun.getBoolean("auto_route"));
+        assertTrue(tun.getBoolean("strict_route"));
+        assertEquals("system", tun.getString("stack"));
+        assertTrue(tun.getBoolean("sniff"));
+
+        JSONObject dns = cfg.getJSONObject("dns");
+        assertEquals("remote-dns", dns.getString("final"));
+        assertEquals("ipv4_only", dns.getString("strategy"));
+        assertEquals("https://1.1.1.1/dns-query",
+                dns.getJSONArray("servers").getJSONObject(0).getString("address"));
+
+        assertEquals("proxy", cfg.getJSONObject("route").getString("final"));
+        assertTrue(cfg.getJSONObject("route").getBoolean("auto_detect_interface"));
+
+        // dns-out + direct + block must always be present.
+        findOutbound(cfg, "direct");
+        findOutbound(cfg, "block");
+        findOutbound(cfg, "dns-out");
+
+        // Port-53 hijack and private-IP-direct rules first.
+        JSONArray rules = cfg.getJSONObject("route").getJSONArray("rules");
+        assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"));
+        assertTrue(rules.getJSONObject(1).getBoolean("ip_is_private"));
+    }
+
+    private static JSONObject vlessSettings(String ignored) throws Exception {
+        return new JSONObject().put("vnext", new JSONArray()
+                .put(new JSONObject()
+                        .put("address", HOST)
+                        .put("port", 443)
+                        .put("users", new JSONArray()
+                                .put(new JSONObject()
+                                        .put("id", UUID)
+                                        .put("encryption", "none")
+                                        .put("flow", "")))));
+    }
+
+    private static String xrayWithProxy(String protocol, JSONObject settings, JSONObject stream)
+            throws Exception {
+        JSONObject proxy = new JSONObject()
+                .put("tag", "proxy")
+                .put("protocol", protocol)
+                .put("settings", settings);
+        if (stream != null) {
+            proxy.put("streamSettings", stream);
+        }
+        return new JSONObject()
+                .put("remarks", "Test")
+                .put("outbounds", new JSONArray()
+                        .put(proxy)
+                        .put(new JSONObject().put("tag", "direct").put("protocol", "freedom"))
+                        .put(new JSONObject().put("tag", "block").put("protocol", "blackhole")))
+                .toString();
+    }
+
+    private static void assertTranslationFails(String payload, String needle) {
+        try {
+            ConfigTranslator.toSingBoxConfig(payload, new ConfigTranslator.Options());
+            fail("translation should have thrown for: " + payload);
+        } catch (IllegalArgumentException e) {
+            assertTrue("error should mention the problem (" + needle + "): " + e.getMessage(),
+                    e.getMessage().contains(needle)
+                            || e.getMessage().toLowerCase().contains("unsupported")
+                            || e.getMessage().toLowerCase().contains("proxy")
+                            || e.getMessage().toLowerCase().contains("neither"));
+        }
+    }
+
+    private static void assertValidateFails(String config) {
+        try {
+            ConfigTranslator.validate(config);
+            fail("validate should have thrown for: " + config);
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+}

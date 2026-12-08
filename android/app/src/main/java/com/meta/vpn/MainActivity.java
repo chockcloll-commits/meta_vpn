@@ -8,6 +8,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // App-local plugin that paints the status/navigation bars per theme.
         registerPlugin(SystemBarsPlugin.class);
+        // Native VPN tunnel bridge (sing-box/libbox core).
+        registerPlugin(MetaVpnPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

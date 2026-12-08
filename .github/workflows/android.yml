@@ -13,11 +13,89 @@ name: Android APK (debug)
 
 on:
   push:
-    branches: [main]
+    branches: [main, tunnel/native-vpn]
   workflow_dispatch:
 
 jobs:
+  # sing-box core (libbox.aar) built from the pinned source tag — no
+  # official prebuilt AAR exists, and third-party AARs are not trusted.
+  # The Android job downloads this artifact into android/app/libs/.
+  build-libbox:
+    runs-on: ubuntu-latest
+    outputs:
+      libbox-sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - name: Checkout sing-box at pinned tag
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: v1.14.7
+          path: sing-box
+          # NOTE: submodules NOT needed for upstream (only for lx fork);
+          # upstream builds without --recurse-submodules.
+
+      - name: Set up Go (version from the pinned tree's go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sing-box/go.mod
+          cache-dependency-path: sing-box/go.sum
+        # go-version-file reads the `go 1.26.x` line; if setup-go
+        # rejects it, pin go-version: '1.26' explicitly instead.
+
+      - name: Set up JDK 17 (gomobile requirement)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17.0.16'
+
+      - name: Install Android SDK + NDK r28
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd "$ANDROID_HOME/cmdline-tools"
+          curl -sL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o tools.zip
+          unzip -q tools.zip
+          mv cmdline-tools latest
+          rm tools.zip
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "ndk;28.0.13004108"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> $GITHUB_ENV
+
+      - name: Build libbox.aar
+        id: build
+        working-directory: sing-box
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "1"
+        run: |
+          GOMOBILE_VER=$(grep 'github.com/sagernet/gomobile ' go.mod | awk '{print $2}')
+          echo "gomobile $GOMOBILE_VER (from go.mod)"
+          go install "github.com/sagernet/gomobile/cmd/gomobile@$GOMOBILE_VER"
+          go install "github.com/sagernet/gomobile/cmd/gobind@$GOMOBILE_VER"
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          # Tags: cross-check against cmd/internal/build_libbox/main.go
+          # (sharedTags) at this tag before changing this list.
+          gomobile bind -target android -androidapi 23 \
+            -javapkg io.nekohasekai -libname box \
+            -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api" \
+            -o "$GITHUB_WORKSPACE/libbox.aar" \
+            github.com/sagernet/sing-box/experimental/libbox
+          ls -la "$GITHUB_WORKSPACE/libbox.aar"
+          unzip -l "$GITHUB_WORKSPACE/libbox.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a|x86_64)/libbox\.so'
+          echo "sha256=$(sha256sum "$GITHUB_WORKSPACE/libbox.aar" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+
+      - name: Upload libbox.aar
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-aar
+          path: libbox.aar
+          if-no-files-found: error
+
   build:
+    needs: build-libbox
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -79,6 +157,88 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
 
+      - name: Fetch libbox.aar
+        uses: actions/download-artifact@v4
+        with:
+          name: libbox-aar
+          path: android/app/libs
+
+      - name: Verify libbox API surface (javap drift gate)
+        # libbox is experimental/ and its API breaks between minors
+        # (SetupOptions changed shape 1.12→1.14, CommandServer's
+        # constructor changed). The Java code in MetaVpnService was
+        # written against the v1.14.7 source; fail loudly here if the
+        # generated AAR's surface differs instead of dying at runtime.
+        run: |
+          set -e
+          rm -rf /tmp/libbox-aar /tmp/libbox-classes
+          mkdir -p /tmp/libbox-aar /tmp/libbox-classes
+          unzip -o -q android/app/libs/libbox.aar classes.jar -d /tmp/libbox-aar
+          unzip -o -q /tmp/libbox-aar/classes.jar -d /tmp/libbox-classes
+          for cls in Libbox SetupOptions CommandServer CommandClientOptions \
+              CommandClientHandler CommandServerHandler PlatformInterface \
+              TunOptions StatusMessage StringIterator NetworkInterfaceIterator \
+              RoutePrefixIterator NetworkInterface RoutePrefix InterfaceUpdateListener; do
+            javap -classpath /tmp/libbox-classes "io.nekohasekai.libbox.$cls" >> /tmp/libbox-api.txt
+          done
+          cat /tmp/libbox-api.txt
+          for sig in \
+            "setup(io.nekohasekai.libbox.SetupOptions)" \
+            "newCommandServer(io.nekohasekai.libbox.CommandServerHandler, io.nekohasekai.libbox.PlatformInterface)" \
+            "newCommandClient(io.nekohasekai.libbox.CommandClientHandler, io.nekohasekai.libbox.CommandClientOptions)" \
+            "checkConfig(java.lang.String)" \
+            "CommandStatus" \
+            "CommandLog" \
+            "setBasePath(java.lang.String)" \
+            "setFixAndroidStack(boolean)" \
+            "setCommandServerListenPort(int)" \
+            "startOrReloadService(java.lang.String, io.nekohasekai.libbox.OverrideOptions)" \
+            "openTun(io.nekohasekai.libbox.TunOptions)" \
+            "getUplinkTotal()" \
+            "getTrafficAvailable()" \
+            "updateDefaultInterface(java.lang.String, int, boolean, boolean)" \
+            "address()" \
+            "prefix()" ; do
+            grep -Fq "$sig" /tmp/libbox-api.txt || { echo "API DRIFT: missing libbox signature: $sig"; exit 1; }
+          done
+          echo "libbox API surface matches the pinned v1.14.7 expectations (sha256 ${{ needs.build-libbox.outputs.libbox-sha256 }})"
+
+      - name: Verify 16 KB page alignment of libbox .so files
+        # Target SDK 35 + Android 15: every LOAD segment in every .so must
+        # be aligned to at least 16 KB, or Play refuses the update. NDK r28
+        # aligns by default — verify, don't assume. Uses the runner's
+        # preinstalled binutils readelf (no NDK needed in this job).
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, zipfile
+          aar = "android/app/libs/libbox.aar"
+          with zipfile.ZipFile(aar) as z:
+              sos = [n for n in z.namelist() if n.endswith(".so")]
+          if not sos:
+              print("no .so files found in libbox.aar")
+              sys.exit(1)
+          bad = []
+          for name in sos:
+              with zipfile.ZipFile(aar) as z:
+                  data = z.read(name)
+              tmp = "/tmp/libbox-check.so"
+              with open(tmp, "wb") as f:
+                  f.write(data)
+              out = subprocess.run(["readelf", "-lW", tmp],
+                                   capture_output=True, text=True).stdout
+              for line in out.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 2 and parts[0] == "LOAD":
+                      align = int(parts[-1], 16)
+                      if align < 16384:
+                          bad.append((name, line.strip(), align))
+          if bad:
+              for name, line, align in bad:
+                  print(f"NOT 16KB-aligned: {name} align={align}: {line}")
+              sys.exit(1)
+          print(f"16 KB alignment OK for {len(sos)} .so files: {sos}")
+          PY
+
       - name: Install dependencies
         run: npm ci
 
@@ -120,6 +280,11 @@ jobs:
             convert -size "$size" xc:#2DBE8C -fill white -gravity center -pointsize "$ps" -annotate +0+0 "M" "$RES/drawable-port-$bucket/splash.png"
             convert -size "$size" xc:#2DBE8C -fill white -gravity center -pointsize "$ps" -annotate +0+0 "M" "$RES/drawable-land-$bucket/splash.png"
           done
+
+      - name: Run unit tests (ConfigTranslator)
+        # Host-JVM JUnit: decrypt round-trip, Xray/URI translation for all
+        # 7 protocols, routing rules, WireGuard endpoint placement.
+        run: cd android && unset ANDROID_SDK_ROOT && ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build debug APK
         # The runner preinstalls an Android SDK at /usr/local/lib/android/sdk
