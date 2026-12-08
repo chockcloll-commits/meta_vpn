@@ -1,0 +1,113 @@
+/* Meta VPN — custom styles (on top of the Tailwind CDN tokens from the Stitch design).
+   Design tokens: light bg #F4FAF7 / dark bg #0F1715, primary mint #2DBE8C (light) /
+   #5FD6AE (dark), font Vazirmatn. */
+
+@layer base {
+  html, body { width: 100vw; margin: 0; padding: 0; }
+  body { overscroll-behavior: none; }
+  .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+  main > :first-child { margin-top: 0 !important; }
+  main > :last-child { margin-bottom: 0 !important; }
+}
+::-webkit-scrollbar { display: none; }
+
+/* Screen switching */
+.screen { display: none; }
+.screen.active { display: flex; }
+
+/* Connecting state animations (from the Stitch connecting screens) */
+@keyframes mv-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes mv-pulse-ring {
+  0% { transform: scale(0.85); opacity: 0.65; }
+  70% { transform: scale(1.25); opacity: 0.15; }
+  100% { transform: scale(1.35); opacity: 0; }
+}
+@keyframes mv-icon-breathe {
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(0, 108, 76, 0.2)); }
+  50% { transform: scale(1.06); filter: drop-shadow(0 0 12px rgba(0, 108, 76, 0.45)); }
+}
+.mv-spinner { animation: mv-spin 1.4s linear infinite; }
+.mv-ripple-1 { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) infinite; }
+.mv-ripple-2 { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 0.8s infinite; }
+.mv-ripple-3 { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 1.6s infinite; }
+.mv-icon-glow { animation: mv-icon-breathe 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .mv-spinner, .mv-ripple-1, .mv-ripple-2, .mv-ripple-3, .mv-icon-glow { animation: none !important; }
+}
+
+/* Home power-button progress arc (connecting state) */
+.mv-arc {
+  background: conic-gradient(#d99b26 0deg, transparent 90deg);
+  -webkit-mask: radial-gradient(circle, transparent 62%, #000 63%);
+  mask: radial-gradient(circle, transparent 62%, #000 63%);
+}
+
+/* Bottom nav active icon fill */
+.nav-item.active .material-symbols-outlined {
+  font-variation-settings: 'FILL' 1;
+}
+
+/* Home power-button states (light + dark handled here so JS only swaps one class) */
+.mv-btn-disconnected {
+  background: linear-gradient(to bottom, #ffffff, #eaf7f0);
+  border: 2px solid rgba(0, 108, 76, 0.3);
+  box-shadow: 0 10px 30px rgba(0, 108, 76, 0.15);
+}
+.dark .mv-btn-disconnected {
+  background: linear-gradient(to bottom, #13231e, #0c1914);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+}
+.mv-btn-connecting {
+  background: linear-gradient(to bottom, #ffffff, #fdf6e8);
+  border: 2px solid rgba(217, 155, 38, 0.55);
+  box-shadow: 0 10px 30px rgba(217, 155, 38, 0.18);
+}
+.dark .mv-btn-connecting {
+  background: linear-gradient(to bottom, #1d1a10, #141109);
+  border-color: rgba(217, 155, 38, 0.55);
+  box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+}
+.mv-btn-connected {
+  background: #2dbe8c;
+  border: 2px solid #2dbe8c;
+  box-shadow: 0 0 40px rgba(45, 190, 140, 0.35);
+}
+.dark .mv-btn-connected {
+  background: #2dbe8c;
+  border-color: #2dbe8c;
+  box-shadow: 0 0 40px rgba(45, 190, 140, 0.3);
+}
+
+/* Rippling rings while connected */
+#power-rings.mv-rippling > div:nth-child(1) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) infinite; }
+#power-rings.mv-rippling > div:nth-child(2) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 0.8s infinite; }
+#power-rings.mv-rippling > div:nth-child(3) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 1.6s infinite; }
+
+/* Selected state for settings theme buttons + server filter chips */
+.mv-theme-active {
+  background: #ffffff !important;
+  color: #006c4c !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.dark .mv-theme-active {
+  background: #172421 !important;
+  color: #5fd6ae !important;
+}
+.mv-chip-active {
+  background: #006c4c !important;
+  color: #ffffff !important;
+  border-color: #006c4c !important;
+}
+.dark .mv-chip-active {
+  background: #2dbe8c !important;
+  color: #0f1715 !important;
+  border-color: #2dbe8c !important;
+}
+
+/* Toast */
+#toast { transition: transform 0.3s, opacity 0.3s; }
+#toast.mv-toast-hidden { transform: translateY(-6rem); opacity: 0; pointer-events: none; }
+

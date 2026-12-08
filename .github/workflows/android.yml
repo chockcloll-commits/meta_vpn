@@ -1,0 +1,81 @@
+# Meta VPN — Android (debug APK)
+#
+# Builds the Capacitor Android app and uploads the debug APK as a workflow
+# artifact. No secrets are needed: this is a debug build, unsigned.
+# A release (signed) build is a later step, once a keystore exists.
+#
+# NOTE: the repo carries text files only. The binary assets the Android
+# project references (launcher icons, splash screens, Gradle wrapper jar)
+# are generated on the runner by the steps below, so the build does not
+# depend on them being committed.
+
+name: Android APK (debug)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync web assets into the Android project
+        run: npx cap sync android
+
+      - name: Generate placeholder icons and splash screens
+        run: |
+          # Launcher icons (solid mint with a white M) and splash screens
+          # (solid mint) in every density bucket the project references.
+          # ImageMagick `convert` is preinstalled on ubuntu-latest runners.
+          RES=android/app/src/main/res
+          for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            bucket="${d%%:*}"; size="${d##*:}"
+            for name in ic_launcher ic_launcher_round ic_launcher_foreground; do
+              convert -size "${size}x${size}" xc:#2DBE8C \
+                -fill white -gravity center -pointsize $((size / 2)) \
+                -annotate +0+0 "M" \
+                "$RES/mipmap-$bucket/$name.png"
+            done
+          done
+          # Splash screens: solid mint, sized per bucket.
+          convert -size 512x512 xc:#2DBE8C "$RES/drawable/splash.png"
+          for d in mdpi:320x470 hdpi:480x800 xhdpi:720x1280 xxhdpi:960x1600 xxxhdpi:1280x1920; do
+            bucket="${d%%:*}"; size="${d##*:}"
+            convert -size "$size" xc:#2DBE8C "$RES/drawable-port-$bucket/splash.png"
+            convert -size "$size" xc:#2DBE8C "$RES/drawable-land-$bucket/splash.png"
+          done
+
+      - name: Build debug APK
+        run: cd android && gradle assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-vpn-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

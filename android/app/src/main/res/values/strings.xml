@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Meta VPN</string>
+    <string name="title_activity_main">Meta VPN</string>
+    <string name="package_name">com.meta.vpn</string>
+    <string name="custom_url_scheme">com.meta.vpn</string>
+</resources>

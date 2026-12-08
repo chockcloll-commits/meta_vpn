@@ -1,0 +1,488 @@
+'use strict';
+/* ============================================================================
+   Meta VPN — scaffold app logic
+   ----------------------------------------------------------------------------
+   PLACEHOLDER — SIMULATED CONNECTION ONLY. There is no real VPN/VLESS tunnel
+   yet: the power button pretends to connect (disconnected -> connecting ->
+   connected) so the UI flow can be reviewed. The real tunnel will be wired
+   through a native Android VpnService bridge in a later step.
+   Sample server data below is copied from the Stitch design export; it is NOT
+   live data and must be replaced by the Meta backend API (login, subscription,
+   server list, config delivery).
+   ========================================================================== */
+
+/* ---------- helpers ---------- */
+const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
+const toFa = (s) => String(s).replace(/\d/g, (d) => FA_DIGITS[Number(d)]);
+const faNum = (n) => toFa(n);
+const formatTimer = (totalSeconds) => {
+  const h = String(Math.floor(totalSeconds / 3600)).padStart(2, '0');
+  const m = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, '0');
+  const s = String(totalSeconds % 60).padStart(2, '0');
+  return toFa(`${h}:${m}:${s}`);
+};
+
+/* ---------- sample server data (from the Stitch export) ---------- */
+const COUNTRIES = [
+  { id: 'de', name: 'آلمان', nameEn: 'Germany', flag: '🇩🇪', region: 'europe', note: 'بهترین سرعت', servers: 4 },
+  { id: 'nl', name: 'هلند', nameEn: 'Netherlands', flag: '🇳🇱', region: 'europe', note: 'آمستردام و روتردام', servers: 3 },
+  { id: 'fi', name: 'فنلاند', nameEn: 'Finland', flag: '🇫🇮', region: 'europe', note: 'هلسینکی', servers: 2 },
+  { id: 'fr', name: 'فرانسه', nameEn: 'France', flag: '🇫🇷', region: 'europe', note: 'پاریس و مارسی', servers: 3 },
+  { id: 'gb', name: 'انگلستان', nameEn: 'United Kingdom', flag: '🇬🇧', region: 'europe', note: 'لندن و منچستر', servers: 2 },
+  { id: 'tr', name: 'ترکیه', nameEn: 'Türkiye', flag: '🇹🇷', region: 'asia', note: 'پینگ نزدیک', servers: 2 },
+];
+
+const SERVERS = [
+  { id: 'frankfurt-01', country: 'de', city: 'فرانکفورت ۰۱', label: 'استاندارد', ping: 32, load: 28, pinned: true, starred: true, featured: true, featuredNote: 'سازگار با ایرانسل و همراه‌اول' },
+  { id: 'frankfurt-02', country: 'de', city: 'فرانکفورت ۰۲', label: 'ضد فیلتر', ping: 35, load: 31, pinned: false, starred: true, tag: 'همراه اول و ایرانسل' },
+  { id: 'berlin-01', country: 'de', city: 'برلین ۰۱', label: 'پرسرعت', ping: 38, load: 44, pinned: false, starred: false, tag: 'ویژه دانلود' },
+  { id: 'nuremberg-03', country: 'de', city: 'نورنبرگ ۰۳', label: '', ping: 42, load: 20, pinned: false, starred: false },
+  { id: 'amsterdam-01', country: 'nl', city: 'آمستردام ۰۱', label: 'پرسرعت', ping: 45, load: 36, pinned: true, starred: false },
+  { id: 'amsterdam-02', country: 'nl', city: 'آمستردام ۰۲', label: '', ping: 47, load: 41, pinned: false, starred: false },
+  { id: 'rotterdam-02', country: 'nl', city: 'روتردام ۰۲', label: '', ping: 48, load: 33, pinned: false, starred: false },
+  { id: 'helsinki-01', country: 'fi', city: 'هلسینکی ۰۱', label: '', ping: 52, load: 29, pinned: false, starred: false },
+  { id: 'helsinki-02', country: 'fi', city: 'هلسینکی ۰۲', label: '', ping: 55, load: 38, pinned: false, starred: false },
+  { id: 'paris-01', country: 'fr', city: 'پاریس ۰۱', label: '', ping: 74, load: 47, pinned: false, starred: false },
+  { id: 'paris-02', country: 'fr', city: 'پاریس ۰۲', label: '', ping: 76, load: 52, pinned: false, starred: false },
+  { id: 'marseille-02', country: 'fr', city: 'مارسی ۰۲', label: '', ping: 79, load: 44, pinned: false, starred: false },
+  { id: 'london-01', country: 'gb', city: 'لندن ۰۱', label: '', ping: 82, load: 58, pinned: false, starred: false },
+  { id: 'manchester-02', country: 'gb', city: 'منچستر ۰۲', label: '', ping: 86, load: 61, pinned: false, starred: false },
+  { id: 'istanbul-01', country: 'tr', city: 'استانبول ۰۱', label: '', ping: 40, load: 34, pinned: false, starred: false },
+  { id: 'istanbul-02', country: 'tr', city: 'استانبول ۰۲', label: 'پینگ پایین', ping: 42, load: 30, pinned: false, starred: false },
+];
+
+const countryOf = (server) => COUNTRIES.find((c) => c.id === server.country);
+const serverLabel = (server) => {
+  const c = countryOf(server);
+  return `${c.name} - ${server.city.replace(/ ۰\d$/, '').replace(/ ۰\d$/, '')}`;
+};
+
+/* ---------- app state ---------- */
+const state = {
+  screen: 'home',
+  homeState: 'disconnected', // disconnected | connecting | connected
+  theme: 'system',           // system | light | dark
+  selectedServerId: 'frankfurt-01',
+  connectedSeconds: 0,
+  timerId: null,
+  connectTimeoutId: null,
+  search: '',
+  region: 'all',             // all | favorites | europe | asia | america
+  expanded: { de: true },
+};
+
+/* ---------- theme ---------- */
+function resolveTheme() {
+  if (state.theme === 'system') {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return state.theme;
+}
+function applyTheme() {
+  const theme = resolveTheme();
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+  document.querySelectorAll('[data-theme-btn]').forEach((b) => {
+    const active = b.dataset.themeBtn === state.theme;
+    b.classList.toggle('mv-theme-active', active);
+  });
+  try { localStorage.setItem('meta-vpn-theme', state.theme); } catch (e) { /* storage unavailable */ }
+}
+function setTheme(theme) {
+  state.theme = theme;
+  applyTheme();
+  showToast(theme === 'system' ? 'تم روی حالت سیستم تنظیم شد' : theme === 'dark' ? 'تم تیره فعال شد' : 'تم روشن فعال شد');
+}
+
+/* ---------- toast ---------- */
+let toastTimer = null;
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  const msg = document.getElementById('toast-message');
+  if (!toast || !msg) return;
+  msg.textContent = message;
+  toast.classList.remove('mv-toast-hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('mv-toast-hidden'), 2200);
+}
+
+/* ---------- navigation ---------- */
+function showScreen(name) {
+  state.screen = name;
+  document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === `screen-${name}`));
+  document.querySelectorAll('[data-nav]').forEach((a) => {
+    const active = a.dataset.nav === name;
+    a.classList.toggle('active', active);
+    a.classList.toggle('text-[#006c4c]', active);
+    a.classList.toggle('dark:text-[#5fd6ae]', active);
+  });
+  window.scrollTo(0, 0);
+}
+
+/* ---------- home: connect flow (SIMULATED — see header note) ---------- */
+const HOME_COPY = {
+  disconnected: {
+    pillDot: 'bg-slate-500', pillText: 'آماده اتصال', pillClass: 'text-slate-300 dark:text-slate-300',
+    title: 'غیرفعال', titleClass: 'text-white dark:text-white',
+    subtitle: '', buttonLabel: 'لمس برای اتصال',
+  },
+  connecting: {
+    pillDot: 'bg-[#d99b26]', pillText: 'در حال اتصال...', pillClass: 'text-[#d99b26]',
+    title: 'در حال اتصال...', titleClass: 'text-[#006c4c] dark:text-[#5fd6ae]',
+    subtitle: 'در حال برقراری تونل امن...', buttonLabel: 'در حال اتصال...',
+  },
+  connected: {
+    pillDot: 'bg-[#006c4c] dark:bg-[#5fd6ae]', pillText: 'متصل', pillClass: 'text-[#006c4c] dark:text-[#5fd6ae]',
+    title: 'متصل', titleClass: 'text-[#006c4c] dark:text-[#5fd6ae]',
+    subtitle: 'تونل امن و رمزنگاری‌شده فعال است', buttonLabel: 'متصل',
+  },
+};
+
+function renderHome() {
+  const copy = HOME_COPY[state.homeState];
+  const pill = document.getElementById('home-pill');
+  const dot = document.getElementById('home-pill-dot');
+  const pillText = document.getElementById('home-pill-text');
+  const title = document.getElementById('home-title');
+  const subtitle = document.getElementById('home-subtitle');
+  const btn = document.getElementById('power-btn');
+  const icon = document.getElementById('power-icon');
+  const label = document.getElementById('power-label');
+  const arc = document.getElementById('power-arc');
+  const rings = document.getElementById('power-rings');
+  if (!pill) return;
+
+  dot.className = `w-2 h-2 rounded-full ${copy.pillDot}`;
+  pillText.textContent = copy.pillText;
+  title.textContent = copy.title;
+  title.className = `font-headline-md text-[22px] font-bold ${copy.titleClass}`;
+  subtitle.textContent = copy.subtitle;
+
+  // Button + icon per state (light + dark handled by .mv-btn-* in styles.css)
+  btn.classList.remove('mv-btn-disconnected', 'mv-btn-connecting', 'mv-btn-connected');
+  icon.classList.remove('mv-icon-glow', 'mv-spinner');
+  arc.classList.add('hidden');
+  rings.classList.toggle('mv-rippling', state.homeState === 'connected');
+  if (state.homeState === 'disconnected') {
+    btn.classList.add('mv-btn-disconnected');
+    icon.className = 'material-symbols-outlined text-[44px] text-slate-400 dark:text-slate-400 group-hover:text-emerald-400 transition-colors duration-200';
+  } else if (state.homeState === 'connecting') {
+    btn.classList.add('mv-btn-connecting');
+    icon.className = 'material-symbols-outlined text-[44px] text-[#d99b26]';
+    arc.classList.remove('hidden');
+    arc.classList.add('mv-spinner');
+    icon.classList.add('mv-icon-glow');
+  } else {
+    btn.classList.add('mv-btn-connected');
+    icon.className = 'material-symbols-outlined text-[44px] text-white dark:text-[#0f1715]';
+    icon.classList.add('mv-icon-glow');
+  }
+  label.textContent = copy.buttonLabel;
+  label.className = state.homeState === 'connected'
+    ? 'text-[11px] font-semibold text-white dark:text-[#0f1715] mt-1'
+    : 'text-[11px] font-medium text-slate-400 mt-1 group-hover:text-slate-200';
+
+  renderHomeServerCard();
+  updateTimerLabel();
+}
+
+function updateTimerLabel() {
+  const el = document.getElementById('home-timer');
+  if (el) el.textContent = formatTimer(state.connectedSeconds);
+}
+
+function renderHomeServerCard() {
+  const server = SERVERS.find((s) => s.id === state.selectedServerId) || SERVERS[0];
+  const country = countryOf(server);
+  const nameEl = document.getElementById('home-server-name');
+  const codeEl = document.getElementById('home-server-code');
+  const pingEl = document.getElementById('home-server-ping');
+  if (!nameEl) return;
+  nameEl.textContent = `${country.name} – ${server.city.replace(/ ۰\d$/, '')}`;
+  codeEl.textContent = country.id.toUpperCase();
+  pingEl.textContent = state.homeState === 'connected' ? 'متصل' : `${faNum(server.ping)} ms`;
+}
+
+function startConnect() {
+  if (state.homeState !== 'disconnected') return;
+  state.homeState = 'connecting';
+  renderHome();
+  // PLACEHOLDER: simulated handshake delay. Real flow: ask the native
+  // VpnService bridge to start the tunnel with the selected server config.
+  state.connectTimeoutId = setTimeout(() => {
+    state.homeState = 'connected';
+    state.connectedSeconds = 0;
+    updateTimerLabel();
+    state.timerId = setInterval(() => { state.connectedSeconds += 1; updateTimerLabel(); }, 1000);
+    renderHome();
+  }, 1800);
+}
+
+function disconnect() {
+  clearTimeout(state.connectTimeoutId);
+  clearInterval(state.timerId);
+  state.timerId = null;
+  state.connectedSeconds = 0;
+  state.homeState = 'disconnected';
+  renderHome();
+}
+
+function onPowerButton() {
+  if (state.homeState === 'disconnected') startConnect();
+  else if (state.homeState === 'connected') disconnect();
+  // taps while connecting are ignored
+}
+
+/* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
+function pingBadge(server) {
+  const good = server.ping <= 50;
+  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-[#e4f1ea] dark:bg-[#172421] text-[#006c4c] dark:text-[#5fd6ae]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
+}
+
+function serverRow(server, opts = {}) {
+  const country = countryOf(server);
+  const selected = server.id === state.selectedServerId;
+  const connected = selected && state.homeState === 'connected';
+  return `
+  <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-[#eaf7f0] dark:bg-[#172421] border-[#006c4c]/40 dark:border-[#5fd6ae]/40' : 'bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] hover:border-[#006c4c]/30'}">
+    <span class="flex items-center gap-3 min-w-0">
+      <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+      <span class="flex flex-col min-w-0 text-right">
+        <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}${server.label ? ` — ${server.label}` : ''}</span>
+        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${country.name} • بار مصرفی: ${faNum(server.load)}٪${server.tag ? ` • ${server.tag}` : ''}</span>
+      </span>
+    </span>
+    <span class="flex items-center gap-2 shrink-0">
+      ${connected ? '<span class="text-[11px] font-semibold text-[#006c4c] dark:text-[#5fd6ae]">متصل</span>' : pingBadge(server)}
+      <span class="material-symbols-outlined text-[18px] ${server.starred ? 'text-[#d99b26]' : 'text-[#bbcac0] dark:text-slate-500'}" data-star="${server.id}" style="font-variation-settings:'FILL' ${server.starred ? 1 : 0};">star</span>
+    </span>
+  </button>`;
+}
+
+function countryGroup(country) {
+  const servers = SERVERS.filter((s) => s.country === country.id);
+  const visible = servers.filter((s) => matchesFilters(s));
+  if (state.search && visible.length === 0) return '';
+  const avgPing = Math.round(servers.reduce((a, s) => a + s.ping, 0) / servers.length);
+  const open = !!state.expanded[country.id];
+  const rows = (open ? visible : []).map((s) => serverRow(s)).join('');
+  return `
+  <div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl overflow-hidden">
+    <button data-country="${country.id}" class="w-full flex items-center justify-between gap-2 p-3.5 text-right">
+      <span class="flex items-center gap-3 min-w-0">
+        <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+        <span class="flex flex-col min-w-0">
+          <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
+          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور • میانگین پینگ: ${faNum(avgPing)}ms • ${country.note}</span>
+        </span>
+      </span>
+      <span class="flex items-center gap-2 shrink-0">
+        ${pingBadge({ ping: avgPing })}
+        <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[20px] transition-transform ${open ? 'rotate-180' : ''}">expand_more</span>
+      </span>
+    </button>
+    ${open ? `<div class="px-3 pb-3 flex flex-col gap-2">${rows || '<p class="text-center text-[12px] text-[#6c7a72] dark:text-slate-400 py-3">سروری با این مشخصات یافت نشد</p>'}</div>` : ''}
+  </div>`;
+}
+
+function matchesFilters(server) {
+  const q = state.search.trim();
+  if (q) {
+    const country = countryOf(server);
+    const hay = `${server.city} ${server.label || ''} ${country.name} ${country.nameEn} ${server.id}`.toLowerCase();
+    if (!hay.includes(q.toLowerCase())) return false;
+  }
+  if (state.region === 'favorites') return server.starred || server.pinned;
+  if (state.region === 'europe' || state.region === 'asia' || state.region === 'america') {
+    return countryOf(server).region === state.region;
+  }
+  return true;
+}
+
+function renderServers() {
+  const featured = SERVERS.find((s) => s.featured);
+  const fc = countryOf(featured);
+  document.getElementById('featured-card').innerHTML = `
+    <div class="flex items-start justify-between gap-2">
+      <div class="flex flex-col gap-1 min-w-0">
+        <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-[#006c4c] dark:text-[#5fd6ae]"><span class="material-symbols-outlined text-[14px]">verified</span>پیشنهادی ویژه Meta</span>
+        <span class="font-bold text-[15px] text-[#131e1a] dark:text-white">${fc.flag} ${fc.name} - ${featured.city.replace(/ ۰\d$/, '')}</span>
+        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.featuredNote}</span>
+        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">تأخیر: ${faNum(featured.ping)} میلی‌ثانیه • بار ترافیک: ${faNum(32)}٪</span>
+      </div>
+      <button data-connect-server="${featured.id}" class="shrink-0 px-4 py-2 rounded-xl bg-[#2dbe8c] text-white text-[12px] font-bold flex items-center gap-1.5 active:scale-95 transition-transform">
+        <span class="material-symbols-outlined text-[16px]">power_settings_new</span>اتصال
+      </button>
+    </div>`;
+
+  const pinned = SERVERS.filter((s) => s.pinned && matchesFilters(s));
+  document.getElementById('pinned-list').innerHTML = pinned.length
+    ? pinned.map((s) => serverRow(s)).join('')
+    : '<p class="text-center text-[12px] text-[#6c7a72] dark:text-slate-400 py-2">سرور سنجاق‌شده‌ای با این فیلتر نیست</p>';
+
+  const groups = COUNTRIES
+    .filter((c) => state.region === 'all' || state.region === 'favorites' || c.region === state.region)
+    .map((c) => countryGroup(c))
+    .filter(Boolean)
+    .join('');
+  document.getElementById('country-list').innerHTML = groups
+    || `<div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl p-6 text-center">
+          <span class="material-symbols-outlined text-[32px] text-[#6c7a72] dark:text-slate-400">search_off</span>
+          <p class="font-semibold text-[14px] text-[#131e1a] dark:text-white mt-2">سروری با این مشخصات یافت نشد</p>
+          <p class="text-[12px] text-[#6c7a72] dark:text-slate-400 mt-1">لطفاً نام کشور، شهر یا اختصار دیگری را امتحان کنید.</p>
+        </div>`;
+
+  document.getElementById('servers-count').textContent =
+    `${faNum(COUNTRIES.length)} کشور • ${faNum(SERVERS.length)} سرور`;
+}
+
+function selectServer(id, opts = {}) {
+  const server = SERVERS.find((s) => s.id === id);
+  if (!server) return;
+  state.selectedServerId = id;
+  renderHome();
+  renderServers();
+  if (!opts.silent) showToast(`سرور ${server.city} انتخاب شد`);
+}
+
+function connectToServer(id) {
+  selectServer(id, { silent: true });
+  showScreen('home');
+  if (state.homeState === 'connected') disconnect();
+  startConnect();
+}
+
+/* ---------- init ---------- */
+let _initialized = false;
+function init() {
+  // Guard: DOMContentLoaded can fire more than once in some hosts/harnesses;
+  // listeners must be bound exactly once or toggles fire twice (net no-op).
+  if (_initialized) return;
+  _initialized = true;
+  try {
+    const savedTheme = localStorage.getItem('meta-vpn-theme');
+    if (savedTheme) state.theme = savedTheme;
+  } catch (e) { /* storage unavailable */ }
+  applyTheme();
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (state.theme === 'system') applyTheme();
+    });
+  }
+
+  // Capacitor native runtime (present only inside the Android WebView).
+  if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) {
+    document.documentElement.classList.add('mv-native');
+  }
+
+  // Bottom navigation + header shortcut buttons
+  document.querySelectorAll('[data-nav]').forEach((el) => {
+    el.addEventListener('click', (ev) => { ev.preventDefault(); showScreen(el.dataset.nav); });
+  });
+
+  // Home power button
+  const powerBtn = document.getElementById('power-btn');
+  if (powerBtn) powerBtn.addEventListener('click', onPowerButton);
+  const homeCard = document.getElementById('home-server-card');
+  if (homeCard) homeCard.addEventListener('click', () => showScreen('servers'));
+
+  // Theme segmented control (settings screen)
+  document.querySelectorAll('[data-theme-btn]').forEach((b) => {
+    b.addEventListener('click', () => setTheme(b.dataset.themeBtn));
+  });
+
+  // Settings: auto-connect toggle persists locally (placeholder for native pref)
+  const autoConnect = document.getElementById('setting-auto-connect');
+  if (autoConnect) {
+    try { autoConnect.checked = localStorage.getItem('meta-vpn-autoconnect') !== '0'; } catch (e) { /* ignore */ }
+    autoConnect.addEventListener('change', () => {
+      try { localStorage.setItem('meta-vpn-autoconnect', autoConnect.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      showToast('تنظیم با موفقیت به‌روزرسانی شد');
+    });
+  }
+  document.querySelectorAll('[data-settings-row]').forEach((row) => {
+    row.addEventListener('click', () => showToast(row.dataset.settingsRow));
+  });
+
+  // Servers screen: search + filters + delegation
+  const search = document.getElementById('server-search');
+  if (search) {
+    search.addEventListener('input', () => { state.search = search.value; renderServers(); });
+  }
+  document.querySelectorAll('[data-region]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.region = chip.dataset.region;
+      document.querySelectorAll('[data-region]').forEach((c) => c.classList.toggle('mv-chip-active', c === chip));
+      renderServers();
+    });
+  });
+  const pingAll = document.getElementById('ping-all-btn');
+  if (pingAll) {
+    pingAll.addEventListener('click', () => {
+      // PLACEHOLDER: fake re-ping. Real flow: measure latency to each node.
+      SERVERS.forEach((s) => { s.ping = Math.max(18, s.ping + Math.floor(Math.random() * 7) - 3); });
+      renderServers();
+      renderHome();
+      showToast('پینگ سرورها به‌روز شد');
+    });
+  }
+  const autoBtn = document.getElementById('auto-connect-btn');
+  if (autoBtn) {
+    autoBtn.addEventListener('click', () => {
+      const fastest = [...SERVERS].sort((a, b) => a.ping - b.ping)[0];
+      connectToServer(fastest.id);
+    });
+  }
+  const serversSection = document.getElementById('screen-servers');
+  if (serversSection) {
+    serversSection.addEventListener('click', (ev) => {
+      const star = ev.target.closest('[data-star]');
+      if (star) {
+        ev.stopPropagation();
+        const s = SERVERS.find((x) => x.id === star.dataset.star);
+        if (s) { s.starred = !s.starred; renderServers(); }
+        return;
+      }
+      const connectBtn = ev.target.closest('[data-connect-server]');
+      if (connectBtn) { connectToServer(connectBtn.dataset.connectServer); return; }
+      const countryBtn = ev.target.closest('[data-country]');
+      if (countryBtn) {
+        const id = countryBtn.dataset.country;
+        state.expanded[id] = !state.expanded[id];
+        renderServers();
+        return;
+      }
+      const row = ev.target.closest('[data-server]');
+      if (row) selectServer(row.dataset.server);
+    });
+  }
+
+  // Profile: invite code + logout (placeholders)
+  const inviteBtn = document.getElementById('invite-btn');
+  if (inviteBtn) {
+    inviteBtn.addEventListener('click', async () => {
+      const code = 'META-4812';
+      try { await navigator.clipboard.writeText(code); showToast(`کد دعوت کپی شد: ${code}`); }
+      catch (e) { showToast(`کد دعوت شما: ${code}`); }
+    });
+  }
+  const logoutBtn = document.getElementById('logout-btn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', () => {
+      // PLACEHOLDER: real sign-out comes with the login/backend step.
+      showToast('خروج از حساب در نسخهٔ بعد فعال می‌شود');
+    });
+  }
+
+  renderHome();
+  renderServers();
+  showScreen('home');
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', init);
+}
+
+/* Exposed for local verification only (not used by the UI). */
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { SERVERS, COUNTRIES, formatTimer, toFa, matchesFilters, state };
+}
