@@ -70,7 +70,13 @@ jobs:
         run: |
           # Launcher icons (solid mint with a white M) and splash screens
           # (solid mint) in every density bucket the project references.
-          # ImageMagick `convert` is preinstalled on ubuntu-latest runners.
+          # `convert` (ImageMagick) is not guaranteed on the runner, so
+          # install it first if it is missing (run #3 died here with
+          # exit code 127 = command not found).
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick
+          fi
           RES=android/app/src/main/res
           for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
             bucket="${d%%:*}"; size="${d##*:}"
