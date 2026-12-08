@@ -39,13 +39,17 @@ jobs:
         run: |
           # Install the Android SDK directly with sdkmanager instead of a
           # third-party setup action (android-actions/setup-android failed
-          # the first run). Persists ANDROID_HOME and the tool paths for
-          # the later steps via $GITHUB_ENV / $GITHUB_PATH.
-          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
-          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$HOME/android-sdk/platform-tools" >> $GITHUB_PATH
-          mkdir -p "$HOME/android-sdk/cmdline-tools"
-          cd "$HOME/android-sdk/cmdline-tools"
+          # the first run). NOTE: $GITHUB_PATH / $GITHUB_ENV only take
+          # effect in later steps, so export PATH and ANDROID_HOME here
+          # first — otherwise `sdkmanager` is not found in this step
+          # (exit code 127, which killed run #2).
+          export ANDROID_HOME="$HOME/android-sdk"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd "$ANDROID_HOME/cmdline-tools"
           curl -sL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o tools.zip
           unzip -q tools.zip
           mv cmdline-tools latest
