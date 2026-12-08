@@ -8,6 +8,9 @@ android/local.properties
 android/app/*.apk
 *.apk
 
+# Generated Tailwind CSS (built by `npm run build:css`, in CI before cap sync)
+www/tailwind.css
+
 # Logs
 *.log
 npm-debug.log*

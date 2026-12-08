@@ -1,4 +1,7 @@
-/* Meta VPN — custom styles (on top of the Tailwind CDN tokens from the Stitch design).
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+/* Meta VPN — custom styles (on top of the precompiled Tailwind tokens from the Stitch design).
    Design tokens: light bg #F4FAF7 / dark bg #0F1715, primary mint #2DBE8C (light) /
    #5FD6AE (dark), font Vazirmatn. */
 
@@ -6,7 +9,7 @@
    Material Symbols lives in www/fonts (subset to the 41 icons the app uses,
    ~34 KB, all 4 variation axes kept so FILL still works).
    font-display: block means ligature text is never painted while the font
-   loads — no raw icon names ("tune", "shield", ...) on first launch. */
+   loads — no raw icon names ("tune", "person", ...) on first launch. */
 @font-face {
   font-family: 'Material Symbols Outlined';
   font-style: normal;
@@ -31,9 +34,38 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* BUG 14 — text fonts bundled locally (same pattern as the icon font, bug #11).
+   Vazirmatn (arabic + latin) and Plus Jakarta Sans (latin) as variable woff2
+   files in www/fonts — no Google Fonts CDN at runtime, so first launch never
+   waits on the network for text. font-display: swap so text paints at once. */
+@font-face {
+  font-family: 'Vazirmatn';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('fonts/vazirmatn-arabic.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+}
+@font-face {
+  font-family: 'Vazirmatn';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('fonts/vazirmatn-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('fonts/plus-jakarta-sans-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @layer base {
   /* BUG 3 — lock horizontal scrolling: nothing may spill past the viewport. */
-  html, body { width: 100%; max-width: 100%; overflow-x: hidden; margin: 0; padding: 0; }
+  html, body { width: 100%; max-width: 100%; overflow-x: hidden; overflow-y: auto; margin: 0; padding: 0; }
   body { overscroll-behavior: none; }
   .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
   .pt-safe { padding-top: env(safe-area-inset-top, 0px); }
@@ -44,7 +76,7 @@
 
 /* Screen switching */
 .screen { display: none; }
-.screen.active { display: flex; }
+.screen.active { display: block; }
 
 /* BUG 1 — power-button rings, centered on the button.
    The ring layer covers the whole button area (absolute inset-0) and each
@@ -65,7 +97,7 @@
 
 /* Accent palettes (WISH 4) — override the accent tokens per data-accent.
    Mint is the default (tokens in index.html); the rest only override. */
-[data-accent="blue"] {
+:root[data-accent="blue"] {
   --mv-primary: #1d4ed8; --mv-primary-container: #2563eb; --mv-on-primary-container: #ffffff;
   --mv-secondary: #1e40af; --mv-secondary-container: #dbeafe; --mv-on-secondary-container: #1e3a8a;
   --mv-surface-tint: #1d4ed8; --mv-inverse-primary: #93c5fd;
@@ -77,7 +109,7 @@
   --mv-surface-tint: #60a5fa; --mv-inverse-primary: #1d4ed8;
   --mv-primary-fixed: #93c5fd; --mv-primary-fixed-dim: #60a5fa; --mv-on-primary-fixed-variant: #dbeafe;
 }
-[data-accent="violet"] {
+:root[data-accent="violet"] {
   --mv-primary: #6d28d9; --mv-primary-container: #7c3aed; --mv-on-primary-container: #ffffff;
   --mv-secondary: #5b21b6; --mv-secondary-container: #ede9fe; --mv-on-secondary-container: #5b21b6;
   --mv-surface-tint: #6d28d9; --mv-inverse-primary: #c4b5fd;
@@ -89,7 +121,7 @@
   --mv-surface-tint: #a78bfa; --mv-inverse-primary: #6d28d9;
   --mv-primary-fixed: #c4b5fd; --mv-primary-fixed-dim: #a78bfa; --mv-on-primary-fixed-variant: #ede9fe;
 }
-[data-accent="orange"] {
+:root[data-accent="orange"] {
   --mv-primary: #c2410c; --mv-primary-container: #ea580c; --mv-on-primary-container: #ffffff;
   --mv-secondary: #9a3412; --mv-secondary-container: #ffedd5; --mv-on-secondary-container: #9a3412;
   --mv-surface-tint: #c2410c; --mv-inverse-primary: #fdba74;
@@ -101,7 +133,7 @@
   --mv-surface-tint: #fb923c; --mv-inverse-primary: #c2410c;
   --mv-primary-fixed: #fdba74; --mv-primary-fixed-dim: #fb923c; --mv-on-primary-fixed-variant: #fff7ed;
 }
-[data-accent="rose"] {
+:root[data-accent="rose"] {
   --mv-primary: #be123c; --mv-primary-container: #e11d48; --mv-on-primary-container: #ffffff;
   --mv-secondary: #9f1239; --mv-secondary-container: #ffe4e6; --mv-on-secondary-container: #9f1239;
   --mv-surface-tint: #be123c; --mv-inverse-primary: #fda4af;
@@ -113,7 +145,7 @@
   --mv-surface-tint: #fb7185; --mv-inverse-primary: #be123c;
   --mv-primary-fixed: #fda4af; --mv-primary-fixed-dim: #fb7185; --mv-on-primary-fixed-variant: #fff1f2;
 }
-[data-accent="teal"] {
+:root[data-accent="teal"] {
   --mv-primary: #0f766e; --mv-primary-container: #0d9488; --mv-on-primary-container: #ffffff;
   --mv-secondary: #115e59; --mv-secondary-container: #ccfbf1; --mv-on-secondary-container: #115e59;
   --mv-surface-tint: #0f766e; --mv-inverse-primary: #5eead4;
@@ -126,9 +158,41 @@
   --mv-primary-fixed: #99f6e4; --mv-primary-fixed-dim: #2dd4bf; --mv-on-primary-fixed-variant: #f0fdfa;
 }
 
-/* Brand logo fill follows the accent (used by the header wordmarks). */
+/* Brand logo (BUG 17) — the "M" mark follows the accent via currentColor
+   (its gradient stops use currentColor, so headers/login/splash all track
+   the user's chosen accent). */
 .mv-logo { color: var(--mv-primary-container); }
-.mv-logo path:first-child { fill: currentColor; }
+
+/* Splash screen (WISH 5, polished in round 2: bugs #14/#15 + design pass).
+   Deeper, richer mint gradient; a soft glow behind the logo; refined rings;
+   clear separation between logo / text / dots; clean fade (JS sets
+   display:none after the transition ends, so the splash can never ghost
+   over the login/home texts). */
+#splash {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  background: linear-gradient(168deg,
+    color-mix(in srgb, var(--mv-primary-container) 82%, #ffffff) 0%,
+    var(--mv-primary-container) 38%,
+    color-mix(in srgb, var(--mv-primary-container) 68%, #00382a) 72%,
+    color-mix(in srgb, var(--mv-primary-container) 52%, #00231a) 100%);
+  color: #ffffff; transition: opacity 0.5s ease, visibility 0.5s;
+}
+#splash.mv-splash-hide { opacity: 0; visibility: hidden; pointer-events: none; }
+.mv-splash-logo { animation: mv-splash-pop 0.7s cubic-bezier(0.2, 0.7, 0.3, 1.2) both; filter: drop-shadow(0 12px 30px rgba(0, 0, 0, 0.35)); }
+.mv-splash-glow { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 220px; height: 220px; border-radius: 9999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.08) 45%, transparent 70%);
+  filter: blur(6px); pointer-events: none; }
+.mv-splash-ring { position: absolute; width: 132px; height: 132px; border-radius: 9999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.35); animation: mv-splash-ring 2.6s ease-out infinite; }
+.mv-splash-text { margin-top: 38px; }
+.mv-splash-title { font-size: 30px; line-height: 1.15; font-weight: 800; letter-spacing: 0.02em; }
+.mv-splash-sub { margin-top: 10px; font-size: 13px; line-height: 1.5; font-weight: 500; color: rgba(255, 255, 255, 0.78); }
+.mv-splash-dots { margin-top: 30px; }
+.mv-splash-dot { width: 8px; height: 8px; border-radius: 9999px; background: rgba(255, 255, 255, 0.9);
+  animation: mv-dot-bounce 1.2s ease-in-out infinite; }
+.mv-splash-dot:nth-child(2) { animation-delay: 0.15s; }
+.mv-splash-dot:nth-child(3) { animation-delay: 0.3s; }
 /* Connecting state animations (from the Stitch connecting screens) */
 @keyframes mv-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @keyframes mv-pulse-ring {
@@ -137,8 +201,8 @@
   100% { transform: scale(1.35); opacity: 0; }
 }
 @keyframes mv-icon-breathe {
-  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 4px rgba(0, 108, 76, 0.2)); }
-  50% { transform: scale(1.06); filter: drop-shadow(0 0 12px rgba(0, 108, 76, 0.45)); }
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--mv-primary) 22%, transparent)); }
+  50% { transform: scale(1.06); filter: drop-shadow(0 0 12px color-mix(in srgb, var(--mv-primary) 48%, transparent)); }
 }
 /* WISH 10 — connecting: the button breathes in amber; connected: mint glow breathes. */
 @keyframes mv-connect-breathe {
@@ -155,8 +219,8 @@
   100% { transform: scale(1); opacity: 1; }
 }
 @keyframes mv-splash-ring {
-  0% { transform: scale(0.7); opacity: 0.7; }
-  100% { transform: scale(1.9); opacity: 0; }
+  0% { transform: scale(0.75); opacity: 0.55; }
+  100% { transform: scale(2.1); opacity: 0; }
 }
 @keyframes mv-dot-bounce {
   0%, 80%, 100% { transform: translateY(0); opacity: 0.45; }
@@ -186,14 +250,15 @@
 }
 
 /* Home power-button states (light + dark handled here so JS only swaps one class) */
+/* BUG 18 ext — the disconnected button uses surface tokens (which follow
+   the accent), not hardcoded mint (#eaf7f0 / rgba(0,108,76)). */
 .mv-btn-disconnected {
-  background: linear-gradient(to bottom, #ffffff, #eaf7f0);
+  background: linear-gradient(to bottom, var(--mv-surface-lowest), var(--mv-surface-low));
   border: 2px solid color-mix(in srgb, var(--mv-primary) 30%, transparent);
-  box-shadow: 0 10px 30px rgba(0, 108, 76, 0.15);
   box-shadow: 0 10px 30px color-mix(in srgb, var(--mv-primary) 15%, transparent);
 }
 .dark .mv-btn-disconnected {
-  background: linear-gradient(to bottom, #13231e, #0c1914);
+  background: linear-gradient(to bottom, var(--mv-surface-bright), var(--mv-surface-dim));
   border-color: rgba(255, 255, 255, 0.12);
   box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
 }
@@ -226,7 +291,9 @@
 
 /* Rippling rings while connected (mint) / waving rings while connecting (amber).
    The rings are centered with margins, so the scale animation is safe. */
-#power-rings.mv-rippling > div { border-color: color-mix(in srgb, var(--mv-primary-container) 55%, transparent); background: transparent; }
+/* BUG 19 — connected rippling rings: brighter border (88%) + a soft
+   same-accent glow, so they stay clearly visible in both themes. */
+#power-rings.mv-rippling > div { border-color: color-mix(in srgb, var(--mv-primary-container) 88%, transparent); border-width: 2px; background: transparent; box-shadow: 0 0 18px color-mix(in srgb, var(--mv-primary-container) 45%, transparent); }
 #power-rings.mv-rippling > div:nth-child(1) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) infinite; }
 #power-rings.mv-rippling > div:nth-child(2) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 0.8s infinite; }
 #power-rings.mv-rippling > div:nth-child(3) { animation: mv-pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.35, 1) 1.6s infinite; }
@@ -235,36 +302,18 @@
 #power-rings.mv-waving > div:nth-child(2) { animation: mv-pulse-ring 1.6s cubic-bezier(0.2, 0.6, 0.35, 1) 0.5s infinite; }
 #power-rings.mv-waving > div:nth-child(3) { animation: mv-pulse-ring 1.6s cubic-bezier(0.2, 0.6, 0.35, 1) 1s infinite; }
 
-/* Splash screen (WISH 5) */
-#splash {
-  position: fixed; inset: 0; z-index: 100;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-  background: linear-gradient(165deg, var(--mv-primary-container), color-mix(in srgb, var(--mv-primary-container) 72%, #000) 55%, color-mix(in srgb, var(--mv-primary-container) 55%, #000));
-  color: #ffffff; transition: opacity 0.5s ease, visibility 0.5s;
-}
-#splash.mv-splash-hide { opacity: 0; visibility: hidden; pointer-events: none; }
-.mv-splash-logo { animation: mv-splash-pop 0.7s cubic-bezier(0.2, 0.7, 0.3, 1.2) both; filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.3)); }
-.mv-splash-ring { position: absolute; width: 132px; height: 132px; border-radius: 9999px;
-  border: 2px solid rgba(255, 255, 255, 0.5); animation: mv-splash-ring 2s ease-out infinite; }
-.mv-splash-dot { width: 8px; height: 8px; border-radius: 9999px; background: rgba(255, 255, 255, 0.9);
-  animation: mv-dot-bounce 1.2s ease-in-out infinite; }
-.mv-splash-dot:nth-child(2) { animation-delay: 0.15s; }
-.mv-splash-dot:nth-child(3) { animation-delay: 0.3s; }
-
 /* Login code digits */
 .login-code-digit { text-align: center; font-size: 20px; font-weight: 700; }
 .login-code-digit:focus { border-color: var(--mv-primary) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--mv-primary) 18%, transparent); }
 
-/* Selected state for settings theme buttons + server filter chips */
+/* Selected state for settings theme buttons + server filter chips.
+   BUG 18 ext — the active button is the surface color (accent-following),
+   not a hardcoded #ffffff / #172421. */
 .mv-theme-active {
-  background: #ffffff !important;
+  background: var(--mv-surface-lowest) !important;
   color: var(--mv-primary) !important;
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-.dark .mv-theme-active {
-  background: #172421 !important;
-  color: var(--mv-primary) !important;
 }
 .mv-chip-active {
   background: var(--mv-primary) !important;

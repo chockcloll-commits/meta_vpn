@@ -144,7 +144,10 @@ function applySystemBars() {
       color = accent || '#2dbe8c';
       lightIcons = true;
     } else {
-      color = dark ? '#0b1512' : '#f0fcf6';
+      // Bars follow the theme surface, which itself follows the accent.
+      const cs = window.getComputedStyle(document.documentElement);
+      color = (cs.getPropertyValue(dark ? '--mv-surface-dim' : '--mv-surface') || '').trim()
+        || (dark ? '#0b1512' : '#f0fcf6');
       lightIcons = dark;
     }
     const p = plugin.setColors({ statusBar: color, navigationBar: color, lightIcons });
@@ -182,8 +185,8 @@ function showScreen(name) {
 /* ---------- home: connect flow (SIMULATED — see header note) ---------- */
 const HOME_COPY = {
   disconnected: {
-    pillDot: 'bg-slate-500', pillText: 'آماده اتصال', pillClass: 'text-[#3d4a42] dark:text-slate-300',
-    title: 'غیرفعال', titleClass: 'text-[#131e1a] dark:text-white',
+    pillDot: 'bg-slate-500', pillText: 'آماده اتصال', pillClass: 'text-on-surface-variant dark:text-slate-300',
+    title: 'غیرفعال', titleClass: 'text-on-surface dark:text-white',
     subtitle: '', buttonLabel: 'لمس برای اتصال',
   },
   connecting: {
@@ -228,7 +231,7 @@ function renderHome() {
   rings.classList.toggle('mv-waving', state.homeState === 'connecting');
   if (state.homeState === 'disconnected') {
     btn.classList.add('mv-btn-disconnected');
-    icon.className = 'material-symbols-outlined text-[44px] text-[#6c7a72] dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200';
+    icon.className = 'material-symbols-outlined text-[44px] text-outline dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200';
   } else if (state.homeState === 'connecting') {
     btn.classList.add('mv-btn-connecting');
     icon.className = 'material-symbols-outlined text-[44px] text-[#d99b26]';
@@ -243,7 +246,7 @@ function renderHome() {
   label.textContent = copy.buttonLabel;
   label.className = state.homeState === 'connected'
     ? 'text-[11px] font-semibold text-white dark:text-[#0f1715] mt-1'
-    : 'text-[11px] font-medium text-[#6c7a72] dark:text-slate-400 mt-1 group-hover:text-[#3d4a42] dark:group-hover:text-slate-200';
+    : 'text-[11px] font-medium text-outline dark:text-slate-400 mt-1 group-hover:text-on-surface-variant dark:group-hover:text-slate-200';
 
   renderHomeServerCard();
   updateTimerLabel();
@@ -353,7 +356,7 @@ function logout() {
 /* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
 function pingBadge(server) {
   const good = server.ping <= 50;
-  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-[#e4f1ea] dark:bg-[#172421] text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
+  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-surface-container dark:bg-surface-lowest text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
 }
 
 function serverRow(server, opts = {}) {
@@ -361,17 +364,17 @@ function serverRow(server, opts = {}) {
   const selected = server.id === state.selectedServerId;
   const connected = selected && state.homeState === 'connected';
   return `
-  <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-[#eaf7f0] dark:bg-[#172421] border-[var(--mv-primary)]/40' : 'bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30'}">
+  <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-surface-low dark:bg-surface-lowest border-[var(--mv-primary)]/40' : 'bg-white dark:bg-surface border-outline-variant/50 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30'}">
     <span class="flex items-center gap-3 min-w-0">
-      <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+      <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] border border-outline-variant/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
       <span class="flex flex-col min-w-0 text-right">
-        <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}${server.label ? ` — ${server.label}` : ''}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${country.name} • بار مصرفی: ${faNum(server.load)}٪${server.tag ? ` • ${server.tag}` : ''}</span>
+        <span class="font-semibold text-[14px] text-on-surface dark:text-white truncate">${server.city}${server.label ? ` — ${server.label}` : ''}</span>
+        <span class="text-[11px] text-outline dark:text-slate-400 truncate">${country.name} • بار مصرفی: ${faNum(server.load)}٪${server.tag ? ` • ${server.tag}` : ''}</span>
       </span>
     </span>
     <span class="flex items-center gap-2 shrink-0">
       ${connected ? '<span class="text-[11px] font-semibold text-[var(--mv-primary)]">متصل</span>' : pingBadge(server)}
-      <span class="material-symbols-outlined text-[18px] ${server.starred ? 'text-[#d99b26]' : 'text-[#bbcac0] dark:text-slate-500'}" data-star="${server.id}" style="font-variation-settings:'FILL' ${server.starred ? 1 : 0};">star</span>
+      <span class="material-symbols-outlined text-[18px] ${server.starred ? 'text-[#d99b26]' : 'text-outline-variant dark:text-slate-500'}" data-star="${server.id}" style="font-variation-settings:'FILL' ${server.starred ? 1 : 0};">star</span>
     </span>
   </button>`;
 }
@@ -384,21 +387,21 @@ function countryGroup(country) {
   const open = !!state.expanded[country.id];
   const rows = (open ? visible : []).map((s) => serverRow(s)).join('');
   return `
-  <div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl overflow-hidden">
+  <div class="bg-white dark:bg-surface border border-outline-variant/50 dark:border-white/[0.08] rounded-2xl overflow-hidden">
     <button data-country="${country.id}" class="w-full flex items-center justify-between gap-2 p-3.5 text-right">
       <span class="flex items-center gap-3 min-w-0">
-        <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+        <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
         <span class="flex flex-col min-w-0">
-          <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
-          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور • میانگین پینگ: ${faNum(avgPing)}ms • ${country.note}</span>
+          <span class="font-semibold text-[14px] text-on-surface dark:text-white">${country.name} (${country.nameEn})</span>
+          <span class="text-[11px] text-outline dark:text-slate-400">${faNum(servers.length)} سرور • میانگین پینگ: ${faNum(avgPing)}ms • ${country.note}</span>
         </span>
       </span>
       <span class="flex items-center gap-2 shrink-0">
         ${pingBadge({ ping: avgPing })}
-        <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[20px] transition-transform ${open ? 'rotate-180' : ''}">expand_more</span>
+        <span class="material-symbols-outlined text-outline dark:text-slate-400 text-[20px] transition-transform ${open ? 'rotate-180' : ''}">expand_more</span>
       </span>
     </button>
-    ${open ? `<div class="px-3 pb-3 flex flex-col gap-2">${rows || '<p class="text-center text-[12px] text-[#6c7a72] dark:text-slate-400 py-3">سروری با این مشخصات یافت نشد</p>'}</div>` : ''}
+    ${open ? `<div class="px-3 pb-3 flex flex-col gap-2">${rows || '<p class="text-center text-[12px] text-outline dark:text-slate-400 py-3">سروری با این مشخصات یافت نشد</p>'}</div>` : ''}
   </div>`;
 }
 
@@ -423,9 +426,9 @@ function renderServers() {
     <div class="flex items-start justify-between gap-2">
       <div class="flex flex-col gap-1 min-w-0">
         <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--mv-primary)]"><span class="material-symbols-outlined text-[14px]">verified</span>پیشنهادی ویژه Meta</span>
-        <span class="font-bold text-[15px] text-[#131e1a] dark:text-white">${fc.flag} ${fc.name} - ${featured.city.replace(/ ۰\d$/, '')}</span>
-        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.featuredNote}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">تأخیر: ${faNum(featured.ping)} میلی‌ثانیه • بار ترافیک: ${faNum(32)}٪</span>
+        <span class="font-bold text-[15px] text-on-surface dark:text-white">${fc.flag} ${fc.name} - ${featured.city.replace(/ ۰\d$/, '')}</span>
+        <span class="text-[12px] text-on-surface-variant dark:text-slate-300">${featured.featuredNote}</span>
+        <span class="text-[11px] text-outline dark:text-slate-400">تأخیر: ${faNum(featured.ping)} میلی‌ثانیه • بار ترافیک: ${faNum(32)}٪</span>
       </div>
       <button data-connect-server="${featured.id}" class="shrink-0 px-4 py-2 rounded-xl bg-[var(--mv-primary-container)] text-white text-[12px] font-bold flex items-center gap-1.5 active:scale-95 transition-transform">
         <span class="material-symbols-outlined text-[16px]">power_settings_new</span>اتصال
@@ -435,7 +438,7 @@ function renderServers() {
   const pinned = SERVERS.filter((s) => s.pinned && matchesFilters(s));
   document.getElementById('pinned-list').innerHTML = pinned.length
     ? pinned.map((s) => serverRow(s)).join('')
-    : '<p class="text-center text-[12px] text-[#6c7a72] dark:text-slate-400 py-2">سرور سنجاق‌شده‌ای با این فیلتر نیست</p>';
+    : '<p class="text-center text-[12px] text-outline dark:text-slate-400 py-2">سرور سنجاق‌شده‌ای با این فیلتر نیست</p>';
 
   const groups = COUNTRIES
     .filter((c) => state.region === 'all' || state.region === 'favorites' || c.region === state.region)
@@ -443,10 +446,10 @@ function renderServers() {
     .filter(Boolean)
     .join('');
   document.getElementById('country-list').innerHTML = groups
-    || `<div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl p-6 text-center">
-          <span class="material-symbols-outlined text-[32px] text-[#6c7a72] dark:text-slate-400">search_off</span>
-          <p class="font-semibold text-[14px] text-[#131e1a] dark:text-white mt-2">سروری با این مشخصات یافت نشد</p>
-          <p class="text-[12px] text-[#6c7a72] dark:text-slate-400 mt-1">لطفاً نام کشور، شهر یا اختصار دیگری را امتحان کنید.</p>
+    || `<div class="bg-white dark:bg-surface border border-outline-variant/50 dark:border-white/[0.08] rounded-2xl p-6 text-center">
+          <span class="material-symbols-outlined text-[32px] text-outline dark:text-slate-400">search_off</span>
+          <p class="font-semibold text-[14px] text-on-surface dark:text-white mt-2">سروری با این مشخصات یافت نشد</p>
+          <p class="text-[12px] text-outline dark:text-slate-400 mt-1">لطفاً نام کشور، شهر یا اختصار دیگری را امتحان کنید.</p>
         </div>`;
 
   document.getElementById('servers-count').textContent =
@@ -697,9 +700,14 @@ function init() {
   // system bars for the theme (they were mint while the splash showed).
   setTimeout(() => {
     const splash = document.getElementById('splash');
-    if (splash) splash.classList.add('mv-splash-hide');
+    if (!splash) { applySystemBars(); return; }
+    splash.classList.add('mv-splash-hide');
+    let done = false;
+    const removeSplash = () => { if (done) return; done = true; splash.style.display = 'none'; };
+    splash.addEventListener('transitionend', (e) => { if (e.propertyName === 'opacity') removeSplash(); });
+    setTimeout(removeSplash, 700);
     applySystemBars();
-  }, 1100);
+  }, 3000);
 }
 
 if (typeof document !== 'undefined') {
