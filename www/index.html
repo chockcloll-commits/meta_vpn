@@ -6,79 +6,20 @@
 <title>Meta VPN</title>
 <!-- BUG 14 — text fonts are bundled locally (www/fonts); the Google Fonts
      links are gone, so first launch never waits on the network for text. -->
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-/* Design tokens from the Stitch export (DESIGN.md), bound to CSS variables so
-   the same token classes work in both light and dark themes. */
-tailwind.config = {
-  darkMode: "class",
-  theme: {
-    extend: {
-      colors: {
-        "surface": "var(--mv-surface)", "surface-dim": "var(--mv-surface-dim)",
-        "surface-bright": "var(--mv-surface-bright)",
-        "surface-container-lowest": "var(--mv-surface-lowest)",
-        "surface-container-low": "var(--mv-surface-low)",
-        "surface-container": "var(--mv-surface-container)",
-        "surface-container-high": "var(--mv-surface-high)",
-        "surface-container-highest": "var(--mv-surface-highest)",
-        "on-surface": "var(--mv-on-surface)", "on-surface-variant": "var(--mv-on-surface-variant)",
-        "inverse-surface": "var(--mv-inverse-surface)", "inverse-on-surface": "var(--mv-inverse-on-surface)",
-        "outline": "var(--mv-outline)", "outline-variant": "var(--mv-outline-variant)",
-        "surface-tint": "var(--mv-surface-tint)",
-        "primary": "var(--mv-primary)", "on-primary": "var(--mv-on-primary)",
-        "primary-container": "var(--mv-primary-container)", "on-primary-container": "var(--mv-on-primary-container)",
-        "inverse-primary": "var(--mv-inverse-primary)",
-        "secondary": "var(--mv-secondary)", "on-secondary": "var(--mv-on-secondary)",
-        "secondary-container": "var(--mv-secondary-container)", "on-secondary-container": "var(--mv-on-secondary-container)",
-        "tertiary": "var(--mv-tertiary)", "on-tertiary": "var(--mv-on-tertiary)",
-        "tertiary-container": "var(--mv-tertiary-container)", "on-tertiary-container": "var(--mv-on-tertiary-container)",
-        "error": "var(--mv-error)", "on-error": "var(--mv-on-error)",
-        "error-container": "var(--mv-error-container)", "on-error-container": "var(--mv-on-error-container)",
-        "primary-fixed": "var(--mv-primary-fixed)", "primary-fixed-dim": "var(--mv-primary-fixed-dim)",
-        "on-primary-fixed": "var(--mv-on-primary-fixed)", "on-primary-fixed-variant": "var(--mv-on-primary-fixed-variant)",
-        "secondary-fixed": "var(--mv-secondary-fixed)", "secondary-fixed-dim": "var(--mv-secondary-fixed-dim)",
-        "on-secondary-fixed": "var(--mv-on-secondary-fixed)", "on-secondary-fixed-variant": "var(--mv-on-secondary-fixed-variant)",
-        "tertiary-fixed": "var(--mv-tertiary-fixed)", "tertiary-fixed-dim": "var(--mv-tertiary-fixed-dim)",
-        "on-tertiary-fixed": "var(--mv-on-tertiary-fixed)", "on-tertiary-fixed-variant": "var(--mv-on-tertiary-fixed-variant)",
-        "background": "var(--mv-background)", "on-background": "var(--mv-on-background)",
-        "surface-variant": "var(--mv-surface-variant)"
-      },
-      borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
-      spacing: { "margin": "1.25rem", "space-xs": "0.25rem", "space-md": "0.75rem", "space-xl": "2rem", "space-sm": "0.5rem", "space-lg": "1.25rem", "gutter": "1rem" },
-      fontFamily: {
-        "display-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "label-sm": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "label-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "headline-lg-mobile": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "label-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "body-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "headline-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "headline-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "body-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
-        "title-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"]
-      },
-      fontSize: {
-        "display-lg": ["40px", { "lineHeight": "52px", "fontWeight": "700" }],
-        "label-sm": ["10px", { "lineHeight": "14px", "fontWeight": "500" }],
-        "label-lg": ["13px", { "lineHeight": "18px", "fontWeight": "600" }],
-        "headline-lg-mobile": ["24px", { "lineHeight": "34px", "fontWeight": "600" }],
-        "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
-        "body-lg": ["16px", { "lineHeight": "26px", "fontWeight": "400" }],
-        "headline-md": ["20px", { "lineHeight": "30px", "fontWeight": "600" }],
-        "headline-lg": ["30px", { "lineHeight": "40px", "fontWeight": "700" }],
-        "body-md": ["14px", { "lineHeight": "22px", "fontWeight": "400" }],
-        "title-md": ["17px", { "lineHeight": "26px", "fontWeight": "600" }]
-      }
-    }
-  }
-};
-</script>
-<link rel="stylesheet" href="styles.css">
+<!-- BUG 22 — Tailwind is precompiled (tailwind.config.js); the Play CDN is gone.
+     www/tailwind.css is built by `npm run build:css` (CI builds it before cap sync).
+     It already contains styles.css (that file is the build INPUT), so only this
+     one stylesheet is linked — linking both would duplicate the custom rules
+     after the utilities and break the cascade (e.g. every sized icon fell
+     back to the 24px .material-symbols-outlined default). -->
+<link rel="stylesheet" href="tailwind.css">
 <style>
 /* Theme tokens: light values from the Stitch export; dark values from DESIGN.md. */
 :root {
   --mv-surface: #f0fcf6; --mv-surface-dim: #d0ddd7; --mv-surface-bright: #f0fcf6;
+  /* BUG 24 — frosted-glass surface (80% of the surface token): follows the
+     accent tint automatically, since it derives from --mv-surface. */
+  --mv-surface-glass: color-mix(in srgb, var(--mv-surface) 80%, transparent);
   --mv-surface-lowest: #ffffff; --mv-surface-low: #eaf7f0; --mv-surface-container: #e4f1ea;
   --mv-surface-high: #dfebe5; --mv-surface-highest: #d9e5df;
   --mv-on-surface: #131e1a; --mv-on-surface-variant: #3d4a42;
@@ -103,6 +44,7 @@ tailwind.config = {
 }
 .dark {
   --mv-surface: #0f1715; --mv-surface-dim: #0b1512; --mv-surface-bright: #172421;
+  --mv-surface-glass: color-mix(in srgb, var(--mv-surface) 80%, transparent);
   --mv-surface-lowest: #172421; --mv-surface-low: #172421; --mv-surface-container: #1d2f2a;
   --mv-surface-high: #223731; --mv-surface-highest: #28382f;
   --mv-on-surface: #e1ebe7; --mv-on-surface-variant: #8b9e97;
@@ -130,7 +72,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 }
 </style>
 </head>
-<body class="bg-[#f0fcf6] dark:bg-[#0b1512] text-[#131e1a] dark:text-slate-100 font-body-md text-body-md flex flex-col min-h-screen antialiased select-none">
+<body class="bg-surface dark:bg-surface-dim text-[#131e1a] dark:text-slate-100 font-body-md text-body-md flex flex-col min-h-screen antialiased select-none">
 
 <!-- ================= SPLASH (WISH 5) ================= -->
 <div id="splash" role="status" aria-label="Meta VPN">
@@ -152,7 +94,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 <!-- ================= LOGIN (WISH 5 — UI only; no Meta backend exists yet,
      so the flow is simulated and will be wired to the real backend later) ================= -->
 <section id="screen-login" class="screen flex-col min-h-screen">
-  <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-[#f0fcf6] dark:bg-[#0b1512]">
+  <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-surface dark:bg-surface-dim">
     <div class="flex flex-col items-center text-center">
       <div class="relative flex items-center justify-center w-24 h-24">
         <span class="absolute w-24 h-24 rounded-full bg-[var(--mv-primary-container)]/15"></span>
@@ -164,47 +106,25 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     </div>
 
     <div class="flex flex-col gap-4 mt-10">
-      <!-- Step 1: identity -->
-      <div id="login-step-1" class="flex flex-col gap-4">
+      <!-- WISH 23 — username + password only (no code flow, no guest) -->
+      <div class="flex flex-col gap-4">
         <div class="flex flex-col gap-1.5">
-          <label for="login-identity" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">شماره موبایل یا ایمیل</label>
-          <input id="login-identity" type="text" inputmode="text" autocomplete="username" placeholder="۰۹۱۲۳۴۵۶۷۸۹ یا you@email.com" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
-          <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-400">کد ورود برای شما ارسال می‌شود</span>
+          <label for="login-identity" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">نام کاربری</label>
+          <input id="login-identity" type="text" inputmode="text" autocomplete="username" placeholder="نام کاربری" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
         </div>
-        <button id="login-send-code" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_rgba(45,190,140,0.3)]">دریافت کد ورود</button>
-        <div class="flex items-center gap-3 text-[#6c7a72] dark:text-slate-500">
-          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
-          <span class="font-label-sm text-[11px]">یا</span>
-          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
+        <div class="flex flex-col gap-1.5">
+          <label for="login-password" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">رمز عبور</label>
+          <div class="relative">
+            <input id="login-password" type="password" autocomplete="current-password" placeholder="رمز عبور" class="w-full h-12 px-4 pl-11 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+            <button id="login-password-visibility" type="button" aria-label="نمایش رمز عبور" class="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-[#6c7a72] dark:text-slate-400">
+              <svg id="login-eye-open" viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg id="login-eye-closed" viewBox="0 0 24 24" class="w-5 h-5 hidden" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7c1.7 0 3.2.4 4.6 1.1M22 12s-3.5 7-10 7c-1.7 0-3.2-.4-4.6-1.1"/><path d="M3 3l18 18"/></svg>
+            </button>
+          </div>
         </div>
-        <button id="login-password-toggle" type="button" class="w-full h-12 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white font-semibold text-[14px] active:scale-[0.99] transition-all">ورود با رمز عبور</button>
-        <div id="login-password-block" class="hidden flex-col gap-3">
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="رمز عبور" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
-          <button id="login-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">ورود</button>
-        </div>
-        <button id="login-guest" type="button" class="w-full text-center font-label-md text-[13px] text-[var(--mv-primary)] font-semibold py-1">ادامه بدون ورود (مهمان)</button>
+        <button id="login-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_color-mix(in_srgb,var(--mv-primary-container)_35%,transparent)]">ورود</button>
       </div>
 
-      <!-- Step 2: verification code -->
-      <div id="login-step-2" class="hidden flex-col gap-4">
-        <div class="flex flex-col gap-1.5 text-center">
-          <span class="font-title-md text-[16px] font-bold text-[#131e1a] dark:text-white">کد تایید را وارد کنید</span>
-          <span id="login-code-target" class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400" dir="ltr"></span>
-        </div>
-        <div class="flex items-center justify-center gap-2.5" dir="ltr">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-        </div>
-        <button id="login-verify" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">تأیید و ورود</button>
-        <div class="flex items-center justify-between">
-          <button id="login-resend" type="button" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold">ارسال مجدد کد</button>
-          <button id="login-back" type="button" class="font-label-md text-[12px] text-[#6c7a72] dark:text-slate-400 font-medium">تغییر شماره / ایمیل</button>
-        </div>
-      </div>
     </div>
 
     <div class="mt-auto pt-10 flex flex-col items-center gap-1.5">
@@ -216,9 +136,9 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
 <!-- ================= HOME ================= -->
 <section id="screen-home" class="screen active flex-col min-h-screen">
-  <header class="fixed top-0 w-full z-50 pt-safe bg-[#f0fcf6]/80 dark:bg-[#0b1512]/80 backdrop-blur-xl border-b border-[#bbcac0]/40 dark:border-white/[0.06]">
+  <header class="fixed top-0 w-full z-50 pt-safe bg-[var(--mv-surface-glass)] backdrop-blur-xl border-b border-[#bbcac0]/40 dark:border-white/[0.06]">
     <div class="h-16 px-5 flex items-center justify-between">
-      <button data-nav="profile" aria-label="حساب کاربری" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-[#e4f1ea] dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+      <button data-nav="profile" aria-label="حساب کاربری" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
         <span class="material-symbols-outlined text-[20px]">person</span>
       </button>
       <div class="flex items-center gap-2">
@@ -226,13 +146,13 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <!-- FIX: header was "Home" in English in the Stitch export -->
         <h1 class="font-title-md text-[17px] font-semibold text-[#131e1a] dark:text-white tracking-wide">صفحه اصلی</h1>
       </div>
-      <button data-nav="settings" aria-label="تنظیمات شبکه" class="w-10 h-10 flex items-center justify-center rounded-xl bg-white dark:bg-white/[0.05] hover:bg-[#e4f1ea] dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+      <button data-nav="settings" aria-label="تنظیمات شبکه" class="w-10 h-10 flex items-center justify-center rounded-xl bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
         <span class="material-symbols-outlined text-[20px]">tune</span>
       </button>
     </div>
   </header>
 
-  <main class="flex-1 flex flex-col relative w-full pb-28 px-5 bg-[#f0fcf6] dark:bg-[#0b1512] pt-20 justify-between max-w-md mx-auto">
+  <main class="flex-1 flex flex-col relative w-full pb-28 px-5 bg-surface dark:bg-surface-dim pt-20 justify-between max-w-md mx-auto">
     <div class="flex flex-col w-full items-center justify-between flex-1 py-4">
       <div class="flex flex-col items-center gap-3 pt-2">
         <div id="home-pill" class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white dark:bg-white/[0.04] border border-[#bbcac0]/50 dark:border-white/[0.08] shadow-sm dark:shadow-none backdrop-blur-md">
@@ -260,7 +180,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <div class="relative flex items-center justify-center">
           <div id="power-arc" class="mv-arc absolute -inset-1.5 rounded-full pointer-events-none hidden"></div>
           <button id="power-btn" aria-label="شروع اتصال" class="mv-btn-disconnected relative z-10 w-36 h-36 rounded-full active:scale-95 transition-all duration-300 flex flex-col items-center justify-center cursor-pointer group">
-            <span class="w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+            <span class="power-disc w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
               <span id="power-icon" class="material-symbols-outlined text-[44px] text-[#6c7a72] dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200">power_settings_new</span>
             </span>
             <span id="power-label" class="text-[11px] font-medium text-[#6c7a72] dark:text-slate-400 mt-1 group-hover:text-[#3d4a42] dark:group-hover:text-slate-200">لمس برای اتصال</span>
@@ -278,7 +198,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         </div>
         <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-[#eaf7f0] dark:hover:bg-[#152520] border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
           <span class="flex items-center gap-3 min-w-0">
-            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[#e4f1ea] to-[#d9e5df] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
+            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[var(--mv-surface-container)] to-[var(--mv-surface-highest)] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
             <span class="flex flex-col text-right truncate">
               <span id="home-server-name" class="font-title-md text-[15px] text-[#131e1a] dark:text-white font-semibold truncate">آلمان – فرانکفورت</span>
               <span class="font-label-sm text-[11px] text-[#3d4a42] dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
@@ -299,7 +219,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
 <!-- ================= SERVERS (rebuilt — the Stitch render had overlapping cards and clipped text) ================= -->
 <section id="screen-servers" class="screen flex-col min-h-screen">
-  <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <!-- FIX: the Stitch server list showed a broken "img" placeholder here.
@@ -393,7 +313,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
 <!-- ================= SETTINGS ================= -->
 <section id="screen-settings" class="screen flex-col min-h-screen">
-  <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
@@ -420,7 +340,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <h2 class="font-title-md text-on-surface font-bold text-[14px]">ظاهر و تم</h2>
         </div>
         <div class="bg-surface-container-lowest rounded-xl p-3 shadow-sm flex flex-col gap-3">
-          <div class="grid grid-cols-3 p-1 bg-surface-container rounded-xl gap-1 text-center">
+          <div id="theme-segmented" class="grid grid-cols-3 p-1 bg-surface-container rounded-xl gap-1 text-center">
             <button data-theme-btn="system" type="button" class="py-2 rounded-lg font-label-md text-[12px] flex items-center justify-center gap-1.5 text-on-surface-variant hover:text-on-surface transition-all">
               <span class="material-symbols-outlined text-[16px]">brightness_auto</span><span>سیستم</span>
             </button>
@@ -434,7 +354,12 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <div class="flex items-center justify-between pt-1">
             <span class="font-label-md text-[12px] text-on-surface-variant font-medium">رنگ اختصاصی</span>
             <!-- WISH 4 — functional accent picker (mint is the default).
-                 JS wires [data-accent-btn]; the check mark moves to the active one. -->
+                 JS wires [data-accent-btn]; the check mark moves to the active one.
+                 WISH 20 v2 — the pencil entry ("مداد رنگی") opens the in-app
+                 color palette bottom sheet (v1's rainbow dot + native OS color
+                 sheet was rejected as ugly). When the custom color is active
+                 the entry shows it; otherwise it shows a pencil on the
+                 surface. JS derives the full palette from the picked color. -->
             <div class="flex items-center gap-2.5" id="accent-picker">
               <button type="button" data-accent-btn="mint" aria-label="سبز نعنایی" class="w-7 h-7 rounded-full bg-[#2dbe8c] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px]">check</span></button>
               <button type="button" data-accent-btn="blue" aria-label="آبی" class="w-7 h-7 rounded-full bg-[#3b82f6] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
@@ -442,6 +367,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
               <button type="button" data-accent-btn="orange" aria-label="نارنجی" class="w-7 h-7 rounded-full bg-[#f97316] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
               <button type="button" data-accent-btn="rose" aria-label="صورتی" class="w-7 h-7 rounded-full bg-[#f43f5e] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
               <button type="button" data-accent-btn="teal" aria-label="فیروزه‌ای" class="w-7 h-7 rounded-full bg-[#14b8a6] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" id="accent-custom-swatch" data-accent-btn="custom" aria-label="رنگ دلخواه" title="رنگ دلخواه" class="w-7 h-7 rounded-full bg-surface-container flex items-center justify-center shadow-sm ring-2 ring-transparent text-on-surface-variant"><svg class="mv-custom-pencil w-[15px] h-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
             </div>
           </div>
         </div>
@@ -461,6 +387,29 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             </div>
             <label class="relative inline-flex items-center cursor-pointer shrink-0 mr-3">
               <input id="setting-auto-connect" checked type="checkbox" class="sr-only peer">
+              <span class="w-12 h-7 bg-surface-container-highest peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:absolute after:top-[4px] after:right-[4px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:-translate-x-5"></span>
+            </label>
+          </div>
+          <!-- WISH 32 — saved settings only until the real tunnel (Meta panel)
+               activates them; per-domain direct routing, NOT the per-app
+               split-tunneling row below. -->
+          <div class="flex items-center justify-between p-3">
+            <div class="flex flex-col">
+              <span class="font-title-md font-semibold text-on-surface text-[14px]">مسدودسازی تبلیغات</span>
+              <span class="font-body-md text-[12px] text-on-surface-variant">حذف تبلیغات در مرور و اپ‌ها</span>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0 mr-3">
+              <input id="setting-adblock" type="checkbox" class="sr-only peer">
+              <span class="w-12 h-7 bg-surface-container-highest peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:absolute after:top-[4px] after:right-[4px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:-translate-x-5"></span>
+            </label>
+          </div>
+          <div class="flex items-center justify-between p-3">
+            <div class="flex flex-col">
+              <span class="font-title-md font-semibold text-on-surface text-[14px]">عبور مستقیم سایت‌های ایرانی</span>
+              <span class="font-body-md text-[12px] text-on-surface-variant">سایت‌های ایرانی (.ir) بدون فیلترشکن باز می‌شوند</span>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0 mr-3">
+              <input id="setting-direct-ir" type="checkbox" class="sr-only peer">
               <span class="w-12 h-7 bg-surface-container-highest peer-checked:bg-primary-container rounded-full relative transition-colors after:content-[''] after:absolute after:top-[4px] after:right-[4px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:-translate-x-5"></span>
             </label>
           </div>
@@ -557,26 +506,32 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <h2 class="font-title-md text-on-surface font-bold text-[14px]">پشتیبانی و ارتباط</h2>
         </div>
         <div class="bg-surface-container-lowest rounded-xl shadow-sm flex flex-col divide-y divide-surface-container">
-          <button data-settings-row="پشتیبانی تلگرام در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
+          <!-- WISH 31 — in-app inbox fed by the Meta panel later (NOT the
+               deleted Telegram-channel link): opens the messages screen. -->
+          <button id="messages-row-btn" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
             <span class="flex items-center gap-3">
-              <span class="w-8 h-8 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
-                <span class="material-symbols-outlined text-[18px]">support_agent</span>
-              </span>
-              <span class="flex flex-col">
-                <span class="font-title-md font-semibold text-on-surface text-[14px]">پشتیبانی آنلاین تلگرام</span>
-                <span class="font-body-md text-[12px] text-on-surface-variant">پاسخگویی سریع ۲۴ ساعته کارشناسان فنی</span>
-              </span>
-            </span>
-            <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
-          </button>
-          <button data-settings-row="کانال اطلاع‌رسانی در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
-            <span class="flex items-center gap-3">
-              <span class="w-8 h-8 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
+              <span class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
                 <span class="material-symbols-outlined text-[18px]">campaign</span>
               </span>
               <span class="flex flex-col">
-                <span class="font-title-md font-semibold text-on-surface text-[14px]">کانال اطلاع‌رسانی رسمی</span>
-                <span class="font-body-md text-[12px] text-on-surface-variant">اخبار سرورها، نسخه‌های جدید و قطعی‌ها</span>
+                <span class="font-title-md font-semibold text-on-surface text-[14px]">پیام‌های روز</span>
+                <span class="font-body-md text-[12px] text-on-surface-variant">اطلاع‌رسانی‌های سرور متا</span>
+              </span>
+            </span>
+            <span class="flex items-center gap-2 shrink-0">
+              <span id="messages-unread-badge" class="hidden min-w-5 h-5 px-1.5 rounded-full bg-[var(--mv-primary-container)] text-white text-[11px] font-bold items-center justify-center">۰</span>
+              <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0">chevron_left</span>
+            </span>
+          </button>
+          <!-- WISH 30 — replay the first-run tour from step 1. -->
+          <button id="tour-replay-btn" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
+            <span class="flex items-center gap-3">
+              <span class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
+                <span class="material-symbols-outlined text-[18px]">help_center</span>
+              </span>
+              <span class="flex flex-col">
+                <span class="font-title-md font-semibold text-on-surface text-[14px]">تور راهنما</span>
+                <span class="font-body-md text-[12px] text-on-surface-variant">آشنایی کوتاه با بخش‌های اصلی برنامه</span>
               </span>
             </span>
             <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
@@ -600,9 +555,40 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
   </main>
 </section>
 
+<!-- ================= MESSAGES (WISH 31 — in-app inbox; fed by the Meta
+     panel later via localStorage key 'meta-vpn-server-messages') ================= -->
+<section id="screen-messages" class="screen flex-col min-h-screen">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+    <div class="h-16 px-5 flex items-center justify-between">
+      <button id="messages-back-btn" type="button" aria-label="بازگشت به تنظیمات" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+        <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+      </button>
+      <span class="flex items-center gap-2" aria-label="Meta VPN">
+        <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-messages" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-messages)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+        <span class="flex flex-col">
+          <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
+          <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">پیام‌های روز</span>
+        </span>
+      </span>
+      <span class="w-10 h-10 shrink-0"></span>
+    </div>
+  </header>
+
+  <main class="flex-1 flex flex-col relative w-full pt-[76px] pb-28 px-5 bg-surface max-w-md mx-auto">
+    <div id="messages-list" class="flex flex-col w-full gap-3 select-none"></div>
+    <div id="messages-empty" class="flex-1 flex flex-col items-center justify-center gap-3 py-16 text-center">
+      <span class="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
+        <span class="material-symbols-outlined text-[32px]">campaign</span>
+      </span>
+      <p class="font-semibold text-[14px] text-on-surface">هنوز پیامی نرسیده است</p>
+      <p class="text-[12px] text-on-surface-variant">پیام‌های سرور متا اینجا نمایش داده می‌شوند</p>
+    </div>
+  </main>
+</section>
+
 <!-- ================= PROFILE ================= -->
 <section id="screen-profile" class="screen flex-col min-h-screen">
-  <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
@@ -673,23 +659,17 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="font-label-sm text-[11px] text-on-surface-variant truncate">دریافت ۱۰ گیگابایت برای هر معرفی</span>
           </div>
         </div>
-        <button id="invite-btn" type="button" class="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-label-md font-bold hover:bg-on-primary-container transition-colors shrink-0 text-[11px]">کد دعوت</button>
+        <button id="invite-btn" type="button" class="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-label-md font-bold active:scale-95 transition-transform shrink-0 text-[11px]">کد دعوت</button>
+      </section>
+
+      <!-- Redeem invite code (WISH 29 — simulated until the Meta backend exists) -->
+      <section class="w-full rounded-2xl bg-surface-container-lowest shadow-sm p-3 flex items-center gap-2">
+        <input id="redeem-code-input" type="text" placeholder="کد دعوت را وارد کنید" autocomplete="off" class="flex-1 min-w-0 h-10 px-3 rounded-xl bg-surface border border-outline-variant/40 text-on-surface text-[13px] placeholder:text-on-surface-variant outline-none focus:border-primary">
+        <button id="redeem-code-btn" type="button" class="px-4 h-10 rounded-xl bg-primary text-on-primary font-label-md font-bold active:scale-95 transition-transform shrink-0 text-[12px]">ثبت کد</button>
       </section>
 
       <!-- Grouped rows -->
       <section class="w-full bg-surface-container-lowest rounded-2xl shadow-sm flex flex-col divide-y divide-surface-container overflow-hidden">
-        <button data-settings-row="تمدید اشتراک در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
-          <span class="flex items-center gap-3">
-            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-tertiary">
-              <span class="material-symbols-outlined text-[20px]">credit_card</span>
-            </span>
-            <span class="flex flex-col">
-              <span class="font-label-lg font-bold text-on-surface text-[12px]">تمدید و بسته‌های اضافی</span>
-              <span class="font-label-sm text-[11px] text-on-surface-variant">خرید حجم اضافه و تغییر پلن</span>
-            </span>
-          </span>
-          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
-        </button>
         <button data-settings-row="تاریخچه اتصال در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
           <span class="flex items-center gap-3">
             <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant">
@@ -710,30 +690,6 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="flex flex-col">
               <span class="font-label-lg font-bold text-on-surface text-[12px]">تغییر رمز عبور</span>
               <span class="font-label-sm text-[11px] text-on-surface-variant">به‌روزرسانی رمز ورود و کلید اتصال امن</span>
-            </span>
-          </span>
-          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
-        </button>
-        <button data-settings-row="پشتیبانی تلگرام در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
-          <span class="flex items-center gap-3">
-            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-primary">
-              <span class="material-symbols-outlined text-[20px]">support_agent</span>
-            </span>
-            <span class="flex flex-col">
-              <span class="font-label-lg font-bold text-on-surface text-[12px]">پشتیبانی آنلاین تلگرام</span>
-              <span class="font-label-sm text-[11px] text-on-surface-variant">پاسخگویی سریع ۲۴ ساعته کارشناسان فنی</span>
-            </span>
-          </span>
-          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
-        </button>
-        <button data-settings-row="کانال اطلاع‌رسانی در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
-          <span class="flex items-center gap-3">
-            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-primary">
-              <span class="material-symbols-outlined text-[20px]">campaign</span>
-            </span>
-            <span class="flex flex-col">
-              <span class="font-label-lg font-bold text-on-surface text-[12px]">کانال اطلاع‌رسانی رسمی</span>
-              <span class="font-label-sm text-[11px] text-on-surface-variant">اخبار سرورها، نسخه‌های جدید و قطعی‌ها</span>
             </span>
           </span>
           <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
@@ -790,6 +746,78 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <span id="toast-message" class="font-body-md text-[14px] font-medium">تنظیمات با موفقیت به‌روز شد</span>
   </div>
   <span class="font-label-sm text-[11px] opacity-70">Meta</span>
+</div>
+
+<!-- WISH 30 — first-run guided tour (hidden until the first login).
+     The dim blocks interaction so the highlighted target cannot be tapped
+     while the tour is open; the ring is positioned by JS (getBoundingClientRect). -->
+<div id="tour-overlay" class="hidden fixed inset-0 z-[90]" role="dialog" aria-label="تور راهنما">
+  <div id="tour-dim" class="absolute inset-0 bg-black/60"></div>
+  <div id="tour-ring" class="absolute rounded-2xl pointer-events-none" data-tour-target=""></div>
+  <div id="tour-card" class="absolute left-4 right-4 rounded-2xl bg-surface-container-lowest shadow-xl p-4 flex flex-col gap-3" style="bottom: 96px;">
+    <div class="flex items-center justify-between">
+      <span id="tour-step-label" class="font-label-md text-[12px] font-bold text-[var(--mv-primary)]">۱ از ۳</span>
+      <span class="flex items-center gap-1.5" id="tour-dots">
+        <span class="tour-dot w-2 h-2 rounded-full bg-[var(--mv-primary-container)]"></span>
+        <span class="tour-dot w-2 h-2 rounded-full bg-surface-container-highest"></span>
+        <span class="tour-dot w-2 h-2 rounded-full bg-surface-container-highest"></span>
+      </span>
+    </div>
+    <p id="tour-text" class="font-body-md text-[14px] leading-7 text-on-surface"></p>
+    <div class="flex items-center justify-between gap-2">
+      <button id="tour-skip" type="button" class="px-3 py-2 rounded-xl font-label-md text-[13px] font-semibold text-on-surface-variant active:scale-95 transition-transform">رد کردن</button>
+      <button id="tour-next" type="button" class="px-5 py-2 rounded-xl bg-primary text-on-primary font-label-md text-[13px] font-bold active:scale-95 transition-transform">بعدی</button>
+    </div>
+  </div>
+</div>
+
+<!-- WISH 20 v2 — in-app color palette ("مداد رنگی"): a polished bottom
+     sheet built from the app's own components (SV square + hue strip +
+     live preview + suggested shades), NOT the native OS color sheet —
+     v1 opened the browser sheet and the user rejected it as ugly.
+     The draft lives only in the sheet until «تأیید»; «لغو», the dim or
+     the X discards it without touching the theme. Fixed overlay at body
+     level, so it never interferes with the per-screen scrollers. -->
+<div id="palette-sheet" class="hidden fixed inset-0 z-[80]" role="dialog" aria-modal="true" aria-label="پالت رنگ دلخواه">
+  <div id="palette-dim" class="absolute inset-0 bg-black/50"></div>
+  <div id="palette-card" class="absolute bottom-0 left-0 right-0 max-w-md mx-auto bg-surface-container-lowest rounded-t-[28px] shadow-2xl px-5 pt-2.5 pb-6 flex flex-col gap-4 max-h-[92dvh] overflow-y-auto">
+    <div class="w-10 h-1.5 rounded-full bg-surface-container-highest mx-auto shrink-0"></div>
+    <div class="flex items-center justify-between shrink-0">
+      <div class="flex flex-col">
+        <span class="font-title-md text-on-surface font-bold text-[16px]">رنگ دلخواه</span>
+        <span class="font-body-md text-[12px] text-on-surface-variant">رنگ خودت را بساز؛ کل تم هماهنگ می‌شود</span>
+      </div>
+      <button id="palette-close" type="button" aria-label="بستن" class="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant active:scale-95 transition-transform shrink-0">
+        <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <!-- Live preview: the draft color with a soft sheen, a sample chip and the hex code. -->
+    <div id="palette-preview" class="relative h-24 rounded-2xl overflow-hidden shrink-0 shadow-sm" dir="ltr">
+      <div class="absolute inset-0 pointer-events-none" style="background: linear-gradient(135deg, rgba(255,255,255,0.22), rgba(255,255,255,0) 45%, rgba(0,0,0,0.10));"></div>
+      <span class="absolute top-3 left-3 px-3 py-1.5 rounded-full bg-white/25 text-white font-label-md text-[12px] font-bold backdrop-blur-sm">متصل</span>
+      <span id="palette-preview-hex" class="absolute bottom-3 right-3 px-2.5 py-1 rounded-lg bg-black/30 text-white font-label-md text-[13px] font-bold tracking-wider backdrop-blur-sm">#2DBE8C</span>
+    </div>
+    <!-- Saturation × brightness square. -->
+    <div id="palette-sv" class="relative w-full h-52 rounded-2xl overflow-hidden shrink-0 cursor-crosshair" dir="ltr" style="touch-action: none;">
+      <div id="palette-sv-hue" class="absolute inset-0"></div>
+      <div class="absolute inset-0 pointer-events-none" style="background: linear-gradient(to bottom, rgba(0,0,0,0), #000000), linear-gradient(to right, #ffffff, rgba(255,255,255,0));"></div>
+      <div id="palette-sv-thumb" class="absolute w-6 h-6 rounded-full border-[3px] border-white shadow-lg pointer-events-none" style="left: 70%; top: 25%; transform: translate(-50%, -50%);"></div>
+    </div>
+    <!-- Hue strip. -->
+    <div id="palette-hue" class="relative w-full h-4 rounded-full shrink-0 cursor-pointer" dir="ltr" style="touch-action: none; background: linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);">
+      <div id="palette-hue-thumb" class="absolute top-1/2 w-6 h-6 rounded-full border-[3px] border-white shadow-lg pointer-events-none" style="left: 44%; transform: translate(-50%, -50%);"></div>
+    </div>
+    <!-- Suggested shades of the picked hue. -->
+    <div class="flex flex-col gap-2 shrink-0">
+      <span class="font-label-md text-[12px] text-on-surface-variant font-medium">پیشنهادها</span>
+      <div id="palette-shades" class="flex items-center gap-3" dir="ltr"></div>
+    </div>
+    <!-- Actions. -->
+    <div class="flex items-center gap-3 shrink-0">
+      <button id="palette-cancel" type="button" class="flex-1 py-3 rounded-2xl font-label-md text-[14px] font-bold text-on-surface-variant bg-surface-container active:scale-[0.98] transition-transform">لغو</button>
+      <button id="palette-confirm" type="button" class="flex-1 py-3 rounded-2xl bg-primary text-on-primary font-label-md text-[14px] font-bold shadow-sm active:scale-[0.98] transition-transform">تأیید</button>
+    </div>
+  </div>
 </div>
 
 <script src="app.js"></script>

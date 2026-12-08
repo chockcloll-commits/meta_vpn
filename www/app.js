@@ -65,7 +65,8 @@ const state = {
   screen: 'home',
   homeState: 'disconnected', // disconnected | connecting | connected
   theme: 'system',           // system | light | dark
-  accent: 'mint',            // mint | blue | violet | orange | rose | teal
+  accent: 'mint',            // mint | blue | violet | orange | rose | teal | custom
+  customColor: '#2dbe8c',    // user-picked accent (WISH 20 — "مداد رنگی")
   loggedIn: false,
   identity: '',              // phone or email used to sign in (demo flow)
   selectedServerId: 'frankfurt-01',
@@ -100,11 +101,156 @@ function setTheme(theme) {
   showToast(theme === 'system' ? 'تم روی حالت سیستم تنظیم شد' : theme === 'dark' ? 'تم تیره فعال شد' : 'تم روشن فعال شد');
 }
 
-/* ---------- accent color (WISH 4) ---------- */
-const ACCENT_NAMES = { mint: 'سبز نعنایی', blue: 'آبی', violet: 'بنفش', orange: 'نارنجی', rose: 'صورتی', teal: 'فیروزه‌ای' };
+/* ---------- accent color (WISH 4 + WISH 20 "مداد رنگی") ---------- */
+const ACCENT_NAMES = { mint: 'سبز نعنایی', blue: 'آبی', violet: 'بنفش', orange: 'نارنجی', rose: 'صورتی', teal: 'فیروزه‌ای', custom: 'رنگ دلخواه' };
+
+/* --- color math (WISH 20): derive a full accent palette from one hex,
+   clamping shades so text/icons stay readable on the accent. --- */
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(hex || '');
+  if (!m) return null;
+  let h = m[1];
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function rgbToHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return `#${c(r)}${c(g)}${c(b)}`;
+}
+function mixHex(a, b, t) { // t = fraction of b (0..1)
+  const A = hexToRgb(a); const B = hexToRgb(b);
+  if (!A || !B) return a;
+  return rgbToHex(A.r + (B.r - A.r) * t, A.g + (B.g - A.g) * t, A.b + (B.b - A.b) * t);
+}
+function relativeLuminance(hex) {
+  const c = hexToRgb(hex);
+  if (!c) return 0;
+  const f = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+}
+function contrastRatio(fg, bg) {
+  const l1 = relativeLuminance(fg); const l2 = relativeLuminance(bg);
+  const hi = Math.max(l1, l2); const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+/* Push `fg` toward `toward` (#000000 or #ffffff) until it reaches `min`
+   contrast against `bg` (or 14 steps, then return the best effort). */
+function adjustForContrast(fg, bg, min, toward) {
+  let best = fg; let bestRatio = contrastRatio(fg, bg);
+  for (let i = 1; i <= 14; i += 1) {
+    const cand = mixHex(fg, toward, i * 0.06);
+    const r = contrastRatio(cand, bg);
+    if (r > bestRatio) { best = cand; bestRatio = r; }
+    if (r >= min) return cand;
+  }
+  return best;
+}
+function isValidHex(hex) { return /^#[0-9a-fA-F]{6}$/.test(hex || ''); }
+function normalizeHex(hex) {
+  const c = hexToRgb(hex);
+  return c ? rgbToHex(c.r, c.g, c.b) : null;
+}
+/* Item-24 surface formulas, identical to the preset blocks in styles.css:
+   light = a small % of the container over white; dark = a small % of the
+   primary over the dark base, so dark surfaces stay dark. They reference
+   the vars, so the generated custom palette re-tints them for free. */
+const CUSTOM_SURFACES_LIGHT = {
+  '--mv-surface': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
+  '--mv-surface-dim': 'color-mix(in srgb, var(--mv-primary-container) 12%, #ffffff)',
+  '--mv-surface-bright': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
+  '--mv-surface-lowest': 'color-mix(in srgb, var(--mv-primary-container) 3%, #ffffff)',
+  '--mv-surface-low': 'color-mix(in srgb, var(--mv-primary-container) 8%, #ffffff)',
+  '--mv-surface-container': 'color-mix(in srgb, var(--mv-primary-container) 11%, #ffffff)',
+  '--mv-surface-high': 'color-mix(in srgb, var(--mv-primary-container) 13%, #ffffff)',
+  '--mv-surface-highest': 'color-mix(in srgb, var(--mv-primary-container) 15%, #ffffff)',
+  '--mv-surface-variant': 'color-mix(in srgb, var(--mv-primary-container) 15%, #ffffff)',
+  '--mv-background': 'color-mix(in srgb, var(--mv-primary-container) 6%, #ffffff)',
+};
+const CUSTOM_SURFACES_DARK = {
+  '--mv-surface': 'color-mix(in srgb, var(--mv-primary) 7%, #0f1715)',
+  '--mv-surface-dim': 'color-mix(in srgb, var(--mv-primary) 7%, #0b1512)',
+  '--mv-surface-bright': 'color-mix(in srgb, var(--mv-primary) 9%, #172421)',
+  '--mv-surface-lowest': 'color-mix(in srgb, var(--mv-primary) 7%, #172421)',
+  '--mv-surface-low': 'color-mix(in srgb, var(--mv-primary) 7%, #172421)',
+  '--mv-surface-container': 'color-mix(in srgb, var(--mv-primary) 10%, #1d2f2a)',
+  '--mv-surface-high': 'color-mix(in srgb, var(--mv-primary) 12%, #223731)',
+  '--mv-surface-highest': 'color-mix(in srgb, var(--mv-primary) 12%, #28382f)',
+  '--mv-surface-variant': 'color-mix(in srgb, var(--mv-primary) 12%, #223731)',
+  '--mv-background': 'color-mix(in srgb, var(--mv-primary) 7%, #0f1715)',
+};
+/* Derive the same token set the preset blocks in styles.css override, from
+   one user-picked hex — for light and dark. */
+function deriveCustomAccent(hex) {
+  const c = normalizeHex(hex) || '#2dbe8c';
+  const light = { ...CUSTOM_SURFACES_LIGHT };
+  const dark = { ...CUSTOM_SURFACES_DARK };
+  // Container = the picked color itself; readability comes from the on-color.
+  light['--mv-primary-container'] = c;
+  dark['--mv-primary-container'] = c;
+  // On-container: light tint vs dark shade — whichever reads on the container.
+  const onLight = mixHex(c, '#ffffff', 0.85);
+  const onDark = mixHex(c, '#000000', 0.8);
+  const pickOn = (bg) => (contrastRatio(onLight, bg) >= contrastRatio(onDark, bg) ? onLight : onDark);
+  light['--mv-on-primary-container'] = pickOn(c);
+  dark['--mv-on-primary-container'] = pickOn(c);
+  // Primary: dark shade in light mode (reads on white), light tint in dark.
+  light['--mv-primary'] = adjustForContrast(mixHex(c, '#000000', 0.45), '#ffffff', 4.5, '#000000');
+  light['--mv-on-primary'] = '#ffffff';
+  dark['--mv-primary'] = adjustForContrast(mixHex(c, '#ffffff', 0.5), '#0b0f0d', 4.5, '#ffffff');
+  dark['--mv-on-primary'] = '#0f1715';
+  // Secondary: same shape, a touch deeper than primary in light mode.
+  light['--mv-secondary'] = adjustForContrast(mixHex(c, '#000000', 0.55), '#ffffff', 4.5, '#000000');
+  light['--mv-on-secondary'] = '#ffffff';
+  dark['--mv-secondary'] = dark['--mv-primary'];
+  dark['--mv-on-secondary'] = '#0f1715';
+  // Secondary containers: light tint (light) / deep shade (dark) + on-colors.
+  light['--mv-secondary-container'] = mixHex(c, '#ffffff', 0.85);
+  light['--mv-on-secondary-container'] = adjustForContrast(mixHex(c, '#000000', 0.55), light['--mv-secondary-container'], 4.5, '#000000');
+  dark['--mv-secondary-container'] = mixHex(c, '#000000', 0.8);
+  dark['--mv-on-secondary-container'] = adjustForContrast(mixHex(c, '#ffffff', 0.55), dark['--mv-secondary-container'], 4.5, '#ffffff');
+  // Tint + inverse + fixed: mirror the preset pattern.
+  light['--mv-surface-tint'] = light['--mv-primary'];
+  dark['--mv-surface-tint'] = dark['--mv-primary'];
+  light['--mv-inverse-primary'] = mixHex(c, '#ffffff', 0.5);
+  dark['--mv-inverse-primary'] = mixHex(c, '#000000', 0.55);
+  light['--mv-primary-fixed'] = mixHex(c, '#ffffff', 0.75);
+  dark['--mv-primary-fixed'] = light['--mv-primary-fixed'];
+  light['--mv-primary-fixed-dim'] = mixHex(c, '#ffffff', 0.55);
+  dark['--mv-primary-fixed-dim'] = light['--mv-primary-fixed-dim'];
+  light['--mv-on-primary-fixed-variant'] = adjustForContrast(mixHex(c, '#000000', 0.55), light['--mv-primary-fixed'], 4.5, '#000000');
+  dark['--mv-on-primary-fixed-variant'] = mixHex(c, '#ffffff', 0.7);
+  return { light, dark };
+}
+/* The custom palette lives in a generated <style> block appended last in
+   <head>, so :root[data-accent="custom"] / .dark[data-accent="custom"] win
+   the cascade exactly like the preset blocks in styles.css — in both themes,
+   with no JS re-application on theme switch. */
+let customAccentStyle = null;
+function applyCustomAccentStyle(hex) {
+  const pal = deriveCustomAccent(hex);
+  const rule = (sel, vars) => `${sel}{${Object.entries(vars).map(([k, v]) => `${k}:${v};`).join('')}}`;
+  if (!customAccentStyle) {
+    customAccentStyle = document.createElement('style');
+    customAccentStyle.id = 'mv-custom-accent';
+    document.head.appendChild(customAccentStyle);
+  }
+  customAccentStyle.textContent = rule(':root[data-accent="custom"]', pal.light)
+    + rule('.dark[data-accent="custom"]', pal.dark);
+}
+function clearCustomAccentStyle() {
+  if (customAccentStyle) customAccentStyle.textContent = '';
+}
 function applyAccent() {
   const accent = ACCENT_NAMES[state.accent] ? state.accent : 'mint';
   document.documentElement.dataset.accent = accent;
+  if (accent === 'custom') {
+    const color = isValidHex(state.customColor) ? state.customColor : '#2dbe8c';
+    state.customColor = color;
+    applyCustomAccentStyle(color);
+  } else {
+    clearCustomAccentStyle();
+  }
   document.querySelectorAll('[data-accent-btn]').forEach((b) => {
     const active = b.dataset.accentBtn === accent;
     const check = b.querySelector('.mv-accent-check');
@@ -112,7 +258,25 @@ function applyAccent() {
     b.classList.toggle('ring-2', active);
     b.style.setProperty('--tw-ring-color', active ? 'var(--mv-primary)' : 'transparent');
   });
-  try { localStorage.setItem('meta-vpn-accent', accent); } catch (e) { /* storage unavailable */ }
+  // Custom entry: shows the picked color (with a readable check) while
+  // the custom color is active, and a pencil on the surface otherwise.
+  const swatch = document.getElementById('accent-custom-swatch');
+  if (swatch) {
+    const pencil = swatch.querySelector('.mv-custom-pencil');
+    if (accent === 'custom') {
+      swatch.style.background = state.customColor;
+      if (pencil) pencil.classList.add('hidden');
+    } else {
+      swatch.style.background = '';
+      if (pencil) pencil.classList.remove('hidden');
+    }
+    const checkEl = swatch.querySelector('.mv-accent-check');
+    if (checkEl) checkEl.style.color = (accent === 'custom' && relativeLuminance(state.customColor) > 0.5) ? '#1f2937' : '';
+  }
+  try {
+    localStorage.setItem('meta-vpn-accent', accent);
+    if (accent === 'custom') localStorage.setItem('meta-vpn-custom-color', state.customColor);
+  } catch (e) { /* storage unavailable */ }
   // BUG 18/BUG 2 — the accent changes the splash/bar colors too: repaint the
   // system bars now, not only after the splash hides (init used to call
   // applyTheme before applyAccent, so a saved non-mint accent left the bars
@@ -124,6 +288,161 @@ function setAccent(accent) {
   state.accent = accent;
   applyAccent();
   showToast(`رنگ تم به ${ACCENT_NAMES[accent]} تغییر کرد`);
+}
+/* WISH 20 — free-form color ("مداد رنگی"): applying a picked hex.
+   The derivation + persistence are shared by v1 (native sheet, rejected)
+   and v2 (in-app palette below). */
+function setCustomAccent(hex) {
+  const color = normalizeHex(hex);
+  if (!color) return;
+  state.accent = 'custom';
+  state.customColor = color;
+  applyAccent();
+}
+
+/* HSV helpers for the in-app palette (WISH 20 v2). */
+function rgbToHsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b); const min = Math.min(r, g, b); const d = max - min;
+  let h = 0;
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  return { h, s: max === 0 ? 0 : d / max, v: max };
+}
+function hsvToRgb(h, s, v) {
+  const c = v * s; const x = c * (1 - Math.abs(((h / 60) % 2) - 1)); const m = v - c;
+  let r = 0; let g = 0; let b = 0;
+  if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+  return { r: Math.round((r + m) * 255), g: Math.round((g + m) * 255), b: Math.round((b + m) * 255) };
+}
+function hsvToHex(h, s, v) { const c = hsvToRgb(h, s, v); return rgbToHex(c.r, c.g, c.b); }
+function hexToHsv(hex) {
+  const c = hexToRgb(hex);
+  return c ? rgbToHsv(c.r, c.g, c.b) : { h: 160, s: 0.68, v: 0.75 };
+}
+
+/* WISH 20 v2 — in-app color palette ("مداد رنگی"). v1 opened the native
+   OS color sheet and the user rejected it as ugly, so v2 is a bottom sheet
+   built from the app's own components: SV square, hue strip, live preview,
+   suggested shades. The draft lives only in the sheet until «تأیید»;
+   «لغو», the dim or the X discards it without touching the theme. */
+let paletteDraft = null;
+/* Suggested shades: same hue, five (saturation, value) steps from deep to pale. */
+const PALETTE_SHADES = [
+  { s: 0.85, v: 0.35 }, { s: 0.9, v: 0.55 }, { s: 0.85, v: 0.75 }, { s: 0.65, v: 0.92 }, { s: 0.4, v: 0.97 },
+];
+/* The palette opens on the color the app is showing now: the saved custom
+   color, else the active accent's container (real Chromium resolves the
+   var; jsdom does not, so it falls back to the saved custom color). */
+function paletteCurrentHex() {
+  if (state.accent === 'custom' && isValidHex(state.customColor)) return state.customColor;
+  try {
+    const c = (window.getComputedStyle(document.documentElement).getPropertyValue('--mv-primary-container') || '').trim();
+    if (isValidHex(c)) return c;
+  } catch (e) { /* no computed custom properties (jsdom) */ }
+  return isValidHex(state.customColor) ? state.customColor : '#2dbe8c';
+}
+function openPalette() {
+  paletteDraft = hexToHsv(paletteCurrentHex());
+  renderPalette();
+  const sheet = document.getElementById('palette-sheet');
+  if (sheet) sheet.classList.remove('hidden');
+}
+function closePalette() {
+  const sheet = document.getElementById('palette-sheet');
+  if (sheet) sheet.classList.add('hidden');
+  paletteDraft = null;
+}
+function renderPalette() {
+  if (!paletteDraft) return;
+  const { h, s, v } = paletteDraft;
+  const hex = hsvToHex(h, s, v);
+  const hueEl = document.getElementById('palette-sv-hue');
+  if (hueEl) hueEl.style.background = `hsl(${Math.round(h)}, 100%, 50%)`;
+  const svThumb = document.getElementById('palette-sv-thumb');
+  if (svThumb) { svThumb.style.left = `${s * 100}%`; svThumb.style.top = `${(1 - v) * 100}%`; }
+  const hueThumb = document.getElementById('palette-hue-thumb');
+  if (hueThumb) hueThumb.style.left = `${(h / 360) * 100}%`;
+  const preview = document.getElementById('palette-preview');
+  if (preview) preview.style.background = hex;
+  const hexEl = document.getElementById('palette-preview-hex');
+  if (hexEl) hexEl.textContent = hex.toUpperCase();
+  const shadesEl = document.getElementById('palette-shades');
+  if (shadesEl) {
+    shadesEl.innerHTML = '';
+    PALETTE_SHADES.forEach((sh) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'palette-shade w-9 h-9 rounded-full shadow-sm shrink-0 transition-transform active:scale-90';
+      const shHex = hsvToHex(h, sh.s, sh.v);
+      b.style.background = shHex;
+      b.setAttribute('aria-label', shHex);
+      if (Math.abs(sh.s - s) < 0.06 && Math.abs(sh.v - v) < 0.06) {
+        b.classList.add('ring-2', 'ring-offset-2');
+        b.style.setProperty('--tw-ring-color', 'var(--mv-primary)');
+        b.style.setProperty('--tw-ring-offset-color', 'var(--mv-surface-lowest)');
+      }
+      b.addEventListener('click', () => { paletteDraft = { h, s: sh.s, v: sh.v }; renderPalette(); });
+      shadesEl.appendChild(b);
+    });
+  }
+}
+/* Pointer drag on a picker area: pointer events where available, mouse
+   fallback otherwise. The handler reads the live bounding rect, so it
+   works in the real WebView and (with a stubbed rect) in jsdom tests. */
+function paletteDrag(el, onPoint) {
+  if (!el) return;
+  const hasPointer = typeof window.PointerEvent !== 'undefined';
+  const downEvt = hasPointer ? 'pointerdown' : 'mousedown';
+  const moveEvt = hasPointer ? 'pointermove' : 'mousemove';
+  const upEvt = hasPointer ? 'pointerup' : 'mouseup';
+  el.addEventListener(downEvt, (e) => {
+    e.preventDefault();
+    try { if (e.target && e.target.setPointerCapture) e.target.setPointerCapture(e.pointerId); } catch (err) { /* no capture (jsdom) */ }
+    const apply = (ev) => {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      onPoint(
+        Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)),
+        Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height)),
+      );
+    };
+    apply(e);
+    const move = (ev) => apply(ev);
+    const up = () => { window.removeEventListener(moveEvt, move); window.removeEventListener(upEvt, up); };
+    window.addEventListener(moveEvt, move);
+    window.addEventListener(upEvt, up);
+  });
+}
+function initPalette() {
+  paletteDrag(document.getElementById('palette-sv'), (fx, fy) => {
+    if (!paletteDraft) return;
+    paletteDraft.s = fx; paletteDraft.v = 1 - fy; renderPalette();
+  });
+  paletteDrag(document.getElementById('palette-hue'), (fx) => {
+    if (!paletteDraft) return;
+    paletteDraft.h = fx * 360; renderPalette();
+  });
+  const closeBtn = document.getElementById('palette-close');
+  if (closeBtn) closeBtn.addEventListener('click', closePalette);
+  const cancelBtn = document.getElementById('palette-cancel');
+  if (cancelBtn) cancelBtn.addEventListener('click', closePalette);
+  const dim = document.getElementById('palette-dim');
+  if (dim) dim.addEventListener('click', closePalette);
+  const confirmBtn = document.getElementById('palette-confirm');
+  if (confirmBtn) confirmBtn.addEventListener('click', () => {
+    if (!paletteDraft) return;
+    const hex = hsvToHex(paletteDraft.h, paletteDraft.s, paletteDraft.v);
+    closePalette();
+    setCustomAccent(hex);
+    showToast('رنگ دلخواه تنظیم شد');
+  });
 }
 
 /* ---------- Android system bars (BUG 2) ---------- */
@@ -181,7 +500,72 @@ function showScreen(name) {
     a.classList.toggle('active', active);
     a.classList.toggle('text-[var(--mv-primary)]', active);
   });
+  // BUG 16 — each screen is its own scroller now; reset it (the document
+  // no longer scrolls). window.scrollTo stays as a harmless fallback.
+  const active = document.querySelector('.screen.active');
+  if (active) active.scrollTop = 0;
   window.scrollTo(0, 0);
+}
+
+/* ---------- first-run guided tour (WISH 30) ---------- */
+const TOUR_STEPS = [
+  { screen: 'home', target: '#power-btn', text: 'برای اتصال، دکمه‌ی پاور را بزنید' },
+  { screen: 'servers', target: '#pinned-list [data-server]', text: 'برای عوض کردن سرور، روی هر سرور بزنید؛ درجا وصل می‌شود و به صفحه‌ی اصلی برمی‌گردد' },
+  { screen: 'settings', target: '#theme-segmented', text: 'تم و رنگ اکسنت را از اینجا عوض کنید' },
+];
+let tourStepIndex = -1; // -1 = tour not open
+
+function isTourDone() {
+  try { return localStorage.getItem('meta-vpn-tour-done') === '1'; } catch (e) { return false; }
+}
+
+function positionTourRing() {
+  const ring = document.getElementById('tour-ring');
+  if (!ring || tourStepIndex < 0) return;
+  const step = TOUR_STEPS[tourStepIndex];
+  const el = step ? document.querySelector(step.target) : null;
+  if (!el) { ring.style.display = 'none'; return; }
+  ring.style.display = '';
+  // Bring the target into view (each screen scrolls its own container);
+  // getBoundingClientRect afterwards is viewport-relative, like the
+  // fixed overlay, so the ring lands exactly on the target.
+  if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+  const r = el.getBoundingClientRect();
+  const pad = 8;
+  ring.style.left = `${Math.max(8, r.left - pad)}px`;
+  ring.style.top = `${Math.max(8, r.top - pad)}px`;
+  ring.style.width = `${r.width + pad * 2}px`;
+  ring.style.height = `${r.height + pad * 2}px`;
+  ring.dataset.tourTarget = step.target;
+}
+
+function goTourStep(i) {
+  tourStepIndex = i;
+  const step = TOUR_STEPS[i];
+  const overlay = document.getElementById('tour-overlay');
+  if (!overlay || !step) return;
+  overlay.classList.remove('hidden');
+  showScreen(step.screen);
+  document.getElementById('tour-text').textContent = step.text;
+  document.getElementById('tour-step-label').textContent = `${faNum(i + 1)} از ${faNum(TOUR_STEPS.length)}`;
+  document.querySelectorAll('#tour-dots .tour-dot').forEach((d, di) => {
+    d.className = `tour-dot w-2 h-2 rounded-full ${di === i ? 'bg-[var(--mv-primary-container)]' : 'bg-surface-container-highest'}`;
+  });
+  document.getElementById('tour-next').textContent = i === TOUR_STEPS.length - 1 ? 'تمام' : 'بعدی';
+  positionTourRing();
+}
+
+function startTour() { goTourStep(0); }
+
+function finishTour() {
+  tourStepIndex = -1;
+  try { localStorage.setItem('meta-vpn-tour-done', '1'); } catch (e) { /* ignore */ }
+  document.getElementById('tour-overlay').classList.add('hidden');
+}
+
+function nextTourStep() {
+  if (tourStepIndex === TOUR_STEPS.length - 1) finishTour();
+  else goTourStep(tourStepIndex + 1);
 }
 
 /* ---------- home: connect flow (SIMULATED — see header note) ---------- */
@@ -320,16 +704,6 @@ function renderProfile() {
 
 /* ---------- login (WISH 5 — UI-only demo flow; there is NO Meta backend yet,
    so sign-in is simulated and will be wired to the real backend later) ---------- */
-function showLoginStep(step) {
-  const s1 = document.getElementById('login-step-1');
-  const s2 = document.getElementById('login-step-2');
-  if (!s1 || !s2) return;
-  s1.classList.toggle('hidden', step !== 1);
-  s1.classList.toggle('flex', step === 1);
-  s2.classList.toggle('hidden', step !== 2);
-  s2.classList.toggle('flex', step === 2);
-}
-
 function loginSuccess(identity) {
   state.loggedIn = true;
   state.identity = identity || '';
@@ -340,6 +714,8 @@ function loginSuccess(identity) {
   renderProfile();
   showScreen('home');
   showToast('خوش آمدید! (ورود نمایشی — اتصال واقعی به‌زودی)');
+  // WISH 30 — the tour runs once, right after the first successful login.
+  if (!isTourDone()) startTour();
 }
 
 function logout() {
@@ -349,16 +725,72 @@ function logout() {
     localStorage.removeItem('meta-vpn-logged-in');
     localStorage.removeItem('meta-vpn-identity');
   } catch (e) { /* storage unavailable */ }
-  showLoginStep(1);
   renderProfile();
   showScreen('login');
   showToast('از حساب خارج شدید');
 }
 
+/* ---------- server messages inbox (WISH 31) ---------- */
+/* Messages arrive from the Meta panel later; it fills the same
+   localStorage key, so the inbox below needs no change then.
+   Shape: [{ title, body, date, read }] — read=false counts as unread. */
+function loadServerMessages() {
+  try {
+    const raw = localStorage.getItem('meta-vpn-server-messages');
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderMessages() {
+  const list = document.getElementById('messages-list');
+  const empty = document.getElementById('messages-empty');
+  const badge = document.getElementById('messages-unread-badge');
+  if (!list || !empty) return;
+  const msgs = loadServerMessages();
+  const unread = msgs.filter((m) => !m.read).length;
+  if (badge) {
+    badge.textContent = faNum(unread);
+    badge.classList.toggle('hidden', unread === 0);
+    badge.classList.toggle('flex', unread > 0);
+  }
+  if (msgs.length === 0) {
+    list.innerHTML = '';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+  list.innerHTML = msgs.map((m) => `
+    <article class="bg-surface-container-lowest rounded-2xl border border-outline-variant/60 shadow-sm p-3.5 flex flex-col gap-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-semibold text-[14px] text-on-surface">${escapeHtml(m.title || 'پیام سرور')}</span>
+        ${m.date ? `<span class="font-label-sm text-[11px] text-on-surface-variant shrink-0">${escapeHtml(m.date)}</span>` : ''}
+      </div>
+      <p class="text-[13px] leading-6 text-on-surface-variant">${escapeHtml(m.body || '')}</p>
+    </article>`).join('');
+}
+
+function openMessages() {
+  renderMessages();
+  showScreen('messages');
+  // Opening the inbox marks everything read; the badge clears.
+  try {
+    const msgs = loadServerMessages();
+    if (msgs.some((m) => !m.read)) {
+      localStorage.setItem('meta-vpn-server-messages', JSON.stringify(msgs.map((m) => ({ ...m, read: true }))));
+      renderMessages();
+    }
+  } catch (e) { /* ignore */ }
+}
+
 /* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
 function pingBadge(server) {
   const good = server.ping <= 50;
-  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-[#e4f1ea] dark:bg-[#172421] text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
+  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-surface-container dark:bg-surface-container-lowest text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
 }
 
 function serverRow(server, opts = {}) {
@@ -368,7 +800,7 @@ function serverRow(server, opts = {}) {
   return `
   <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-[#eaf7f0] dark:bg-[#172421] border-[var(--mv-primary)]/40' : 'bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30'}">
     <span class="flex items-center gap-3 min-w-0">
-      <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+      <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
       <span class="flex flex-col min-w-0 text-right">
         <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}${server.label ? ` — ${server.label}` : ''}</span>
         <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${country.name} • بار مصرفی: ${faNum(server.load)}٪${server.tag ? ` • ${server.tag}` : ''}</span>
@@ -392,7 +824,7 @@ function countryGroup(country) {
   <div class="bg-white dark:bg-[#111e1a] border border-[#bbcac0]/50 dark:border-white/[0.08] rounded-2xl overflow-hidden">
     <button data-country="${country.id}" class="w-full flex items-center justify-between gap-2 p-3.5 text-right">
       <span class="flex items-center gap-3 min-w-0">
-        <span class="w-10 h-10 rounded-xl bg-[#e4f1ea] dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+        <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
         <span class="flex flex-col min-w-0">
           <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
           <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور • میانگین پینگ: ${faNum(avgPing)}ms • ${country.note}</span>
@@ -486,8 +918,12 @@ function init() {
     if (savedTheme) state.theme = savedTheme;
     const savedAccent = localStorage.getItem('meta-vpn-accent');
     if (savedAccent && ACCENT_NAMES[savedAccent]) state.accent = savedAccent;
+    const savedCustom = localStorage.getItem('meta-vpn-custom-color');
+    if (savedCustom) { const c = normalizeHex(savedCustom); if (c) state.customColor = c; }
     const savedLogin = localStorage.getItem('meta-vpn-logged-in');
-    state.loggedIn = savedLogin === '1' || savedLogin === 'guest';
+    // WISH 23 — only a real username+password login grants entry; a stored
+    // 'guest' marker from the old build no longer opens the app.
+    state.loggedIn = savedLogin === '1';
     state.identity = localStorage.getItem('meta-vpn-identity') || '';
   } catch (e) { /* storage unavailable */ }
   applyTheme();
@@ -521,8 +957,14 @@ function init() {
 
   // Accent color picker (settings screen, WISH 4)
   document.querySelectorAll('[data-accent-btn]').forEach((b) => {
+    if (b.id === 'accent-custom-swatch') return; // WISH 20: opens the picker, wired below
     b.addEventListener('click', () => setAccent(b.dataset.accentBtn));
   });
+  // WISH 20 v2 — in-app palette ("مداد رنگی"): the pencil entry opens the
+  // bottom sheet; the native OS color sheet is gone (v1, rejected as ugly).
+  const customSwatch = document.getElementById('accent-custom-swatch');
+  if (customSwatch) customSwatch.addEventListener('click', openPalette);
+  initPalette();
 
   // Settings: auto-connect toggle persists locally (placeholder for native pref)
   const autoConnect = document.getElementById('setting-auto-connect');
@@ -533,9 +975,39 @@ function init() {
       showToast('تنظیم با موفقیت به‌روزرسانی شد');
     });
   }
+  // WISH 32 — adblock + direct routing for Iranian sites. Saved settings
+  // only until the real tunnel (Meta panel) activates them — same as the
+  // other simulated settings. Default OFF (opt-in), unlike auto-connect.
+  function bindSettingToggle(id, key) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    try { el.checked = localStorage.getItem(key) === '1'; } catch (e) { /* ignore */ }
+    el.addEventListener('change', () => {
+      try { localStorage.setItem(key, el.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      showToast('تنظیم با موفقیت به‌روزرسانی شد');
+    });
+  }
+  bindSettingToggle('setting-adblock', 'meta-vpn-adblock');
+  bindSettingToggle('setting-direct-ir', 'meta-vpn-direct-ir');
   document.querySelectorAll('[data-settings-row]').forEach((row) => {
     row.addEventListener('click', () => showToast(row.dataset.settingsRow));
   });
+
+  // WISH 30 — first-run guided tour controls + replay row (Settings).
+  const tourNext = document.getElementById('tour-next');
+  if (tourNext) tourNext.addEventListener('click', nextTourStep);
+  const tourSkip = document.getElementById('tour-skip');
+  if (tourSkip) tourSkip.addEventListener('click', finishTour);
+  const tourReplay = document.getElementById('tour-replay-btn');
+  if (tourReplay) tourReplay.addEventListener('click', startTour);
+  window.addEventListener('resize', () => { if (tourStepIndex >= 0) positionTourRing(); });
+
+  // WISH 31 — server messages inbox.
+  const messagesRow = document.getElementById('messages-row-btn');
+  if (messagesRow) messagesRow.addEventListener('click', openMessages);
+  const messagesBack = document.getElementById('messages-back-btn');
+  if (messagesBack) messagesBack.addEventListener('click', () => showScreen('settings'));
+  renderMessages();
 
   // Servers screen: search + filters + delegation
   const search = document.getElementById('server-search');
@@ -586,7 +1058,8 @@ function init() {
         return;
       }
       const row = ev.target.closest('[data-server]');
-      if (row) selectServer(row.dataset.server);
+      // WISH 25 — tapping a server connects to it at once and goes home.
+      if (row) connectToServer(row.dataset.server);
     });
   }
 
@@ -601,96 +1074,48 @@ function init() {
   }
   const planBtn = document.getElementById('profile-plan-btn');
   if (planBtn) planBtn.addEventListener('click', () => showScreen('login'));
+
+  // WISH 29 — redeem an invite code (simulated until the Meta backend exists)
+  const redeemInput = document.getElementById('redeem-code-input');
+  const redeemBtn = document.getElementById('redeem-code-btn');
+  function redeemCode() {
+    const code = (redeemInput.value || '').trim();
+    if (!code) { showToast('اول کد دعوت را وارد کنید'); return; }
+    try { localStorage.setItem('meta-vpn-redeemed-code', code); } catch (e) { /* ignore */ }
+    redeemInput.value = '';
+    showToast(`کد دعوت ${code} ثبت شد`);
+  }
+  if (redeemBtn) redeemBtn.addEventListener('click', redeemCode);
+  if (redeemInput) redeemInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') redeemCode(); });
   const logoutBtn = document.getElementById('logout-btn');
   if (logoutBtn) logoutBtn.addEventListener('click', logout);
 
-  // Login flow (WISH 5 — simulated until the Meta backend exists)
+  // Login flow (WISH 5 + WISH 23 — username + password only, simulated
+  // until the Meta backend exists; no code flow, no guest entry)
   const identityInput = document.getElementById('login-identity');
-  const sendCodeBtn = document.getElementById('login-send-code');
-  if (sendCodeBtn) {
-    sendCodeBtn.addEventListener('click', () => {
-      const value = (identityInput.value || '').trim();
-      const isEmail = value.includes('@');
-      const digits = value.replace(/\D/g, '');
-      const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
-      if ((!isEmail && digits.length < 10) || (isEmail && !emailOk)) {
-        showToast('شماره موبایل یا ایمیل معتبر وارد کنید');
-        return;
-      }
-      state.identity = value;
-      const target = document.getElementById('login-code-target');
-      if (target) target.textContent = `کد ۶ رقمی به ${value} ارسال شد`;
-      showLoginStep(2);
-      const first = document.querySelector('.login-code-digit');
-      if (first) first.focus();
-      showToast('کد ورود ارسال شد (نمایشی)');
-    });
-  }
-  const passwordToggle = document.getElementById('login-password-toggle');
-  const passwordBlock = document.getElementById('login-password-block');
-  if (passwordToggle && passwordBlock) {
-    passwordToggle.addEventListener('click', () => {
-      const open = passwordBlock.classList.contains('hidden');
-      passwordBlock.classList.toggle('hidden', !open);
-      passwordBlock.classList.toggle('flex', open);
+  const passwordInput = document.getElementById('login-password');
+  const pwToggle = document.getElementById('login-password-visibility');
+  if (pwToggle && passwordInput) {
+    pwToggle.addEventListener('click', () => {
+      const show = passwordInput.type === 'password';
+      passwordInput.type = show ? 'text' : 'password';
+      const eyeOpen = document.getElementById('login-eye-open');
+      const eyeClosed = document.getElementById('login-eye-closed');
+      if (eyeOpen) eyeOpen.classList.toggle('hidden', show);
+      if (eyeClosed) eyeClosed.classList.toggle('hidden', !show);
+      pwToggle.setAttribute('aria-label', show ? 'پنهان کردن رمز عبور' : 'نمایش رمز عبور');
     });
   }
   const passwordSubmit = document.getElementById('login-password-submit');
   if (passwordSubmit) {
     passwordSubmit.addEventListener('click', () => {
-      const pw = (document.getElementById('login-password').value || '');
-      if (!(identityInput.value || '').trim()) { showToast('اول شماره یا ایمیل را وارد کنید'); return; }
+      const username = (identityInput.value || '').trim();
+      const pw = (passwordInput.value || '');
+      if (!username) { showToast('نام کاربری را وارد کنید'); return; }
       if (pw.length < 4) { showToast('رمز عبور را کامل وارد کنید'); return; }
-      loginSuccess(identityInput.value.trim());
+      loginSuccess(username);
     });
   }
-  const guestBtn = document.getElementById('login-guest');
-  if (guestBtn) {
-    guestBtn.addEventListener('click', () => {
-      state.loggedIn = true;
-      state.identity = '';
-      try { localStorage.setItem('meta-vpn-logged-in', 'guest'); } catch (e) { /* ignore */ }
-      renderProfile();
-      showScreen('home');
-      showToast('به‌عنوان مهمان وارد شدید');
-    });
-  }
-  // Verification-code digits: auto-advance, backspace, paste
-  const codeDigits = [...document.querySelectorAll('.login-code-digit')];
-  codeDigits.forEach((input, i) => {
-    input.addEventListener('input', () => {
-      input.value = input.value.replace(/\D/g, '').slice(0, 1);
-      if (input.value && i < codeDigits.length - 1) codeDigits[i + 1].focus();
-    });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Backspace' && !input.value && i > 0) codeDigits[i - 1].focus();
-    });
-    input.addEventListener('paste', (e) => {
-      e.preventDefault();
-      const text = ((e.clipboardData || window.clipboardData || {}).getData || (() => ''))('text') || '';
-      const nums = text.replace(/\D/g, '').slice(0, 6).split('');
-      nums.forEach((d, j) => { if (codeDigits[j]) codeDigits[j].value = d; });
-      if (nums.length) codeDigits[Math.min(nums.length, 5)].focus();
-    });
-  });
-  const verifyBtn = document.getElementById('login-verify');
-  if (verifyBtn) {
-    verifyBtn.addEventListener('click', () => {
-      const code = codeDigits.map((d) => d.value).join('');
-      if (code.length < 6) { showToast('کد ۶ رقمی را کامل وارد کنید'); return; }
-      verifyBtn.disabled = true;
-      verifyBtn.textContent = 'در حال بررسی...';
-      setTimeout(() => {
-        verifyBtn.disabled = false;
-        verifyBtn.textContent = 'تأیید و ورود';
-        loginSuccess(state.identity);
-      }, 900);
-    });
-  }
-  const resendBtn = document.getElementById('login-resend');
-  if (resendBtn) resendBtn.addEventListener('click', () => showToast('کد جدید ارسال شد (نمایشی)'));
-  const backBtn = document.getElementById('login-back');
-  if (backBtn) backBtn.addEventListener('click', () => showLoginStep(1));
 
   renderHome();
   renderServers();
@@ -710,6 +1135,10 @@ function init() {
     setTimeout(() => {
       if (splash) splash.style.display = 'none';
       applySystemBars();
+      // WISH 30b — first open: the tour must come by itself. loginSuccess
+      // covers a fresh login, but a restored session never runs it, so the
+      // tour also starts here once the splash is gone.
+      if (state.loggedIn && !isTourDone()) startTour();
     }, 600);
   }, 3000);
 }
