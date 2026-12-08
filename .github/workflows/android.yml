@@ -78,9 +78,16 @@ jobs:
           gomobile init
           # Tags: cross-check against cmd/internal/build_libbox/main.go
           # (sharedTags) at this tag before changing this list.
+          # -ldflags -checklinkname=0: libbox linknames os.checkPidfdOnce
+          # (experimental/libbox/pidfd_android.go, disables pidfd on
+          # Android), but that stdlib symbol only exists on 64-bit Linux,
+          # so the 386 (x86) link fails with "invalid reference to
+          # os.checkPidfdOnce" without it. Upstream passes the same flag
+          # via cmd/internal/build_shared.LinkerFlags.
           gomobile bind -target android -androidapi 23 \
             -javapkg io.nekohasekai -libname box \
             -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api" \
+            -ldflags "-checklinkname=0" \
             -o "$GITHUB_WORKSPACE/libbox.aar" \
             github.com/sagernet/sing-box/experimental/libbox
           ls -la "$GITHUB_WORKSPACE/libbox.aar"
