@@ -1,5 +1,28 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 
+import org.gradle.api.plugins.JavaPluginExtension
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+
+// Capacitor 7 compiles its modules with Java 21 (sourceCompatibility
+// VERSION_21 in capacitor-android and capacitor.build.gradle), but
+// AGP 8.7.2 can only RUN Gradle on JDK 17 (max 17.0.16 — run #5 died on
+// JDK 17.0.17, run #6 died with "invalid source release: 21" on JDK 17).
+// So: Gradle runs on JDK 17.0.16, and every Android module compiles with
+// a JDK 21 toolchain. The JDK 21 location is supplied by CI via
+// org.gradle.java.installations.paths in android/gradle.properties.
+subprojects {
+    plugins.withId('com.android.application') {
+        extensions.configure(JavaPluginExtension) {
+            toolchain { languageVersion = JavaLanguageVersion.of(21) }
+        }
+    }
+    plugins.withId('com.android.library') {
+        extensions.configure(JavaPluginExtension) {
+            toolchain { languageVersion = JavaLanguageVersion.of(21) }
+        }
+    }
+}
+
 buildscript {
     
     repositories {

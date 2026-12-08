@@ -29,6 +29,21 @@ jobs:
           node-version: '20'
           cache: npm
 
+      - name: Set up JDK 21 (compiler toolchain)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Record JDK 21 path for Gradle toolchains
+        run: |
+          # Capacitor 7 compiles with Java 21, but Gradle itself must run
+          # on JDK 17.0.16 (AGP 8.7.2). Tell Gradle where the JDK 21
+          # toolchain lives; the toolchain block in android/build.gradle
+          # makes every Android module compile with it.
+          echo "JDK21_HOME=$JAVA_HOME" >> $GITHUB_ENV
+          echo "org.gradle.java.installations.paths=$JAVA_HOME" >> android/gradle.properties
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -36,6 +51,7 @@ jobs:
           # Pin the exact patch: setup-java's '17' installs the latest
           # 17.x (17.0.17), but AGP 8.7.2 supports at most Java 17.0.16 —
           # run #5 died on ':app:compileDebugJavaWithJavac' for this.
+          # Installed LAST so JAVA_HOME (the Gradle JVM) is JDK 17.0.16.
           java-version: '17.0.16'
 
       - name: Install Android SDK
