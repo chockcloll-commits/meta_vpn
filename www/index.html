@@ -7,7 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet">
+<!-- BUG 11 — the Material Symbols icon font is bundled locally (www/fonts);
+     no Google Fonts icon CDN is loaded, so icons render offline from first launch. -->
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
 /* Design tokens from the Stitch export (DESIGN.md), bound to CSS variables so
@@ -134,6 +135,87 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </head>
 <body class="bg-[#f0fcf6] dark:bg-[#0b1512] text-[#131e1a] dark:text-slate-100 font-body-md text-body-md flex flex-col min-h-screen antialiased select-none">
 
+<!-- ================= SPLASH (WISH 5) ================= -->
+<div id="splash" role="status" aria-label="Meta VPN">
+  <div class="relative flex items-center justify-center">
+    <span class="mv-splash-ring"></span>
+    <span class="mv-splash-ring" style="animation-delay: 0.6s"></span>
+    <svg viewBox="0 0 24 24" class="mv-splash-logo w-24 h-24" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#ffffff"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" style="stroke: var(--mv-primary-container)" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </div>
+  <div class="text-center">
+    <div class="font-headline-md text-[28px] font-bold tracking-tight leading-none">Meta VPN</div>
+    <div class="text-[13px] text-white/80 mt-2">اینترنت آزاد، امن و پرسرعت</div>
+  </div>
+  <div class="flex items-center gap-1.5 mt-2">
+    <span class="mv-splash-dot"></span><span class="mv-splash-dot"></span><span class="mv-splash-dot"></span>
+  </div>
+</div>
+
+<!-- ================= LOGIN (WISH 5 — UI only; no Meta backend exists yet,
+     so the flow is simulated and will be wired to the real backend later) ================= -->
+<section id="screen-login" class="screen flex-col min-h-screen">
+  <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-[#f0fcf6] dark:bg-[#0b1512]">
+    <div class="flex flex-col items-center text-center">
+      <div class="relative flex items-center justify-center w-24 h-24">
+        <span class="absolute w-24 h-24 rounded-full bg-[var(--mv-primary-container)]/15"></span>
+        <span class="absolute w-[76px] h-[76px] rounded-full bg-[var(--mv-primary-container)]/15"></span>
+        <svg viewBox="0 0 24 24" class="w-16 h-16 mv-logo relative" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <h1 class="font-headline-md text-[26px] font-bold text-[#131e1a] dark:text-white mt-4">Meta VPN</h1>
+      <p class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400 mt-1.5">اینترنت آزاد، امن و پرسرعت — در یک لمس</p>
+    </div>
+
+    <div class="flex flex-col gap-4 mt-10">
+      <!-- Step 1: identity -->
+      <div id="login-step-1" class="flex flex-col gap-4">
+        <div class="flex flex-col gap-1.5">
+          <label for="login-identity" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">شماره موبایل یا ایمیل</label>
+          <input id="login-identity" type="text" inputmode="text" autocomplete="username" placeholder="۰۹۱۲۳۴۵۶۷۸۹ یا you@email.com" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+          <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-400">کد ورود برای شما ارسال می‌شود</span>
+        </div>
+        <button id="login-send-code" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_rgba(45,190,140,0.3)]">دریافت کد ورود</button>
+        <div class="flex items-center gap-3 text-[#6c7a72] dark:text-slate-500">
+          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
+          <span class="font-label-sm text-[11px]">یا</span>
+          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
+        </div>
+        <button id="login-password-toggle" type="button" class="w-full h-12 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white font-semibold text-[14px] active:scale-[0.99] transition-all">ورود با رمز عبور</button>
+        <div id="login-password-block" class="hidden flex-col gap-3">
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="رمز عبور" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+          <button id="login-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">ورود</button>
+        </div>
+        <button id="login-guest" type="button" class="w-full text-center font-label-md text-[13px] text-[var(--mv-primary)] font-semibold py-1">ادامه بدون ورود (مهمان)</button>
+      </div>
+
+      <!-- Step 2: verification code -->
+      <div id="login-step-2" class="hidden flex-col gap-4">
+        <div class="flex flex-col gap-1.5 text-center">
+          <span class="font-title-md text-[16px] font-bold text-[#131e1a] dark:text-white">کد تایید را وارد کنید</span>
+          <span id="login-code-target" class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400" dir="ltr"></span>
+        </div>
+        <div class="flex items-center justify-center gap-2.5" dir="ltr">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+        </div>
+        <button id="login-verify" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">تأیید و ورود</button>
+        <div class="flex items-center justify-between">
+          <button id="login-resend" type="button" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold">ارسال مجدد کد</button>
+          <button id="login-back" type="button" class="font-label-md text-[12px] text-[#6c7a72] dark:text-slate-400 font-medium">تغییر شماره / ایمیل</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="mt-auto pt-10 flex flex-col items-center gap-1.5">
+      <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">ورود واقعی با اتصال به سرور متا به‌زودی فعال می‌شود</span>
+      <span class="mv-app-version font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">نسخه ۱.۰</span>
+    </div>
+  </main>
+</section>
+
 <!-- ================= HOME ================= -->
 <section id="screen-home" class="screen active flex-col min-h-screen">
   <header class="fixed top-0 w-full z-50 pt-safe bg-[#f0fcf6]/80 dark:bg-[#0b1512]/80 backdrop-blur-xl border-b border-[#bbcac0]/40 dark:border-white/[0.06]">
@@ -142,7 +224,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <span class="material-symbols-outlined text-[20px]">person</span>
       </button>
       <div class="flex items-center gap-2">
-        <span class="material-symbols-outlined text-[#006c4c] dark:text-emerald-500/80 text-[20px]">shield</span>
+        <span class="material-symbols-outlined text-[var(--mv-primary)] text-[20px]">shield</span>
         <!-- FIX: header was "Home" in English in the Stitch export -->
         <h1 class="font-title-md text-[17px] font-semibold text-[#131e1a] dark:text-white tracking-wide">صفحه اصلی</h1>
       </div>
@@ -157,7 +239,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <div class="flex flex-col items-center gap-3 pt-2">
         <div id="home-pill" class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white dark:bg-white/[0.04] border border-[#bbcac0]/50 dark:border-white/[0.08] shadow-sm dark:shadow-none backdrop-blur-md">
           <span id="home-pill-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
-          <span id="home-pill-text" class="font-label-md text-[13px] text-slate-400 font-medium">آماده اتصال</span>
+          <span id="home-pill-text" class="font-label-md text-[13px] text-[#3d4a42] dark:text-slate-300 font-medium">آماده اتصال</span>
           <span class="text-[#bbcac0] dark:text-white/20 text-xs">•</span>
           <div class="flex items-center gap-1 text-[#6c7a72] dark:text-slate-400">
             <span class="material-symbols-outlined text-[14px]">schedule</span>
@@ -171,18 +253,19 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       </div>
 
       <div class="relative flex items-center justify-center my-6">
+        <!-- BUG 1 — rings are centered on the button via #power-rings (see styles.css) -->
         <div id="power-rings">
-          <div class="absolute w-72 h-72 rounded-full border border-[#006c4c]/20 dark:border-white/[0.04] bg-[#e4f1ea]/30 dark:bg-white/[0.01]"></div>
-          <div class="absolute w-60 h-60 rounded-full border border-[#006c4c]/30 dark:border-white/[0.06] bg-[#e4f1ea]/50 dark:bg-emerald-950/10"></div>
-          <div class="absolute w-48 h-48 rounded-full border border-[#006c4c]/40 dark:border-emerald-500/10 bg-[#d9e5df]/60 dark:bg-emerald-950/20"></div>
+          <div class="mv-ring mv-ring-1"></div>
+          <div class="mv-ring mv-ring-2"></div>
+          <div class="mv-ring mv-ring-3"></div>
         </div>
         <div class="relative flex items-center justify-center">
           <div id="power-arc" class="mv-arc absolute -inset-1.5 rounded-full pointer-events-none hidden"></div>
           <button id="power-btn" aria-label="شروع اتصال" class="mv-btn-disconnected relative z-10 w-36 h-36 rounded-full active:scale-95 transition-all duration-300 flex flex-col items-center justify-center cursor-pointer group">
-            <span class="w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[#006c4c]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
-              <span id="power-icon" class="material-symbols-outlined text-[44px] text-slate-400 group-hover:text-emerald-400 transition-colors duration-200">power_settings_new</span>
+            <span class="w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+              <span id="power-icon" class="material-symbols-outlined text-[44px] text-[#6c7a72] dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200">power_settings_new</span>
             </span>
-            <span id="power-label" class="text-[11px] font-medium text-slate-400 mt-1 group-hover:text-slate-200">لمس برای اتصال</span>
+            <span id="power-label" class="text-[11px] font-medium text-[#6c7a72] dark:text-slate-400 mt-1 group-hover:text-[#3d4a42] dark:group-hover:text-slate-200">لمس برای اتصال</span>
           </button>
         </div>
       </div>
@@ -190,23 +273,23 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <div class="w-full flex flex-col gap-2.5 pb-2">
         <div class="flex items-center justify-between px-1">
           <span class="font-label-md text-[12px] text-[#3d4a42] dark:text-slate-400 font-medium">موقعیت سرور انتخابی</span>
-          <div class="flex items-center gap-1 text-[#006c4c] dark:text-emerald-400/90">
-            <span class="w-1.5 h-1.5 rounded-full bg-[#006c4c] dark:bg-emerald-400 animate-pulse"></span>
+          <div class="flex items-center gap-1 text-[var(--mv-primary)]">
+            <span class="w-1.5 h-1.5 rounded-full bg-[var(--mv-primary)] animate-pulse"></span>
             <span class="font-label-sm text-[11px] font-medium">هوشمند (کمترین تأخیر)</span>
           </div>
         </div>
-        <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-[#eaf7f0] dark:hover:bg-[#152520] border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[#006c4c]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
+        <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-[#eaf7f0] dark:hover:bg-[#152520] border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
           <span class="flex items-center gap-3 min-w-0">
-            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[#e4f1ea] to-[#d9e5df] dark:from-emerald-900/40 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[#006c4c] dark:text-emerald-400 font-bold text-sm tracking-wider">DE</span>
+            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[#e4f1ea] to-[#d9e5df] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
             <span class="flex flex-col text-right truncate">
               <span id="home-server-name" class="font-title-md text-[15px] text-[#131e1a] dark:text-white font-semibold truncate">آلمان – فرانکفورت</span>
               <span class="font-label-sm text-[11px] text-[#3d4a42] dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
             </span>
           </span>
           <span class="flex items-center gap-2.5 shrink-0">
-            <span class="inline-flex items-center gap-1.5 bg-[#e4f1ea] dark:bg-emerald-500/10 border border-[#006c4c]/20 dark:border-emerald-500/20 px-2.5 py-1 rounded-lg">
-              <span class="material-symbols-outlined text-[13px] text-[#006c4c] dark:text-emerald-400">network_ping</span>
-              <span id="home-server-ping" class="font-label-md text-[12px] text-[#006c4c] dark:text-emerald-300 font-semibold" dir="ltr">۳۸ ms</span>
+            <span class="inline-flex items-center gap-1.5 bg-[var(--mv-primary-container)]/10 border border-[var(--mv-primary)]/20 px-2.5 py-1 rounded-lg">
+              <span class="material-symbols-outlined text-[13px] text-[var(--mv-primary)]">network_ping</span>
+              <span id="home-server-ping" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold" dir="ltr">۳۸ ms</span>
             </span>
             <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[18px]">chevron_left</span>
           </span>
@@ -224,7 +307,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <!-- FIX: the Stitch server list showed a broken "img" placeholder here.
              Replaced with a proper inline Meta wordmark (shield + Meta). -->
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#2dbe8c"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">سرورها</span>
@@ -259,18 +342,17 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         </button>
       </div>
 
-      <!-- Auto-connect card -->
-      <button id="auto-connect-btn" class="w-full flex items-center justify-between gap-2 p-3.5 rounded-2xl bg-surface-container-lowest border border-outline-variant/60 shadow-sm text-right active:scale-[0.99] transition-all">
-        <span class="flex items-center gap-3 min-w-0">
-          <span class="w-10 h-10 rounded-xl bg-primary-container/20 text-primary flex items-center justify-center shrink-0">
-            <span class="material-symbols-outlined text-[20px]">flash_on</span>
+      <!-- Auto-connect card (BUG 8 — one compact row: short title, one-line
+           truncated subtitle, "اتصال فوری" aligned in the same row) -->
+      <button id="auto-connect-btn" class="w-full flex items-center gap-3 p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/60 shadow-sm text-right active:scale-[0.99] transition-all">
+        <span class="w-10 h-10 rounded-xl bg-primary-container/20 text-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">flash_on</span>
+        </span>
+        <span class="flex flex-col min-w-0 flex-1">
+          <span class="font-semibold text-[14px] text-on-surface flex items-center gap-1.5 whitespace-nowrap">اتصال خودکار
+            <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-semibold shrink-0">هوشمند</span>
           </span>
-          <span class="flex flex-col min-w-0">
-            <span class="font-semibold text-[14px] text-on-surface flex items-center gap-1.5">اتصال خودکار به سریع‌ترین نود
-              <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-semibold">هوشمند</span>
-            </span>
-            <span class="text-[11px] text-on-surface-variant">تطبیق خودکار بر اساس اختلالات فعلی شبکه</span>
-          </span>
+          <span class="text-[11px] text-on-surface-variant truncate">سریع‌ترین نود، بر اساس اختلالات شبکه</span>
         </span>
         <span class="shrink-0 text-[12px] font-bold text-primary flex items-center gap-1">اتصال فوری
           <span class="material-symbols-outlined text-[18px]">arrow_back</span>
@@ -317,7 +399,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#2dbe8c"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Home" in English in the Stitch export -->
@@ -353,13 +435,15 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           </div>
           <div class="flex items-center justify-between pt-1">
             <span class="font-label-md text-[12px] text-on-surface-variant font-medium">رنگ اختصاصی</span>
-            <div class="flex items-center gap-2.5">
-              <button type="button" aria-label="سبز نعنایی" class="w-7 h-7 rounded-full bg-[#2dbe8c] flex items-center justify-center shadow-sm"><span class="material-symbols-outlined text-white text-[14px]">check</span></button>
-              <button type="button" aria-label="خاکستری سبز" class="w-7 h-7 rounded-full bg-[#8fa89b] shadow-sm hover:opacity-90"></button>
-              <button type="button" aria-label="آبی" class="w-7 h-7 rounded-full bg-[#3b5a75] shadow-sm hover:opacity-90"></button>
-              <button type="button" aria-label="خاکستری" class="w-7 h-7 rounded-full bg-[#6b7b8c] shadow-sm hover:opacity-90"></button>
-              <button type="button" aria-label="کرمی" class="w-7 h-7 rounded-full bg-[#d4a373] shadow-sm hover:opacity-90"></button>
-              <button type="button" aria-label="صورتی تیره" class="w-7 h-7 rounded-full bg-[#7d5a6a] shadow-sm hover:opacity-90"></button>
+            <!-- WISH 4 — functional accent picker (mint is the default).
+                 JS wires [data-accent-btn]; the check mark moves to the active one. -->
+            <div class="flex items-center gap-2.5" id="accent-picker">
+              <button type="button" data-accent-btn="mint" aria-label="سبز نعنایی" class="w-7 h-7 rounded-full bg-[#2dbe8c] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px]">check</span></button>
+              <button type="button" data-accent-btn="blue" aria-label="آبی" class="w-7 h-7 rounded-full bg-[#2563eb] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="violet" aria-label="بنفش" class="w-7 h-7 rounded-full bg-[#7c3aed] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="orange" aria-label="نارنجی" class="w-7 h-7 rounded-full bg-[#ea580c] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="rose" aria-label="صورتی" class="w-7 h-7 rounded-full bg-[#e11d48] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
+              <button type="button" data-accent-btn="teal" aria-label="فیروزه‌ای" class="w-7 h-7 rounded-full bg-[#0d9488] flex items-center justify-center shadow-sm ring-2 ring-transparent"><span class="mv-accent-check material-symbols-outlined text-white text-[14px] hidden">check</span></button>
             </div>
           </div>
         </div>
@@ -509,7 +593,8 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
                 <span class="font-body-md text-[12px] text-on-surface-variant">طراحی شده با پروتکل‌های نسل جدید ضد فیلتر</span>
               </span>
             </span>
-            <span class="font-label-md text-[12px] text-on-surface-variant font-medium">نسخه ۳.۴.۲</span>
+            <!-- BUG 7 — version is set from one place (APP_VERSION in app.js) -->
+            <span class="mv-app-version font-label-md text-[12px] text-on-surface-variant font-medium">نسخه ۱.۰</span>
           </div>
         </div>
       </section>
@@ -523,7 +608,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 24 24" class="w-8 h-8" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#2dbe8c"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Profile" in English in the Stitch export -->
@@ -539,126 +624,65 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
   <main class="flex-1 flex flex-col relative w-full pt-[76px] pb-28 px-5 bg-surface max-w-md mx-auto">
     <div class="flex flex-col w-full gap-4 select-none pb-6">
-      <!-- Account header -->
-      <section class="w-full bg-surface-container-lowest rounded-xl p-5 shadow-sm flex flex-col gap-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="relative shrink-0 w-14 h-14 rounded-full overflow-hidden bg-primary-container flex items-center justify-center">
-              <!-- FIX: the Stitch avatar was an external Google-hosted image; replaced with a local initial -->
-              <span class="font-headline-md text-[22px] font-bold text-on-primary-container">U</span>
-              <span class="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-primary-container ring-2 ring-surface-container-lowest"></span>
-            </div>
-            <div class="flex flex-col min-w-0">
-              <div class="flex items-center gap-1.5">
-                <span class="font-title-md font-bold text-on-surface truncate text-[14px]" dir="ltr">user_alpha_4812</span>
-                <span class="material-symbols-outlined text-primary text-[18px]" title="تایید شده">verified</span>
-              </div>
-              <span class="font-body-md text-on-surface-variant text-[12px]">حساب پرمیوم ویژه</span>
-            </div>
+      <!-- Account hero (WISH 9 — one compact card: account + plan + mini stats) -->
+      <section class="w-full bg-surface-container-lowest rounded-2xl p-4 shadow-sm flex flex-col gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="relative shrink-0 w-12 h-12 rounded-full bg-primary-container flex items-center justify-center">
+            <span id="profile-initial" class="font-headline-md text-[20px] font-bold text-on-primary-container">م</span>
           </div>
-          <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container font-label-md font-medium shrink-0 text-[11px]">
-            <span class="w-1.5 h-1.5 rounded-full bg-primary animate-ping"></span>اشتراک فعال
-          </span>
+          <div class="flex flex-col min-w-0 flex-1">
+            <span id="profile-username" class="font-title-md font-bold text-on-surface truncate text-[15px]" dir="ltr">مهمان</span>
+            <span class="font-body-md text-on-surface-variant text-[12px]">حساب Meta VPN</span>
+          </div>
+          <span id="profile-status-chip" class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-surface-container text-on-surface-variant font-label-md font-medium shrink-0 text-[11px]">مهمان</span>
         </div>
-        <div class="w-full bg-surface-container-low rounded-lg p-3 flex flex-col gap-2">
-          <div class="flex items-center justify-between text-on-surface">
-            <div class="flex items-center gap-1.5">
-              <span class="material-symbols-outlined text-tertiary-container text-[20px]" style="font-variation-settings:'FILL' 1;">workspace_premium</span>
-              <span class="font-label-lg font-bold text-[12px]">طرح طلایی نامحدود (ترافیک نامحدود VIP)</span>
-            </div>
-            <button data-settings-row="ارتقای اشتراک در نسخهٔ بعد فعال می‌شود" type="button" class="px-2.5 py-1 rounded-full bg-primary-container/20 text-on-primary-container font-label-sm text-[11px] hover:bg-primary-container/30 transition-colors">ارتقا</button>
-          </div>
-          <div class="flex items-center justify-between text-on-surface-variant font-label-sm text-[11px] pt-1">
-            <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px]">event_repeat</span>انقضا: ۲۰ آذر ۱۴۰۳</span>
-            <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[16px]">devices</span>دستگاه‌ها: ۲ از ۳ فعال</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- Data usage -->
-      <section class="w-full bg-surface-container-lowest rounded-xl p-5 shadow-sm flex flex-col gap-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <div class="w-8 h-8 rounded-lg bg-surface-container flex items-center justify-center text-primary">
-              <span class="material-symbols-outlined text-[20px]">data_usage</span>
-            </div>
-            <span class="font-title-md text-on-surface text-[14px]">مصرف ترافیک دوره جاری</span>
-          </div>
-          <div class="flex items-center gap-1 text-on-surface-variant font-label-sm text-[11px]">
-            <span class="material-symbols-outlined text-primary text-[15px]">cloud_done</span><span>۵ دقیقه پیش</span>
-          </div>
-        </div>
-        <div class="flex flex-col gap-2 pt-1">
-          <div class="flex items-center justify-between">
-            <div class="flex items-baseline gap-1.5">
-              <span class="font-headline-lg-mobile font-bold text-on-surface text-[20px]">۲۸.۵</span>
-              <span class="font-body-md text-on-surface-variant text-[12px]">گیگابایت مصرف‌شده</span>
-            </div>
-            <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary/10 text-primary font-label-md font-bold text-[11px]">
-              <span class="material-symbols-outlined text-[16px]">all_inclusive</span>ترافیک نامحدود ∞
+        <div class="w-full h-px bg-surface-container"></div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-2 min-w-0">
+            <span class="material-symbols-outlined text-tertiary text-[20px] shrink-0" style="font-variation-settings:'FILL' 1;">workspace_premium</span>
+            <span class="flex flex-col min-w-0">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">اشتراک</span>
+              <span id="profile-plan-text" class="font-label-sm text-[11px] text-on-surface-variant truncate">هنوز اشتراکی ثبت نشده است</span>
             </span>
+          </span>
+          <button id="profile-plan-btn" type="button" class="px-3 py-1.5 rounded-full bg-primary text-on-primary font-label-sm text-[11px] font-bold active:scale-95 transition-transform shrink-0">ورود / فعال‌سازی</button>
+        </div>
+        <div class="grid grid-cols-3 gap-2 pt-1">
+          <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
+            <span class="font-bold text-[13px] text-on-surface">—</span>
+            <span class="font-label-sm text-[10px] text-on-surface-variant">مصرف این دوره</span>
           </div>
-          <div class="w-full bg-surface-container-low rounded-lg p-3 flex items-center justify-between text-on-surface-variant font-label-sm text-[11px]">
-            <span class="flex items-center gap-1.5"><span class="material-symbols-outlined text-primary text-[18px]">verified</span><span class="text-on-surface font-semibold">سقف مصرف: نامحدود (بدون افت سرعت)</span></span>
-            <span class="px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-[11px] font-bold">طرح بدون سقف ترافیک</span>
+          <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
+            <span class="font-bold text-[13px] text-on-surface">۱ از ۳</span>
+            <span class="font-label-sm text-[10px] text-on-surface-variant">دستگاه‌ها</span>
           </div>
-          <div class="flex items-center justify-between text-on-surface-variant font-label-sm text-[11px] pt-1">
-            <span class="flex items-center gap-1"><span class="material-symbols-outlined text-[15px]">speed</span>سرعت بدون محدودیت و پرسرعت</span>
-            <span>ریست سهمیه: ۲۵ آبان ۱۴۰۳</span>
+          <div class="flex flex-col items-center gap-0.5 bg-surface-container-low rounded-xl py-2.5">
+            <span class="font-bold text-[13px] text-on-surface">آلمان</span>
+            <span class="font-label-sm text-[10px] text-on-surface-variant">سرور منتخب</span>
           </div>
         </div>
+        <p class="font-label-sm text-[11px] text-on-surface-variant text-center">پس از ورود به حساب، اشتراک و مصرف واقعی شما اینجا نمایش داده می‌شود</p>
       </section>
 
-      <!-- 7-day chart -->
-      <section class="w-full bg-surface-container-lowest rounded-xl p-5 shadow-sm flex flex-col gap-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <div class="w-8 h-8 rounded-lg bg-surface-container flex items-center justify-center text-primary">
-              <span class="material-symbols-outlined text-[20px]">bar_chart</span>
-            </div>
-            <div class="flex flex-col">
-              <span class="font-title-md text-on-surface text-[14px]">نمودار مصرف ۷ روز گذشته</span>
-              <span class="font-label-sm text-[11px] text-on-surface-variant">میانگین روزانه: ۴.۱ گیگابایت</span>
-            </div>
+      <!-- Invite banner (slim) -->
+      <section class="w-full rounded-2xl bg-gradient-to-l from-primary-container/25 via-secondary-container/40 to-surface-container-low p-3.5 flex items-center justify-between shadow-sm">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-10 h-10 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-sm">
+            <span class="material-symbols-outlined text-[22px]">card_giftcard</span>
           </div>
-          <span class="px-2 py-0.5 rounded-full bg-surface-container font-label-sm text-[11px] text-primary font-semibold">این هفته</span>
-        </div>
-        <div class="w-full bg-surface-container-low rounded-lg p-3">
-          <div class="w-full h-28 flex items-end justify-between px-1 pt-4 pb-1 gap-2">
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary/30 rounded-t-lg" style="height:52%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">ش</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary/45 rounded-t-lg" style="height:78%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">ی</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary/25 rounded-t-lg" style="height:35%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">د</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary-container rounded-t-lg" style="height:92%"></div><span class="font-label-sm text-[11px] text-on-surface font-bold">س</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary/35 rounded-t-lg" style="height:64%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">چ</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary rounded-t-lg" style="height:100%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">پ</span></div>
-            <div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"><div class="w-full max-w-[22px] bg-primary/30 rounded-t-lg" style="height:45%"></div><span class="font-label-sm text-[11px] text-on-surface-variant">ج</span></div>
-          </div>
-        </div>
-        <button data-settings-row="تاریخچه اتصال در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between pt-1 text-primary hover:text-on-primary-container transition-colors">
-          <span class="flex items-center gap-1.5"><span class="material-symbols-outlined text-[18px]">history</span><span class="font-label-lg font-medium text-[12px]">مشاهده تاریخچه اتصال و نشست‌ها</span></span>
-          <span class="material-symbols-outlined text-[18px]">arrow_back</span>
-        </button>
-      </section>
-
-      <!-- Invite banner -->
-      <section class="w-full rounded-xl bg-gradient-to-l from-primary-container/25 via-secondary-container/40 to-surface-container-low p-5 flex items-center justify-between shadow-sm">
-        <div class="flex items-center gap-3">
-          <div class="w-12 h-12 rounded-xl bg-primary text-on-primary flex items-center justify-center shrink-0 shadow-sm">
-            <span class="material-symbols-outlined text-[26px]">card_giftcard</span>
-          </div>
-          <div class="flex flex-col">
-            <span class="font-title-md font-bold text-on-surface text-[14px]">دعوت از دوستان و هدیه حجم</span>
-            <span class="font-label-sm text-[11px] text-on-surface-variant">دریافت ۱۰ گیگابایت برای هر معرفی</span>
+          <div class="flex flex-col min-w-0">
+            <span class="font-title-md font-bold text-on-surface text-[13px] truncate">دعوت از دوستان و هدیه حجم</span>
+            <span class="font-label-sm text-[11px] text-on-surface-variant truncate">دریافت ۱۰ گیگابایت برای هر معرفی</span>
           </div>
         </div>
         <button id="invite-btn" type="button" class="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-label-md font-bold hover:bg-on-primary-container transition-colors shrink-0 text-[11px]">کد دعوت</button>
       </section>
 
-      <!-- Renew -->
-      <section class="w-full bg-surface-container-lowest rounded-xl p-3 shadow-sm flex flex-col">
-        <button data-settings-row="تمدید اشتراک در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low rounded-lg transition-colors">
+      <!-- Grouped rows -->
+      <section class="w-full bg-surface-container-lowest rounded-2xl shadow-sm flex flex-col divide-y divide-surface-container overflow-hidden">
+        <button data-settings-row="تمدید اشتراک در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
           <span class="flex items-center gap-3">
-            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-tertiary-container">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-tertiary">
               <span class="material-symbols-outlined text-[20px]">credit_card</span>
             </span>
             <span class="flex flex-col">
@@ -668,6 +692,66 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           </span>
           <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
         </button>
+        <button data-settings-row="تاریخچه اتصال در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
+          <span class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant">
+              <span class="material-symbols-outlined text-[20px]">history</span>
+            </span>
+            <span class="flex flex-col">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">تاریخچه اتصال و نشست‌ها</span>
+              <span class="font-label-sm text-[11px] text-on-surface-variant">سوابق اتصال‌های قبلی شما</span>
+            </span>
+          </span>
+          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
+        </button>
+        <button data-settings-row="تغییر رمز عبور در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
+          <span class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant">
+              <span class="material-symbols-outlined text-[20px]">password</span>
+            </span>
+            <span class="flex flex-col">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">تغییر رمز عبور</span>
+              <span class="font-label-sm text-[11px] text-on-surface-variant">به‌روزرسانی رمز ورود و کلید اتصال امن</span>
+            </span>
+          </span>
+          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
+        </button>
+        <button data-settings-row="پشتیبانی تلگرام در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
+          <span class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-primary">
+              <span class="material-symbols-outlined text-[20px]">support_agent</span>
+            </span>
+            <span class="flex flex-col">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">پشتیبانی آنلاین تلگرام</span>
+              <span class="font-label-sm text-[11px] text-on-surface-variant">پاسخگویی سریع ۲۴ ساعته کارشناسان فنی</span>
+            </span>
+          </span>
+          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
+        </button>
+        <button data-settings-row="کانال اطلاع‌رسانی در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
+          <span class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-primary">
+              <span class="material-symbols-outlined text-[20px]">campaign</span>
+            </span>
+            <span class="flex flex-col">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">کانال اطلاع‌رسانی رسمی</span>
+              <span class="font-label-sm text-[11px] text-on-surface-variant">اخبار سرورها، نسخه‌های جدید و قطعی‌ها</span>
+            </span>
+          </span>
+          <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
+        </button>
+        <div class="flex items-center justify-between p-3">
+          <span class="flex items-center gap-3">
+            <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant">
+              <span class="material-symbols-outlined text-[20px]">info</span>
+            </span>
+            <span class="flex flex-col">
+              <span class="font-label-lg font-bold text-on-surface text-[12px]">درباره Meta VPN</span>
+              <span class="font-label-sm text-[11px] text-on-surface-variant">طراحی شده با پروتکل‌های نسل جدید ضد فیلتر</span>
+            </span>
+          </span>
+          <span class="mv-app-version font-label-md text-[12px] text-on-surface-variant font-medium">نسخه ۱.۰</span>
+        </div>
       </section>
 
       <!-- Logout -->
@@ -680,9 +764,9 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </section>
 
 <!-- ================= BOTTOM NAV ================= -->
-<nav class="fixed bottom-0 w-full z-50 pb-safe px-5 pointer-events-none">
+<nav id="bottom-nav" class="fixed bottom-0 w-full z-50 pb-safe px-5 pointer-events-none">
   <div class="pointer-events-auto mx-auto mb-3 max-w-md h-16 rounded-2xl bg-white/90 dark:bg-[#111e1a]/85 backdrop-blur-2xl border border-[#bbcac0]/60 dark:border-white/[0.08] shadow-[0_8px_32px_rgba(19,30,26,0.08)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex items-center justify-around px-2">
-    <a href="#" data-nav="home" class="nav-item active flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[#006c4c] dark:text-[#5fd6ae] font-semibold">
+    <a href="#" data-nav="home" class="nav-item active flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[var(--mv-primary)] font-semibold">
       <span class="material-symbols-outlined text-[22px]">shield</span>
       <span class="font-label-sm text-[10px]">صفحه اصلی</span>
     </a>
@@ -704,7 +788,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 <!-- Toast -->
 <div id="toast" class="mv-toast-hidden fixed top-20 left-4 right-4 z-[60] max-w-md mx-auto flex items-center justify-between px-3 py-2.5 bg-[#28332f] dark:bg-[#e7f4ed] text-[#e7f4ed] dark:text-[#28332f] rounded-xl shadow-lg">
   <div class="flex items-center gap-2">
-    <span class="material-symbols-outlined text-[#75fac4] dark:text-[#006c4c] text-[20px]">check_circle</span>
+    <span class="material-symbols-outlined text-[var(--mv-primary-fixed)] text-[20px]">check_circle</span>
     <span id="toast-message" class="font-body-md text-[14px] font-medium">تنظیمات با موفقیت به‌روز شد</span>
   </div>
   <span class="font-label-sm text-[11px] opacity-70">Meta</span>

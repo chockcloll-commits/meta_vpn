@@ -106,12 +106,13 @@ jobs:
                 "$RES/mipmap-$bucket/$name.png"
             done
           done
-          # Splash screens: solid mint, sized per bucket.
-          convert -size 512x512 xc:#2DBE8C "$RES/drawable/splash.png"
+          # Splash screens: mint with a white M, sized per bucket.
+          convert -size 512x512 xc:#2DBE8C -fill white -gravity center -pointsize 200 -annotate +0+0 "M" "$RES/drawable/splash.png"
           for d in mdpi:320x470 hdpi:480x800 xhdpi:720x1280 xxhdpi:960x1600 xxxhdpi:1280x1920; do
             bucket="${d%%:*}"; size="${d##*:}"
-            convert -size "$size" xc:#2DBE8C "$RES/drawable-port-$bucket/splash.png"
-            convert -size "$size" xc:#2DBE8C "$RES/drawable-land-$bucket/splash.png"
+            ps=$(( ${size%%x*} / 2 ))
+            convert -size "$size" xc:#2DBE8C -fill white -gravity center -pointsize "$ps" -annotate +0+0 "M" "$RES/drawable-port-$bucket/splash.png"
+            convert -size "$size" xc:#2DBE8C -fill white -gravity center -pointsize "$ps" -annotate +0+0 "M" "$RES/drawable-land-$bucket/splash.png"
           done
 
       - name: Build debug APK

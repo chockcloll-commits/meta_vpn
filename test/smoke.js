@@ -1,7 +1,8 @@
 /* Smoke test for the Meta VPN web UI (www/).
    Loads www/index.html in jsdom, evals www/app.js, and exercises:
    navigation, the simulated connect flow, server-list rendering/search,
-   theme switching, and the three Stitch-defect fixes. */
+   theme switching, the login/splash flow, the accent picker, and the
+   Stitch-defect fixes. */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -14,6 +15,7 @@ vc.on('error', (...a) => console.log('VC ERROR:', ...a));
 const root = process.env.PROJECT_ROOT || path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'www', 'index.html'), 'utf-8');
 const appJs = fs.readFileSync(path.join(root, 'www', 'app.js'), 'utf-8');
+const css = fs.readFileSync(path.join(root, 'www', 'styles.css'), 'utf-8');
 
 const dom = new JSDOM(html, {
   url: 'http://localhost/',
@@ -37,6 +39,8 @@ function check(name, cond, extra = '') {
 // eval and would run in Node scope, where `document` is undefined), then fire
 // DOMContentLoaded to trigger init().
 vm.runInContext(appJs, dom.getInternalVMContext());
+// The app gates on login: seed a signed-in session so init lands on home.
+window.localStorage.setItem('meta-vpn-logged-in', '1');
 document.dispatchEvent(new window.Event('DOMContentLoaded'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -118,6 +122,54 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.querySelector('[data-country="tr"]').dispatchEvent(new window.Event('click', { bubbles: true }));
   document.querySelector('[data-server="istanbul-01"]').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('selecting Istanbul updates home server name', document.getElementById('home-server-name').textContent.includes('استانبول'));
+
+  // 11. BUG 11 — icons bundled locally, no icon CDN at runtime
+  check('no Material Symbols CDN link in index.html (bug #11)',
+    !html.includes('Material+Symbols') && !html.includes('family=Material'));
+  const iconFont = fs.readFileSync(path.join(root, 'www', 'fonts', 'material-symbols-outlined.woff2'));
+  check('bundled icon font exists and is a small woff2 subset',
+    iconFont.length > 1000 && iconFont.length < 200000 && iconFont.slice(0, 4).toString() === 'wOF2',
+    `${iconFont.length} bytes`);
+  check('@font-face for Material Symbols with font-display: block',
+    css.includes('@font-face') && css.includes('font-display: block') && css.includes('fonts/material-symbols-outlined.woff2'));
+  check('.material-symbols-outlined class defined locally in styles.css',
+    css.includes('.material-symbols-outlined {'));
+
+  // 12. BUG 1 + BUG 3 — rings centered, horizontal scroll locked
+  const rings = document.getElementById('power-rings');
+  check('power rings are 3 centered ring divs', rings && rings.children.length === 3
+    && [...rings.children].every((d, i) => d.classList.contains(`mv-ring-${i + 1}`)));
+  check('overflow-x locked in styles.css', css.includes('overflow-x: hidden'));
+
+  // 13. BUG 6 + BUG 7 — disconnected title is dark in light mode; version is 1.0
+  const titleCls = document.getElementById('home-title').className;
+  check('disconnected title is not white-on-light (bug #6)', titleCls.includes('text-[#131e1a]'), `class: ${titleCls}`);
+  check('version reads ۱.۰ everywhere (bug #7)',
+    [...document.querySelectorAll('.mv-app-version')].every((el) => el.textContent === 'نسخه ۱.۰'));
+
+  // 14. WISH 4 — accent picker re-themes and persists
+  document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+  document.querySelector('[data-accent-btn="blue"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('accent picker sets data-accent=blue', document.documentElement.dataset.accent === 'blue');
+  check('accent persists in localStorage', window.localStorage.getItem('meta-vpn-accent') === 'blue');
+  document.querySelector('[data-accent-btn="mint"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('accent picker restores mint', document.documentElement.dataset.accent === 'mint');
+
+  // 15. WISH 5 — splash fades out; login flow works end to end
+  check('splash hides after launch', document.getElementById('splash').classList.contains('mv-splash-hide'));
+  document.querySelector('[data-nav="profile"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+  document.getElementById('logout-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('logout shows login screen and hides bottom nav',
+    document.getElementById('screen-login').classList.contains('active')
+    && document.getElementById('bottom-nav').classList.contains('hidden'));
+  document.getElementById('login-identity').value = '09123456789';
+  document.getElementById('login-send-code').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('send code advances to step 2', !document.getElementById('login-step-2').classList.contains('hidden'));
+  document.querySelectorAll('.login-code-digit').forEach((d, i) => { d.value = String((i + 1) % 10); });
+  document.getElementById('login-verify').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(1200);
+  check('code verify signs in and shows home', document.getElementById('screen-home').classList.contains('active')
+    && !document.getElementById('bottom-nav').classList.contains('hidden'));
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);
   process.exit(failures === 0 ? 0 : 1);

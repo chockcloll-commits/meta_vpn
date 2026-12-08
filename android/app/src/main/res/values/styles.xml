@@ -13,10 +13,22 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- BUG 2 — system bars follow the app theme (dark #0b1512 by default).
+             The SystemBars plugin repaints them at runtime when the theme
+             changes; these static values cover launch, before JS runs. -->
+        <item name="colorPrimaryDark">#0b1512</item>
+        <item name="android:statusBarColor">#0b1512</item>
+        <item name="android:navigationBarColor">#0b1512</item>
+        <item name="android:windowBackground">#0b1512</item>
     </style>
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="android:background">@drawable/splash</item>
+        <!-- Launch splash is mint, so the bars start mint for a seamless
+             launch; the plugin repaints them once the WebView is up. -->
+        <item name="android:statusBarColor">#2dbe8c</item>
+        <item name="android:navigationBarColor">#2dbe8c</item>
+        <item name="android:windowBackground">#2dbe8c</item>
     </style>
 </resources>
