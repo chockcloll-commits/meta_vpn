@@ -96,7 +96,7 @@ jobs:
           done
 
       - name: Build debug APK
-        run: cd android && gradle assembleDebug --stacktrace
+        run: cd android && ./gradlew assembleDebug --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
