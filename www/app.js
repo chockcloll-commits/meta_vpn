@@ -1069,7 +1069,7 @@ function applyTunnelStatus(st) {
     }
     return;
   }
-  if (st.remainingGb != null && state.profile) {
+  if (st.remainingGb != null && state.profile && !state.profile.is_unlimited) {
     state.profile.remaining_gb = st.remainingGb;
     if (state.profile.total_quota_gb != null) {
       state.profile.used_gb = Math.max(0, Math.round((state.profile.total_quota_gb - st.remainingGb) * 10000) / 10000);
@@ -1145,9 +1145,17 @@ function renderProfile() {
   if (initialEl) initialEl.textContent = guest ? 'م' : (identity.trim().charAt(0) || 'م');
   if (chip) chip.textContent = guest ? 'مهمان' : (p && p.plan_type ? p.plan_type : 'وارد شده‌اید');
   if (planText) {
+    // Unlimited plan (is_unlimited from the panel, or null quota/remaining
+    // from an older panel): show نامحدود — never a 0 GB cap or a false
+    // "used up" state. The usage box below («مصرف این دوره») still shows
+    // the real used GB, which is consumption, not a cap.
+    const unlimited = !!(p && (p.is_unlimited === true || (p.total_quota_gb == null && p.remaining_gb == null)));
     planText.textContent = guest
       ? 'هنوز اشتراکی ثبت نشده است'
-      : (p ? `${p.plan_type || ''} — ${faNum(p.remaining_gb ?? 0)} گیگابایت، ${faNum(p.remaining_days ?? 0)} روز مانده` : 'اشتراک شما پس از اتصال به سرور متا فعال می‌شود');
+      : (p ? (unlimited
+        ? `${p.plan_type || ''} — نامحدود، ${faNum(p.remaining_days ?? 0)} روز مانده`
+        : `${p.plan_type || ''} — ${faNum(p.remaining_gb ?? 0)} گیگابایت، ${faNum(p.remaining_days ?? 0)} روز مانده`)
+      : 'اشتراک شما پس از اتصال به سرور متا فعال می‌شود');
   }
   if (usageEl) usageEl.textContent = guest ? '—' : `${faNum(p ? (p.used_gb ?? 0) : 0)} گیگابایت`;
   if (devicesEl) {

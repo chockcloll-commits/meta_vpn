@@ -23,6 +23,12 @@ const MOCK_USER = {
   total_quota_gb: 10, remaining_days: 30, total_days: 30,
   max_devices: 1, active_devices: 1, expiry_date: '2027-01-07 20:50:31',
 };
+const MOCK_USER_UNLIMITED = {
+  username: 'unlim_test', plan_type: 'STARTER', remaining_gb: null, used_gb: 3.5,
+  total_quota_gb: null, remaining_days: 30, total_days: 30,
+  max_devices: 1, active_devices: 1, expiry_date: '2027-01-07 20:50:31',
+  is_unlimited: true,
+};
 const MOCK_SERVERS = {
   status: 200,
   message: 'سرورها با موفقیت دریافت شدند',
@@ -92,6 +98,7 @@ function mockFetch(url, opts = {}) {
   }
   if (path === '/auth/user' && method === 'GET') {
     if (auth === 'Bearer mock-token') return Promise.resolve(resp(200, { status: 200, auth_user: MOCK_USER }));
+    if (auth === 'Bearer mock-token-unlimited') return Promise.resolve(resp(200, { status: 200, auth_user: MOCK_USER_UNLIMITED }));
     if (auth === 'Bearer mock-token-meta') return Promise.resolve(resp(200, { status: 200, auth_user: { ...MOCK_USER, username: 'test_meta' } }));
     return Promise.resolve(resp(401, { status: 401, message: 'توکن ارسال نشده است', code: 'auth_required' }));
   }
@@ -877,6 +884,55 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('tunnel: VPN-permission rejection stays disconnected with an honest toast',
     doc5.getElementById('home-title').textContent === 'غیرفعال'
     && doc5.getElementById('toast-message').textContent.includes('اجازهٔ VPN'));
+  mockFetch.connectInfo = null;
+
+  // 24. Unlimited plans — the panel returns is_unlimited + null GB caps;
+  // the app must show نامحدود (never a 0 GB cap or "used up"), keep showing
+  // the real used GB under «مصرف این دوره», and connect normally (no quota
+  // gate). A native status with remainingGb null must not overwrite it.
+  mockFetch.connectInfo = 'MOCK-ENCRYPTED-INFO';
+  const dom6 = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(window6) {
+      window6.tailwind = { config: {} };
+      window6.fetch = mockFetch;
+      window6.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          MetaVpn: {
+            connect: async () => ({ state: 'connected' }),
+            disconnect: async () => ({ state: 'disconnected' }),
+            getStatus: async () => ({
+              state: 'connected', uplinkTotal: 0, downlinkTotal: 0,
+              uplinkRate: 0, downlinkRate: 0, error: null, remainingGb: null,
+            }),
+            setOptions: async () => ({}),
+            addListener: () => ({ remove: () => {} }),
+          },
+        },
+      };
+    },
+  });
+  const win6 = dom6.window; const doc6 = win6.document;
+  vm.runInContext(appJs, dom6.getInternalVMContext());
+  win6.localStorage.setItem('meta-vpn-token', 'mock-token-unlimited');
+  win6.localStorage.setItem('meta-vpn-identity', 'unlim_test');
+  doc6.dispatchEvent(new win6.Event('DOMContentLoaded'));
+  await sleep(100);
+  check('unlimited: plan line shows نامحدود, not a GB cap',
+    doc6.getElementById('profile-plan-text').textContent.includes('نامحدود')
+    && !doc6.getElementById('profile-plan-text').textContent.includes('گیگابایت'));
+  check('unlimited: usage box still shows the real used GB (consumption)',
+    doc6.getElementById('profile-usage').textContent.includes('۳.۵'));
+  doc6.getElementById('power-btn').dispatchEvent(new win6.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('unlimited: power tap connects (no quota gate in the app)',
+    doc6.getElementById('home-title').textContent === 'متصل');
+  await sleep(1100);
+  check('unlimited: native null remainingGb never overwrites نامحدود',
+    doc6.getElementById('profile-plan-text').textContent.includes('نامحدود')
+    && doc6.getElementById('home-timer').textContent === '۰۰:۰۰:۰۱');
   mockFetch.connectInfo = null;
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);

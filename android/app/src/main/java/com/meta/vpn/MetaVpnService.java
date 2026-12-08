@@ -1299,6 +1299,20 @@ public class MetaVpnService extends VpnService
      * token is dead) but the pending bytes are kept for the next connect
      * with a fresh token.
      */
+    /**
+     * Remaining GB to report to the UI from a /profile/set-usage auth_user.
+     * Returns null for unlimited plans (is_unlimited) or when the panel sent
+     * no number — the app shows نامحدود. A metered user with 0 GB left
+     * returns 0.0 (a real value, distinct from unlimited null).
+     * Pure org.json — unit-tested on the host JVM (MetaVpnServiceTest).
+     */
+    static Double parseRemainingGb(JSONObject authUser) {
+        if (authUser == null) return null;
+        if (authUser.optBoolean("is_unlimited", false)) return null;
+        double remaining = authUser.optDouble("remaining_gb", Double.NaN);
+        return Double.isNaN(remaining) ? null : remaining;
+    }
+
     private void reportUsageOnce() {
         if (currentParams == null || currentParams.token == null || currentParams.token.isEmpty()) {
             return;
@@ -1323,8 +1337,16 @@ public class MetaVpnService extends VpnService
             pendingDown = 0;
             JSONObject authUser = response != null ? response.optJSONObject("auth_user") : null;
             if (authUser != null) {
-                double remaining = authUser.optDouble("remaining_gb", Double.NaN);
-                if (!Double.isNaN(remaining)) {
+                // Unlimited plans report remaining_gb null (never 0) — the
+                // app shows نامحدود. A null here also clears a stale metered
+                // value if the user switched to unlimited mid-process.
+                Double remaining = parseRemainingGb(authUser);
+                if (remaining == null) {
+                    if (sRemainingGb != null) {
+                        sRemainingGb = null;
+                        broadcastStatus();
+                    }
+                } else if (!remaining.equals(sRemainingGb)) {
                     sRemainingGb = remaining;
                     broadcastStatus();
                 }
