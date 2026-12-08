@@ -4,36 +4,89 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Meta VPN</title>
-<!-- BUG 14 — text fonts are bundled locally in www/fonts (Vazirmatn + Plus
-     Jakarta Sans, @font-face in styles.css); no Google Fonts CDN at runtime,
-     so first launch never waits on the network for fonts. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
 <!-- BUG 11 — the Material Symbols icon font is bundled locally (www/fonts);
      no Google Fonts icon CDN is loaded, so icons render offline from first launch. -->
-<!-- BUG 14 — Tailwind is precompiled: config lives in tailwind.config.js,
-     CSS is built by `npm run build:css` into www/tailwind.css (git-ignored;
-     CI builds it before `cap sync`). No Play CDN at runtime. -->
-<link rel="stylesheet" href="tailwind.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+/* Design tokens from the Stitch export (DESIGN.md), bound to CSS variables so
+   the same token classes work in both light and dark themes. */
+tailwind.config = {
+  darkMode: "class",
+  theme: {
+    extend: {
+      colors: {
+        "surface": "var(--mv-surface)", "surface-dim": "var(--mv-surface-dim)",
+        "surface-bright": "var(--mv-surface-bright)",
+        "surface-container-lowest": "var(--mv-surface-lowest)",
+        "surface-container-low": "var(--mv-surface-low)",
+        "surface-container": "var(--mv-surface-container)",
+        "surface-container-high": "var(--mv-surface-high)",
+        "surface-container-highest": "var(--mv-surface-highest)",
+        "on-surface": "var(--mv-on-surface)", "on-surface-variant": "var(--mv-on-surface-variant)",
+        "inverse-surface": "var(--mv-inverse-surface)", "inverse-on-surface": "var(--mv-inverse-on-surface)",
+        "outline": "var(--mv-outline)", "outline-variant": "var(--mv-outline-variant)",
+        "surface-tint": "var(--mv-surface-tint)",
+        "primary": "var(--mv-primary)", "on-primary": "var(--mv-on-primary)",
+        "primary-container": "var(--mv-primary-container)", "on-primary-container": "var(--mv-on-primary-container)",
+        "inverse-primary": "var(--mv-inverse-primary)",
+        "secondary": "var(--mv-secondary)", "on-secondary": "var(--mv-on-secondary)",
+        "secondary-container": "var(--mv-secondary-container)", "on-secondary-container": "var(--mv-on-secondary-container)",
+        "tertiary": "var(--mv-tertiary)", "on-tertiary": "var(--mv-on-tertiary)",
+        "tertiary-container": "var(--mv-tertiary-container)", "on-tertiary-container": "var(--mv-on-tertiary-container)",
+        "error": "var(--mv-error)", "on-error": "var(--mv-on-error)",
+        "error-container": "var(--mv-error-container)", "on-error-container": "var(--mv-on-error-container)",
+        "primary-fixed": "var(--mv-primary-fixed)", "primary-fixed-dim": "var(--mv-primary-fixed-dim)",
+        "on-primary-fixed": "var(--mv-on-primary-fixed)", "on-primary-fixed-variant": "var(--mv-on-primary-fixed-variant)",
+        "secondary-fixed": "var(--mv-secondary-fixed)", "secondary-fixed-dim": "var(--mv-secondary-fixed-dim)",
+        "on-secondary-fixed": "var(--mv-on-secondary-fixed)", "on-secondary-fixed-variant": "var(--mv-on-secondary-fixed-variant)",
+        "tertiary-fixed": "var(--mv-tertiary-fixed)", "tertiary-fixed-dim": "var(--mv-tertiary-fixed-dim)",
+        "on-tertiary-fixed": "var(--mv-on-tertiary-fixed)", "on-tertiary-fixed-variant": "var(--mv-on-tertiary-fixed-variant)",
+        "background": "var(--mv-background)", "on-background": "var(--mv-on-background)",
+        "surface-variant": "var(--mv-surface-variant)"
+      },
+      borderRadius: { "DEFAULT": "0.25rem", "lg": "0.5rem", "xl": "0.75rem", "full": "9999px" },
+      spacing: { "margin": "1.25rem", "space-xs": "0.25rem", "space-md": "0.75rem", "space-xl": "2rem", "space-sm": "0.5rem", "space-lg": "1.25rem", "gutter": "1rem" },
+      fontFamily: {
+        "display-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "label-sm": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "label-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "headline-lg-mobile": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "label-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "body-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "headline-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "headline-lg": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "body-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"],
+        "title-md": ["Vazirmatn", "Plus Jakarta Sans", "sans-serif"]
+      },
+      fontSize: {
+        "display-lg": ["40px", { "lineHeight": "52px", "fontWeight": "700" }],
+        "label-sm": ["10px", { "lineHeight": "14px", "fontWeight": "500" }],
+        "label-lg": ["13px", { "lineHeight": "18px", "fontWeight": "600" }],
+        "headline-lg-mobile": ["24px", { "lineHeight": "34px", "fontWeight": "600" }],
+        "label-md": ["12px", { "lineHeight": "16px", "fontWeight": "500" }],
+        "body-lg": ["16px", { "lineHeight": "26px", "fontWeight": "400" }],
+        "headline-md": ["20px", { "lineHeight": "30px", "fontWeight": "600" }],
+        "headline-lg": ["30px", { "lineHeight": "40px", "fontWeight": "700" }],
+        "body-md": ["14px", { "lineHeight": "22px", "fontWeight": "400" }],
+        "title-md": ["17px", { "lineHeight": "26px", "fontWeight": "600" }]
+      }
+    }
+  }
+};
+</script>
+<link rel="stylesheet" href="styles.css">
 <style>
 /* Theme tokens: light values from the Stitch export; dark values from DESIGN.md. */
 :root {
-  /* Surfaces + neutrals derive from --mv-primary-container (the accent), so
-     the whole theme re-tints when the user picks another color. Mint default
-     is visually unchanged; each accent block only overrides the accent vars. */
-  --mv-surface: color-mix(in srgb, var(--mv-primary-container) 7%, #ffffff);
-  --mv-surface-dim: color-mix(in srgb, var(--mv-primary-container) 16%, #ffffff);
-  --mv-surface-bright: color-mix(in srgb, var(--mv-primary-container) 7%, #ffffff);
-  --mv-surface-lowest: #ffffff;
-  --mv-surface-low: color-mix(in srgb, var(--mv-primary-container) 10%, #ffffff);
-  --mv-surface-container: color-mix(in srgb, var(--mv-primary-container) 13%, #ffffff);
-  --mv-surface-high: color-mix(in srgb, var(--mv-primary-container) 18%, #ffffff);
-  --mv-surface-highest: color-mix(in srgb, var(--mv-primary-container) 22%, #ffffff);
-  --mv-on-surface: color-mix(in srgb, var(--mv-primary-container) 12%, #131e1a);
-  --mv-on-surface-variant: color-mix(in srgb, var(--mv-primary-container) 28%, #3d4a42);
-  --mv-inverse-surface: color-mix(in srgb, var(--mv-primary-container) 32%, #28332f);
-  --mv-inverse-on-surface: color-mix(in srgb, var(--mv-primary-container) 8%, #e7f4ed);
-  --mv-outline: color-mix(in srgb, var(--mv-primary-container) 38%, #6c7a72);
-  --mv-outline-variant: color-mix(in srgb, var(--mv-primary-container) 32%, #bbcac0);
-  --mv-surface-tint: var(--mv-primary);
+  --mv-surface: #f0fcf6; --mv-surface-dim: #d0ddd7; --mv-surface-bright: #f0fcf6;
+  --mv-surface-lowest: #ffffff; --mv-surface-low: #eaf7f0; --mv-surface-container: #e4f1ea;
+  --mv-surface-high: #dfebe5; --mv-surface-highest: #d9e5df;
+  --mv-on-surface: #131e1a; --mv-on-surface-variant: #3d4a42;
+  --mv-inverse-surface: #28332f; --mv-inverse-on-surface: #e7f4ed;
+  --mv-outline: #6c7a72; --mv-outline-variant: #bbcac0; --mv-surface-tint: #006c4c;
   --mv-primary: #006c4c; --mv-on-primary: #ffffff;
   --mv-primary-container: #2dbe8c; --mv-on-primary-container: #004731;
   --mv-inverse-primary: #56dda9;
@@ -49,26 +102,15 @@
   --mv-on-secondary-fixed: #002117; --mv-on-secondary-fixed-variant: #00513d;
   --mv-tertiary-fixed: #ffdeae; --mv-tertiary-fixed-dim: #fdba45;
   --mv-on-tertiary-fixed: #281900; --mv-on-tertiary-fixed-variant: #604100;
-  --mv-background: color-mix(in srgb, var(--mv-primary-container) 7%, #ffffff);
-  --mv-on-background: color-mix(in srgb, var(--mv-primary-container) 12%, #131e1a);
-  --mv-surface-variant: color-mix(in srgb, var(--mv-primary-container) 22%, #ffffff);
+  --mv-background: #f0fcf6; --mv-on-background: #131e1a; --mv-surface-variant: #d9e5df;
 }
 .dark {
-  --mv-surface: color-mix(in srgb, var(--mv-primary-container) 12%, #0b0f0d);
-  --mv-surface-dim: color-mix(in srgb, var(--mv-primary-container) 7%, #070b09);
-  --mv-surface-bright: color-mix(in srgb, var(--mv-primary-container) 18%, #0b0f0d);
-  --mv-surface-lowest: color-mix(in srgb, var(--mv-primary-container) 18%, #0b0f0d);
-  --mv-surface-low: color-mix(in srgb, var(--mv-primary-container) 18%, #0b0f0d);
-  --mv-surface-container: color-mix(in srgb, var(--mv-primary-container) 24%, #0b0f0d);
-  --mv-surface-high: color-mix(in srgb, var(--mv-primary-container) 30%, #0b0f0d);
-  --mv-surface-highest: color-mix(in srgb, var(--mv-primary-container) 36%, #0b0f0d);
-  --mv-on-surface: color-mix(in srgb, var(--mv-primary-container) 10%, #e1ebe7);
-  --mv-on-surface-variant: color-mix(in srgb, var(--mv-primary-container) 22%, #8b9e97);
-  --mv-inverse-surface: color-mix(in srgb, var(--mv-primary-container) 8%, #e7f4ed);
-  --mv-inverse-on-surface: color-mix(in srgb, var(--mv-primary-container) 28%, #28332f);
-  --mv-outline: color-mix(in srgb, var(--mv-primary-container) 32%, #5a6e67);
-  --mv-outline-variant: color-mix(in srgb, var(--mv-primary-container) 30%, #1a2420);
-  --mv-surface-tint: var(--mv-primary);
+  --mv-surface: #0f1715; --mv-surface-dim: #0b1512; --mv-surface-bright: #172421;
+  --mv-surface-lowest: #172421; --mv-surface-low: #172421; --mv-surface-container: #1d2f2a;
+  --mv-surface-high: #223731; --mv-surface-highest: #28382f;
+  --mv-on-surface: #e1ebe7; --mv-on-surface-variant: #8b9e97;
+  --mv-inverse-surface: #e7f4ed; --mv-inverse-on-surface: #28332f;
+  --mv-outline: #5a6e67; --mv-outline-variant: #223731; --mv-surface-tint: #5fd6ae;
   --mv-primary: #5fd6ae; --mv-on-primary: #0f1715;
   --mv-primary-container: #2dbe8c; --mv-on-primary-container: #e7f4ed;
   --mv-inverse-primary: #006c4c;
@@ -84,65 +126,62 @@
   --mv-on-secondary-fixed: #002117; --mv-on-secondary-fixed-variant: #a7f3d0;
   --mv-tertiary-fixed: #ffdeae; --mv-tertiary-fixed-dim: #fdba45;
   --mv-on-tertiary-fixed: #281900; --mv-on-tertiary-fixed-variant: #ffdeae;
-  --mv-background: color-mix(in srgb, var(--mv-primary-container) 12%, #0b0f0d);
-  --mv-on-background: color-mix(in srgb, var(--mv-primary-container) 10%, #e1ebe7);
-  --mv-surface-variant: color-mix(in srgb, var(--mv-primary-container) 30%, #0b0f0d);
+  --mv-background: #0f1715; --mv-on-background: #e1ebe7; --mv-surface-variant: #223731;
 }
 html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font-headline-md, .font-title-md, .font-body-lg, .font-body-md, .font-label-lg, .font-label-md, .font-label-sm {
   font-family: "Vazirmatn", "Plus Jakarta Sans", sans-serif !important;
 }
 </style>
 </head>
-<body class="bg-surface dark:bg-surface-dim text-on-surface dark:text-slate-100 font-body-md text-body-md antialiased select-none">
+<body class="bg-[#f0fcf6] dark:bg-[#0b1512] text-[#131e1a] dark:text-slate-100 font-body-md text-body-md flex flex-col min-h-screen antialiased select-none">
 
 <!-- ================= SPLASH (WISH 5) ================= -->
 <div id="splash" role="status" aria-label="Meta VPN">
   <div class="relative flex items-center justify-center">
-    <span class="mv-splash-glow"></span>
     <span class="mv-splash-ring"></span>
-    <span class="mv-splash-ring" style="animation-delay: 0.7s"></span>
-    <svg viewBox="0 0 48 48" class="mv-splash-logo w-24 h-24 relative" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-splash" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-splash)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+    <span class="mv-splash-ring" style="animation-delay: 0.6s"></span>
+    <svg viewBox="0 0 24 24" class="mv-splash-logo w-24 h-24" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="#ffffff"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" style="stroke: var(--mv-primary-container)" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </div>
-  <div class="mv-splash-text text-center">
-    <div class="mv-splash-title font-headline-md">Meta VPN</div>
-    <div class="mv-splash-sub">اینترنت آزاد، امن و پرسرعت</div>
+  <div class="text-center">
+    <div class="font-headline-md text-[28px] font-bold tracking-tight leading-none">Meta VPN</div>
+    <div class="text-[13px] text-white/80 mt-2">اینترنت آزاد، امن و پرسرعت</div>
   </div>
-  <div class="mv-splash-dots flex items-center gap-1.5">
+  <div class="flex items-center gap-1.5 mt-2">
     <span class="mv-splash-dot"></span><span class="mv-splash-dot"></span><span class="mv-splash-dot"></span>
   </div>
 </div>
 
 <!-- ================= LOGIN (WISH 5 — UI only; no Meta backend exists yet,
      so the flow is simulated and will be wired to the real backend later) ================= -->
-<section id="screen-login" class="screen min-h-screen">
-  <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-surface dark:bg-surface-dim">
+<section id="screen-login" class="screen flex-col min-h-screen">
+  <main class="flex-1 flex flex-col w-full max-w-md mx-auto px-6 pt-14 pb-10 bg-[#f0fcf6] dark:bg-[#0b1512]">
     <div class="flex flex-col items-center text-center">
       <div class="relative flex items-center justify-center w-24 h-24">
         <span class="absolute w-24 h-24 rounded-full bg-[var(--mv-primary-container)]/15"></span>
         <span class="absolute w-[76px] h-[76px] rounded-full bg-[var(--mv-primary-container)]/15"></span>
-        <svg viewBox="0 0 48 48" class="w-16 h-16 mv-logo relative" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-login" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-login)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+        <svg viewBox="0 0 24 24" class="w-16 h-16 mv-logo relative" role="img" aria-label="Meta VPN"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </div>
-      <h1 class="font-headline-md text-[26px] font-bold text-on-surface dark:text-white mt-4">Meta VPN</h1>
-      <p class="font-body-md text-[13px] text-on-surface-variant dark:text-slate-400 mt-1.5">اینترنت آزاد، امن و پرسرعت — در یک لمس</p>
+      <h1 class="font-headline-md text-[26px] font-bold text-[#131e1a] dark:text-white mt-4">Meta VPN</h1>
+      <p class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400 mt-1.5">اینترنت آزاد، امن و پرسرعت — در یک لمس</p>
     </div>
 
     <div class="flex flex-col gap-4 mt-10">
       <!-- Step 1: identity -->
       <div id="login-step-1" class="flex flex-col gap-4">
         <div class="flex flex-col gap-1.5">
-          <label for="login-identity" class="font-label-md text-[13px] font-semibold text-on-surface dark:text-white">شماره موبایل یا ایمیل</label>
-          <input id="login-identity" type="text" inputmode="text" autocomplete="username" placeholder="۰۹۱۲۳۴۵۶۷۸۹ یا you@email.com" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white placeholder:text-outline dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
-          <span class="font-label-sm text-[11px] text-outline dark:text-slate-400">کد ورود برای شما ارسال می‌شود</span>
+          <label for="login-identity" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">شماره موبایل یا ایمیل</label>
+          <input id="login-identity" type="text" inputmode="text" autocomplete="username" placeholder="۰۹۱۲۳۴۵۶۷۸۹ یا you@email.com" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+          <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-400">کد ورود برای شما ارسال می‌شود</span>
         </div>
         <button id="login-send-code" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_rgba(45,190,140,0.3)]">دریافت کد ورود</button>
-        <div class="flex items-center gap-3 text-outline dark:text-slate-500">
-          <span class="flex-1 h-px bg-outline-variant/50 dark:bg-white/[0.08]"></span>
+        <div class="flex items-center gap-3 text-[#6c7a72] dark:text-slate-500">
+          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
           <span class="font-label-sm text-[11px]">یا</span>
-          <span class="flex-1 h-px bg-outline-variant/50 dark:bg-white/[0.08]"></span>
+          <span class="flex-1 h-px bg-[#bbcac0]/50 dark:bg-white/[0.08]"></span>
         </div>
-        <button id="login-password-toggle" type="button" class="w-full h-12 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white font-semibold text-[14px] active:scale-[0.99] transition-all">ورود با رمز عبور</button>
+        <button id="login-password-toggle" type="button" class="w-full h-12 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white font-semibold text-[14px] active:scale-[0.99] transition-all">ورود با رمز عبور</button>
         <div id="login-password-block" class="hidden flex-col gap-3">
-          <input id="login-password" type="password" autocomplete="current-password" placeholder="رمز عبور" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white placeholder:text-outline dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="رمز عبور" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
           <button id="login-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">ورود</button>
         </div>
         <button id="login-guest" type="button" class="w-full text-center font-label-md text-[13px] text-[var(--mv-primary)] font-semibold py-1">ادامه بدون ورود (مهمان)</button>
@@ -151,65 +190,65 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <!-- Step 2: verification code -->
       <div id="login-step-2" class="hidden flex-col gap-4">
         <div class="flex flex-col gap-1.5 text-center">
-          <span class="font-title-md text-[16px] font-bold text-on-surface dark:text-white">کد تایید را وارد کنید</span>
-          <span id="login-code-target" class="font-body-md text-[13px] text-on-surface-variant dark:text-slate-400" dir="ltr"></span>
+          <span class="font-title-md text-[16px] font-bold text-[#131e1a] dark:text-white">کد تایید را وارد کنید</span>
+          <span id="login-code-target" class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400" dir="ltr"></span>
         </div>
         <div class="flex items-center justify-center gap-2.5" dir="ltr">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
-          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-outline-variant/60 dark:border-white/[0.12] text-on-surface dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
+          <input class="login-code-digit w-12 h-14 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white focus:outline-none transition-all" type="text" inputmode="numeric" maxlength="1">
         </div>
         <button id="login-verify" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all">تأیید و ورود</button>
         <div class="flex items-center justify-between">
           <button id="login-resend" type="button" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold">ارسال مجدد کد</button>
-          <button id="login-back" type="button" class="font-label-md text-[12px] text-outline dark:text-slate-400 font-medium">تغییر شماره / ایمیل</button>
+          <button id="login-back" type="button" class="font-label-md text-[12px] text-[#6c7a72] dark:text-slate-400 font-medium">تغییر شماره / ایمیل</button>
         </div>
       </div>
     </div>
 
     <div class="mt-auto pt-10 flex flex-col items-center gap-1.5">
-      <span class="font-label-sm text-[11px] text-outline dark:text-slate-500">ورود واقعی با اتصال به سرور متا به‌زودی فعال می‌شود</span>
-      <span class="mv-app-version font-label-sm text-[11px] text-outline dark:text-slate-500">نسخه ۱.۰</span>
+      <span class="font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">ورود واقعی با اتصال به سرور متا به‌زودی فعال می‌شود</span>
+      <span class="mv-app-version font-label-sm text-[11px] text-[#6c7a72] dark:text-slate-500">نسخه ۱.۰</span>
     </div>
   </main>
 </section>
 
 <!-- ================= HOME ================= -->
-<section id="screen-home" class="screen active min-h-screen">
-  <header class="fixed top-0 w-full z-50 pt-safe bg-surface/80 dark:bg-surface-dim/80 backdrop-blur-xl border-b border-outline-variant/40 dark:border-white/[0.06]">
+<section id="screen-home" class="screen active flex-col min-h-screen">
+  <header class="fixed top-0 w-full z-50 pt-safe bg-[#f0fcf6]/80 dark:bg-[#0b1512]/80 backdrop-blur-xl border-b border-[#bbcac0]/40 dark:border-white/[0.06]">
     <div class="h-16 px-5 flex items-center justify-between">
-      <button data-nav="profile" aria-label="حساب کاربری" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-outline-variant/50 dark:border-white/[0.08] flex items-center justify-center text-on-surface-variant dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+      <button data-nav="profile" aria-label="حساب کاربری" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-[#e4f1ea] dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
         <span class="material-symbols-outlined text-[20px]">person</span>
       </button>
       <div class="flex items-center gap-2">
-        <svg viewBox="0 0 48 48" class="w-5 h-5 shrink-0 text-[var(--mv-primary)]" role="img" aria-label="Meta VPN"><defs><linearGradient id="mv-m-grad-home" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-home)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+        <span class="material-symbols-outlined text-[var(--mv-primary)] text-[20px]">shield</span>
         <!-- FIX: header was "Home" in English in the Stitch export -->
-        <h1 class="font-title-md text-[17px] font-semibold text-on-surface dark:text-white tracking-wide">صفحه اصلی</h1>
+        <h1 class="font-title-md text-[17px] font-semibold text-[#131e1a] dark:text-white tracking-wide">صفحه اصلی</h1>
       </div>
-      <button data-nav="settings" aria-label="تنظیمات شبکه" class="w-10 h-10 flex items-center justify-center rounded-xl bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-outline-variant/50 dark:border-white/[0.08] text-on-surface-variant dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+      <button data-nav="settings" aria-label="تنظیمات شبکه" class="w-10 h-10 flex items-center justify-center rounded-xl bg-white dark:bg-white/[0.05] hover:bg-[#e4f1ea] dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
         <span class="material-symbols-outlined text-[20px]">tune</span>
       </button>
     </div>
   </header>
 
-  <main class="flex-1 flex flex-col relative w-full pb-28 px-5 bg-surface dark:bg-surface-dim pt-20 justify-between max-w-md mx-auto">
+  <main class="flex-1 flex flex-col relative w-full pb-28 px-5 bg-[#f0fcf6] dark:bg-[#0b1512] pt-20 justify-between max-w-md mx-auto">
     <div class="flex flex-col w-full items-center justify-between flex-1 py-4">
       <div class="flex flex-col items-center gap-3 pt-2">
-        <div id="home-pill" class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white dark:bg-white/[0.04] border border-outline-variant/50 dark:border-white/[0.08] shadow-sm dark:shadow-none backdrop-blur-md">
+        <div id="home-pill" class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white dark:bg-white/[0.04] border border-[#bbcac0]/50 dark:border-white/[0.08] shadow-sm dark:shadow-none backdrop-blur-md">
           <span id="home-pill-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
-          <span id="home-pill-text" class="font-label-md text-[13px] text-on-surface-variant dark:text-slate-300 font-medium">آماده اتصال</span>
-          <span class="text-outline-variant dark:text-white/20 text-xs">•</span>
-          <div class="flex items-center gap-1 text-outline dark:text-slate-400">
+          <span id="home-pill-text" class="font-label-md text-[13px] text-[#3d4a42] dark:text-slate-300 font-medium">آماده اتصال</span>
+          <span class="text-[#bbcac0] dark:text-white/20 text-xs">•</span>
+          <div class="flex items-center gap-1 text-[#6c7a72] dark:text-slate-400">
             <span class="material-symbols-outlined text-[14px]">schedule</span>
             <span id="home-timer" class="font-label-md text-[12px] tracking-wider" dir="ltr">۰۰:۰۰:۰۰</span>
           </div>
         </div>
         <div class="text-center">
-          <h2 id="home-title" class="font-headline-md text-[22px] text-on-surface dark:text-white font-bold">غیرفعال</h2>
-          <p id="home-subtitle" class="font-body-md text-[13px] text-on-surface-variant dark:text-slate-400 mt-1"></p>
+          <h2 id="home-title" class="font-headline-md text-[22px] text-[#131e1a] dark:text-white font-bold">غیرفعال</h2>
+          <p id="home-subtitle" class="font-body-md text-[13px] text-[#3d4a42] dark:text-slate-400 mt-1"></p>
         </div>
       </div>
 
@@ -223,28 +262,28 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <div class="relative flex items-center justify-center">
           <div id="power-arc" class="mv-arc absolute -inset-1.5 rounded-full pointer-events-none hidden"></div>
           <button id="power-btn" aria-label="شروع اتصال" class="mv-btn-disconnected relative z-10 w-36 h-36 rounded-full active:scale-95 transition-all duration-300 flex flex-col items-center justify-center cursor-pointer group">
-            <span class="w-20 h-20 rounded-full bg-surface dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
-              <span id="power-icon" class="material-symbols-outlined text-[44px] text-outline dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200">power_settings_new</span>
+            <span class="w-20 h-20 rounded-full bg-[#f0fcf6] dark:bg-white/[0.03] border border-[var(--mv-primary)]/25 dark:border-white/[0.06] flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+              <span id="power-icon" class="material-symbols-outlined text-[44px] text-[#6c7a72] dark:text-slate-400 group-hover:text-[var(--mv-primary)] transition-colors duration-200">power_settings_new</span>
             </span>
-            <span id="power-label" class="text-[11px] font-medium text-outline dark:text-slate-400 mt-1 group-hover:text-on-surface-variant dark:group-hover:text-slate-200">لمس برای اتصال</span>
+            <span id="power-label" class="text-[11px] font-medium text-[#6c7a72] dark:text-slate-400 mt-1 group-hover:text-[#3d4a42] dark:group-hover:text-slate-200">لمس برای اتصال</span>
           </button>
         </div>
       </div>
 
       <div class="w-full flex flex-col gap-2.5 pb-2">
         <div class="flex items-center justify-between px-1">
-          <span class="font-label-md text-[12px] text-on-surface-variant dark:text-slate-400 font-medium">موقعیت سرور انتخابی</span>
+          <span class="font-label-md text-[12px] text-[#3d4a42] dark:text-slate-400 font-medium">موقعیت سرور انتخابی</span>
           <div class="flex items-center gap-1 text-[var(--mv-primary)]">
             <span class="w-1.5 h-1.5 rounded-full bg-[var(--mv-primary)] animate-pulse"></span>
             <span class="font-label-sm text-[11px] font-medium">هوشمند (کمترین تأخیر)</span>
           </div>
         </div>
-        <button id="home-server-card" class="w-full bg-white dark:bg-surface/90 hover:bg-surface-low dark:hover:bg-surface-container border border-outline-variant/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
+        <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-[#eaf7f0] dark:hover:bg-[#152520] border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
           <span class="flex items-center gap-3 min-w-0">
-            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-surface-container to-surface-highest dark:from-[var(--mv-primary-container)]/25 dark:to-surface-high border border-outline-variant/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
+            <span id="home-server-code" class="relative w-11 h-11 rounded-xl bg-gradient-to-br from-[#e4f1ea] to-[#d9e5df] dark:from-[var(--mv-primary-container)]/25 dark:to-slate-800/40 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center shrink-0 text-[var(--mv-primary)] font-bold text-sm tracking-wider">DE</span>
             <span class="flex flex-col text-right truncate">
-              <span id="home-server-name" class="font-title-md text-[15px] text-on-surface dark:text-white font-semibold truncate">آلمان – فرانکفورت</span>
-              <span class="font-label-sm text-[11px] text-on-surface-variant dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
+              <span id="home-server-name" class="font-title-md text-[15px] text-[#131e1a] dark:text-white font-semibold truncate">آلمان – فرانکفورت</span>
+              <span class="font-label-sm text-[11px] text-[#3d4a42] dark:text-slate-400 truncate mt-0.5">تونل مستقیم ابری • پایداری ۹۹.۹٪</span>
             </span>
           </span>
           <span class="flex items-center gap-2.5 shrink-0">
@@ -252,7 +291,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
               <span class="material-symbols-outlined text-[13px] text-[var(--mv-primary)]">network_ping</span>
               <span id="home-server-ping" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold" dir="ltr">۳۸ ms</span>
             </span>
-            <span class="material-symbols-outlined text-outline dark:text-slate-400 text-[18px]">chevron_left</span>
+            <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[18px]">chevron_left</span>
           </span>
         </button>
       </div>
@@ -261,14 +300,14 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </section>
 
 <!-- ================= SERVERS (rebuilt — the Stitch render had overlapping cards and clipped text) ================= -->
-<section id="screen-servers" class="screen min-h-screen">
+<section id="screen-servers" class="screen flex-col min-h-screen">
   <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <!-- FIX: the Stitch server list showed a broken "img" placeholder here.
-             Replaced with a proper inline Meta wordmark (M mark + Meta). -->
+             Replaced with a proper inline Meta wordmark (shield + Meta). -->
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-servers" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-servers)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">سرورها</span>
@@ -355,12 +394,12 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </section>
 
 <!-- ================= SETTINGS ================= -->
-<section id="screen-settings" class="screen min-h-screen">
+<section id="screen-settings" class="screen flex-col min-h-screen">
   <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-settings" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-settings)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Home" in English in the Stitch export -->
@@ -564,12 +603,12 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </section>
 
 <!-- ================= PROFILE ================= -->
-<section id="screen-profile" class="screen min-h-screen">
+<section id="screen-profile" class="screen flex-col min-h-screen">
   <header class="fixed top-0 w-full z-50 bg-surface/85 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
     <div class="h-16 px-5 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-2" aria-label="Meta VPN">
-          <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-profile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-profile)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+          <svg viewBox="0 0 24 24" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><path d="M12 2l8 3v6c0 5-3.5 9.4-8 11-4.5-1.6-8-6-8-11V5l8-3z" fill="currentColor"/><path d="M8.3 12.2l2.5 2.5 4.9-5.2" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="flex flex-col">
             <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
             <!-- FIX: this subtitle said "Profile" in English in the Stitch export -->
@@ -726,20 +765,20 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
 <!-- ================= BOTTOM NAV ================= -->
 <nav id="bottom-nav" class="fixed bottom-0 w-full z-50 pb-safe px-5 pointer-events-none">
-  <div class="pointer-events-auto mx-auto mb-3 max-w-md h-16 rounded-2xl bg-white/90 dark:bg-surface/85 backdrop-blur-2xl border border-outline-variant/60 dark:border-white/[0.08] shadow-[0_8px_32px_rgba(19,30,26,0.08)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex items-center justify-around px-2">
+  <div class="pointer-events-auto mx-auto mb-3 max-w-md h-16 rounded-2xl bg-white/90 dark:bg-[#111e1a]/85 backdrop-blur-2xl border border-[#bbcac0]/60 dark:border-white/[0.08] shadow-[0_8px_32px_rgba(19,30,26,0.08)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex items-center justify-around px-2">
     <a href="#" data-nav="home" class="nav-item active flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[var(--mv-primary)] font-semibold">
-      <svg viewBox="0 0 24 24" class="w-[22px] h-[22px]" fill="currentColor" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
+      <span class="material-symbols-outlined text-[22px]">shield</span>
       <span class="font-label-sm text-[10px]">صفحه اصلی</span>
     </a>
-    <a href="#" data-nav="servers" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-outline dark:text-slate-400 hover:text-on-surface dark:hover:text-slate-200 transition-colors">
+    <a href="#" data-nav="servers" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[#6c7a72] dark:text-slate-400 hover:text-[#131e1a] dark:hover:text-slate-200 transition-colors">
       <span class="material-symbols-outlined text-[22px]">dns</span>
       <span class="font-label-sm text-[10px]">سرورها</span>
     </a>
-    <a href="#" data-nav="settings" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-outline dark:text-slate-400 hover:text-on-surface dark:hover:text-slate-200 transition-colors">
+    <a href="#" data-nav="settings" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[#6c7a72] dark:text-slate-400 hover:text-[#131e1a] dark:hover:text-slate-200 transition-colors">
       <span class="material-symbols-outlined text-[22px]">settings</span>
       <span class="font-label-sm text-[10px]">تنظیمات</span>
     </a>
-    <a href="#" data-nav="profile" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-outline dark:text-slate-400 hover:text-on-surface dark:hover:text-slate-200 transition-colors">
+    <a href="#" data-nav="profile" class="nav-item flex flex-col items-center justify-center gap-1 min-w-[56px] h-11 text-[#6c7a72] dark:text-slate-400 hover:text-[#131e1a] dark:hover:text-slate-200 transition-colors">
       <span class="material-symbols-outlined text-[22px]">account_circle</span>
       <span class="font-label-sm text-[10px]">حساب کاربری</span>
     </a>
@@ -747,7 +786,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 </nav>
 
 <!-- Toast -->
-<div id="toast" class="mv-toast-hidden fixed top-20 left-4 right-4 z-[60] max-w-md mx-auto flex items-center justify-between px-3 py-2.5 bg-inverse-surface text-inverse-on-surface rounded-xl shadow-lg">
+<div id="toast" class="mv-toast-hidden fixed top-20 left-4 right-4 z-[60] max-w-md mx-auto flex items-center justify-between px-3 py-2.5 bg-[#28332f] dark:bg-[#e7f4ed] text-[#e7f4ed] dark:text-[#28332f] rounded-xl shadow-lg">
   <div class="flex items-center gap-2">
     <span class="material-symbols-outlined text-[var(--mv-primary-fixed)] text-[20px]">check_circle</span>
     <span id="toast-message" class="font-body-md text-[14px] font-medium">تنظیمات با موفقیت به‌روز شد</span>
