@@ -1,0 +1,468 @@
+package com.meta.vpn.data
+
+import com.google.gson.JsonElement
+import com.meta.vpn.data.api.AuthUser
+import com.meta.vpn.data.api.MetaApiClient
+import com.meta.vpn.data.api.NotificationItem
+import com.meta.vpn.data.api.SplashSetting
+import java.io.IOException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
+import retrofit2.Response
+
+/**
+ * API error — same shape api.request() throws in www/app.js:
+ * { code, status, message }. 'network' when the server cannot be
+ * reached at all (retried once, like the web client).
+ */
+class ApiException(
+    val code: String,
+    val status: Int = 0,
+    message: String,
+) : Exception(message)
+
+/** Domain model for a country folder in the server list. */
+data class ServerCountry(
+    val id: String,
+    val name: String,
+    val flag: String,
+    val region: String, // 'europe' | 'asia' | 'america' | ''
+    val serverCount: Int,
+)
+
+/** Domain model for one connectable server leaf. */
+data class ServerLeaf(
+    val id: String,
+    val countryId: String,
+    /** Display label after the ' · ' split (e.g. 'laada-ipfind'). */
+    val city: String,
+    val placeholder: Boolean = false,
+    val badge: String = "",
+    val description: String = "",
+    val suggested: Boolean = false,
+    val pinned: Boolean = false,
+)
+
+/** Parsed server list: countries + flattened leaves. */
+data class ServerList(
+    val countries: List<ServerCountry>,
+    val leaves: List<ServerLeaf>,
+    /** The suggested leaf id (splash id > /servers flag > first real). */
+    val suggestedId: String?,
+)
+
+data class NotificationsResult(
+    val items: List<NotificationItem>,
+    val unreadCount: Int?,
+)
+
+/**
+ * Repository — the single place screens talk to the panel. Mirrors the
+ * api*() functions in www/app.js (same endpoints, same bodies, same
+ * error mapping, same retry-once on network failure).
+ *
+ * Settings sync (server wins, same as the web client): on login and on
+ * a restored session GET /api/v2/settings wins over local storage. A
+ * toggle change saves locally AND POSTs immediately (best-effort); a
+ * failed POST is kept as a pending patch and retried on the next
+ * launch, before the GET. Server defaults when no row exists:
+ * adblock/direct_ir/kill_switch off, auto_connect on.
+ */
+class MetaRepository(
+    private val api: MetaApiClient,
+    private val prefs: PreferencesStore,
+) {
+    private val service get() = api.service
+
+    // -- internals --------------------------------------------------------
+    private suspend fun <T> call(block: suspend () -> Response<T>): T {
+        var lastError: IOException? = null
+        repeat(2) { attempt ->
+            try {
+                val response = block()
+                if (response.isSuccessful) {
+                    return response.body()
+                        ?: throw ApiException("empty_body", response.code(), "Empty response")
+                }
+                val (code, message) = parseError(response)
+                throw ApiException(code, response.code(), message)
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == 0) delay(400)
+            }
+        }
+        throw ApiException("network", 0, "به سرور متصل نشد")
+    }
+
+    private fun <T> parseError(response: Response<T>): Pair<String, String> {
+        val fallback = "خطای سرور (${response.code()})"
+        return try {
+            val raw = response.errorBody()?.string().orEmpty()
+            val code = Regex("\"code\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
+            val message = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(raw)?.groupValues?.get(1)
+            (code ?: "http_error") to (message ?: fallback)
+        } catch (_: Exception) {
+            "http_error" to fallback
+        }
+    }
+
+    /** Lenient boolean: true | 1 | '1' | 'true' (panel sends all four). */
+    private fun JsonElement?.asLenientBoolean(default: Boolean = false): Boolean {
+        if (this == null || isJsonNull) return default
+        return when {
+            isJsonPrimitive -> {
+                val p = asJsonPrimitive
+                when {
+                    p.isBoolean -> p.asBoolean
+                    p.isNumber -> p.asInt != 0
+                    p.isString -> p.asString == "1" || p.asString.equals("true", true)
+                    else -> default
+                }
+            }
+            else -> default
+        }
+    }
+
+    private fun JsonElement?.asStringOrNull(): String? {
+        if (this == null || isJsonNull) return null
+        return if (isJsonPrimitive) asJsonPrimitive.asString else null
+    }
+
+    // -- auth ---------------------------------------------------------------
+    suspend fun login(username: String, password: String, force: Boolean): AuthUser? {
+        val data = call {
+            service.login(
+                mapOf(
+                    "username" to username,
+                    "password" to password,
+                    "unique_id" to prefs.getDeviceId(),
+                    "device_info" to MetaApiClient.DEVICE_INFO,
+                    "force" to force,
+                ),
+            )
+        }
+        data.token?.let {
+            api.token = it
+            prefs.setToken(it)
+        }
+        prefs.setIdentity(username)
+        return data.authUser
+    }
+
+    /** Returns the user for a stored token, or null (401 clears the token). */
+    suspend fun validateSession(): AuthUser? {
+        if (api.token == null) return null
+        return try {
+            call { service.authUser() }.authUser
+        } catch (e: ApiException) {
+            if (e.status == 401) {
+                api.token = null
+                prefs.setToken(null)
+            }
+            null
+        }
+    }
+
+    suspend fun logout() {
+        try {
+            call { service.logout() }
+        } catch (_: Exception) {
+            // Best effort — the web client ignores logout errors too.
+        }
+        api.token = null
+        prefs.setToken(null)
+        prefs.setIdentity(null)
+    }
+
+    // -- servers ------------------------------------------------------------
+    suspend fun fetchServers(suggestedIdFromSplash: String? = null): ServerList {
+        val data = call { service.servers() }
+        return mapServers(data.categories.orEmpty(), suggestedIdFromSplash)
+    }
+
+    /**
+     * Same flattening as applyServerData() in www/app.js: folders with
+     * real (non-placeholder) children become countries; standalone nodes
+     * (no children, has a link) become their own one-node group.
+     * Placeholder leaves are hidden entirely — they are not real
+     * servers. Display names are 'Country · Label'; the row shows the
+     * label as the title and the country as the subtitle.
+     */
+    private fun mapServers(
+        categories: List<com.meta.vpn.data.api.ServerCategory>,
+        suggestedIdFromSplash: String?,
+    ): ServerList {
+        val countries = mutableListOf<ServerCountry>()
+        val leaves = mutableListOf<ServerLeaf>()
+        var flaggedId: String? = null
+        for (cat in categories) {
+            for (folder in cat.servers.orEmpty()) {
+                val kids = folder.children.orEmpty()
+                val countryId = folder.id.asStringOrNull().orEmpty()
+                val countryName = folder.name.orEmpty()
+                val realKids = kids.filter { it.isPlaceholder != true }
+                val addNode: (com.meta.vpn.data.api.ServerNode) -> Unit = { node ->
+                    val displayName = node.name.orEmpty()
+                    val city = if (" · " in displayName) displayName.substringAfterLast(" · ") else displayName
+                    val suggested = node.suggested.asLenientBoolean()
+                    if (suggested && flaggedId == null) flaggedId = node.id.asStringOrNull()
+                    leaves.add(
+                        ServerLeaf(
+                            id = node.id.asStringOrNull().orEmpty(),
+                            countryId = countryId,
+                            city = city,
+                            placeholder = node.isPlaceholder ?: false,
+                            badge = node.badge.orEmpty(),
+                            description = node.description.orEmpty(),
+                            suggested = suggested,
+                        ),
+                    )
+                }
+                if (folder.suggested.asLenientBoolean() && kids.isEmpty() && folder.link != null) {
+                    if (flaggedId == null) flaggedId = countryId
+                }
+                if (realKids.isNotEmpty()) {
+                    countries.add(
+                        ServerCountry(
+                            id = countryId,
+                            name = countryName,
+                            flag = flagForCountry(countryName, folder.image),
+                            region = COUNTRY_REGIONS[countryName].orEmpty(),
+                            serverCount = realKids.size,
+                        ),
+                    )
+                    realKids.forEach(addNode)
+                } else if (folder.link != null && folder.isPlaceholder != true) {
+                    countries.add(
+                        ServerCountry(
+                            id = countryId,
+                            name = countryName,
+                            flag = flagForCountry(countryName, folder.image),
+                            region = COUNTRY_REGIONS[countryName].orEmpty(),
+                            serverCount = 1,
+                        ),
+                    )
+                    addNode(
+                        com.meta.vpn.data.api.ServerNode(
+                            id = folder.id,
+                            name = folder.name,
+                            link = folder.link,
+                            suggested = folder.suggested,
+                            isPlaceholder = folder.isPlaceholder,
+                        ),
+                    )
+                }
+            }
+        }
+        val splashId = suggestedIdFromSplash.orEmpty()
+        val firstReal = leaves.firstOrNull { !it.placeholder }
+        val suggested = (splashId.takeIf { it.isNotEmpty() }?.let { id -> leaves.find { it.id == id && !it.placeholder } }
+            ?: flaggedId?.let { id -> leaves.find { it.id == id && !it.placeholder } }
+            ?: firstReal)
+        return ServerList(
+            countries = countries,
+            leaves = leaves.map { it.copy(pinned = suggested?.id == it.id) },
+            suggestedId = suggested?.id,
+        )
+    }
+
+    // -- messages / connect / redeem -----------------------------------------
+    suspend fun fetchMessages(): List<com.meta.vpn.data.api.PanelMessage> {
+        val data = call { service.messages() }
+        val list = data.messages.orEmpty()
+        if (list.isEmpty() && !data.current.isNullOrBlank()) {
+            return listOf(
+                com.meta.vpn.data.api.PanelMessage(id = null, body = data.current, date = "", time = ""),
+            )
+        }
+        return list
+    }
+
+    suspend fun connect(serverId: String): String? {
+        val data = call { service.connect(mapOf("server_id" to serverId)) }
+        return data.info
+    }
+
+    suspend fun redeem(code: String): com.meta.vpn.data.api.RedeemResponse {
+        return call { service.redeem(code) }
+    }
+
+    // -- settings -------------------------------------------------------------
+    suspend fun fetchSettings(): TunnelToggles {
+        // Retry any pending patch first, then GET (server wins).
+        pushPendingSettings()
+        val data = call { service.fetchSettings() }
+        val raw = data.settings.orEmpty()
+        val toggles = TunnelToggles(
+            adblock = raw["adblock"].asLenientBoolean(false),
+            directIr = raw["direct_ir"].asLenientBoolean(false),
+            killSwitch = raw["kill_switch"].asLenientBoolean(false),
+            autoConnect = raw["auto_connect"].asLenientBoolean(true),
+        )
+        prefs.setToggles(toggles)
+        return toggles
+    }
+
+    suspend fun pushSettings(patch: Map<String, Any?>): TunnelToggles {
+        val data = call { service.pushSettings(patch) }
+        val raw = data.settings.orEmpty()
+        val toggles = TunnelToggles(
+            adblock = raw["adblock"].asLenientBoolean(false),
+            directIr = raw["direct_ir"].asLenientBoolean(false),
+            killSwitch = raw["kill_switch"].asLenientBoolean(false),
+            autoConnect = raw["auto_connect"].asLenientBoolean(true),
+        )
+        prefs.setToggles(toggles)
+        return toggles
+    }
+
+    /** Best-effort push after a toggle change; on failure the patch stays pending. */
+    suspend fun pushSettingsBestEffort(patch: Map<String, Any?>) {
+        try {
+            pushSettings(patch)
+            prefs.setSettingsPending(null)
+        } catch (_: Exception) {
+            val pending = firstOrNull(prefs.settingsPending) ?: "{}"
+            prefs.setSettingsPending(mergePendingJson(pending, patch))
+        }
+    }
+
+    private suspend fun pushPendingSettings() {
+        val pending = firstOrNull(prefs.settingsPending) ?: return
+        if (pending.isBlank() || pending == "{}") return
+        try {
+            val map = parseSimpleJsonObject(pending)
+            if (map.isNotEmpty()) call { service.pushSettings(map) }
+            prefs.setSettingsPending(null)
+        } catch (_: Exception) {
+            // Keep the pending patch; the next launch retries again.
+        }
+    }
+
+    private fun mergePendingJson(existingJson: String, patch: Map<String, Any?>): String {
+        val merged = parseSimpleJsonObject(existingJson).toMutableMap()
+        for ((k, v) in patch) merged[k] = v
+        return buildString {
+            append("{")
+            merged.entries.joinTo(this, ",") { (k, v) ->
+                "\"$k\":${if (v is String) "\"$v\"" else v}"
+            }
+            append("}")
+        }
+    }
+
+    /** Minimal flat-JSON-object parser for the pending-settings patch. */
+    private fun parseSimpleJsonObject(json: String): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        val body = json.trim().removePrefix("{").removeSuffix("}").trim()
+        if (body.isEmpty()) return out
+        for (part in body.split(",")) {
+            val kv = part.split(":", limit = 2)
+            if (kv.size != 2) continue
+            val key = kv[0].trim().removeSurrounding("\"")
+            val raw = kv[1].trim()
+            out[key] = when {
+                raw == "true" -> true
+                raw == "false" -> false
+                raw.startsWith("\"") -> raw.removeSurrounding("\"")
+                else -> raw.toBooleanStrictOrNull() ?: raw
+            }
+        }
+        return out
+    }
+
+    // -- notifications / ads / splash ------------------------------------------
+    suspend fun fetchNotifications(): NotificationsResult {
+        val data = call { service.fetchNotifications() }
+        return NotificationsResult(
+            items = data.notifications.orEmpty(),
+            unreadCount = data.unreadCount,
+        )
+    }
+
+    suspend fun markNotificationRead(id: String) {
+        call { service.markNotificationRead(id) }
+    }
+
+    suspend fun fetchAds(): Map<String, com.meta.vpn.data.api.AdSlot> {
+        return call { service.fetchAds() }.slots.orEmpty()
+    }
+
+    suspend fun postFcmToken(token: String) {
+        call {
+            service.postFcmToken(
+                mapOf("token" to token, "device_info" to MetaApiClient.DEVICE_INFO),
+            )
+        }
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        call { service.changePassword(currentPassword, newPassword) }
+    }
+
+    suspend fun fetchSplash(): SplashSetting {
+        return call { service.fetchSplash() }.setting ?: SplashSetting()
+    }
+
+    companion object {
+        // Country flags + regions, copied from www/app.js (COUNTRY_FLAGS /
+        // COUNTRY_REGIONS). The panel may send a flag emoji in `image`;
+        // a URL there is not a flag.
+        private val COUNTRY_FLAGS = mapOf(
+            "آلمان" to "🇩🇪", "Germany" to "🇩🇪",
+            "هلند" to "🇳🇱", "Netherlands" to "🇳🇱",
+            "فنلاند" to "🇫🇮", "Finland" to "🇫🇮",
+            "فرانسه" to "🇫🇷", "France" to "🇫🇷",
+            "انگلستان" to "🇬🇧", "بریتانیا" to "🇬🇧", "انگلیس" to "🇬🇧", "United Kingdom" to "🇬🇧",
+            "ترکیه" to "🇹🇷", "Türkiye" to "🇹🇷", "Turkey" to "🇹🇷",
+            "آمریکا" to "🇺🇸", "United States" to "🇺🇸",
+            "کانادا" to "🇨🇦", "Canada" to "🇨🇦",
+            "سوئیس" to "🇨🇭", "Switzerland" to "🇨🇭",
+            "سوئد" to "🇸🇪", "Sweden" to "🇸🇪",
+            "نروژ" to "🇳🇴", "Norway" to "🇳🇴",
+            "لهستان" to "🇵🇱", "Poland" to "🇵🇱",
+            "ایتالیا" to "🇮🇹", "Italy" to "🇮🇹",
+            "اسپانیا" to "🇪🇸", "Spain" to "🇪🇸",
+            "امارات" to "🇦🇪", "قطر" to "🇶🇦",
+            "ژاپن" to "🇯🇵", "Japan" to "🇯🇵",
+            "کره" to "🇰🇷", "Korea" to "🇰🇷",
+            "سنگاپور" to "🇸🇬", "Singapore" to "🇸🇬",
+            "هند" to "🇮🇳", "India" to "🇮🇳",
+            "روسیه" to "🇷🇺", "Russia" to "🇷🇺",
+        )
+
+        private val COUNTRY_REGIONS = mapOf(
+            "آلمان" to "europe", "Germany" to "europe",
+            "هلند" to "europe", "Netherlands" to "europe",
+            "فنلاند" to "europe", "Finland" to "europe",
+            "فرانسه" to "europe", "France" to "europe",
+            "انگلستان" to "europe", "بریتانیا" to "europe", "United Kingdom" to "europe",
+            "ترکیه" to "asia", "Türkiye" to "asia", "Turkey" to "asia",
+            "آمریکا" to "america", "United States" to "america",
+            "کانادا" to "america", "Canada" to "america",
+            "سوئیس" to "europe", "Switzerland" to "europe",
+            "سوئد" to "europe", "Sweden" to "europe",
+            "نروژ" to "europe", "Norway" to "europe",
+            "لهستان" to "europe", "Poland" to "europe",
+            "ایتالیا" to "europe", "Italy" to "europe",
+            "اسپانیا" to "europe", "Spain" to "europe",
+            "امارات" to "asia", "قطر" to "asia",
+            "ژاپن" to "asia", "Japan" to "asia",
+            "کره" to "asia", "Korea" to "asia",
+            "سنگاپور" to "asia", "Singapore" to "asia",
+            "هند" to "asia", "India" to "asia",
+            "روسیه" to "europe", "Russia" to "europe",
+        )
+
+        fun flagForCountry(name: String, image: String?): String {
+            if (!image.isNullOrEmpty() && !image.startsWith("http") && image.length <= 8) return image
+            return COUNTRY_FLAGS[name] ?: "🌐"
+        }
+
+        /** Version codes arrive as strings ("1", "1.0.0") — only the leading integer counts. */
+        fun versionCodeOf(raw: String?): Int =
+            raw?.let { Regex("^\\d+").find(it.trim())?.value?.toIntOrNull() } ?: 1
+    }
+}
