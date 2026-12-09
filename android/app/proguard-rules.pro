@@ -48,7 +48,7 @@
 -keep class com.meta.vpn.** { *; }
 
 # --- gomobile JNI bridge --------------------------------------------------
-# Generated Java for the xray AAR (com.meta.vpn.xray.XrayPoint,
+# Generated Java for the xray AAR (com.meta.vpn.xray.xraymobile.XrayPoint,
 # SocketProtector). Its methods are called from MetaVpnService AND from
 # Go-side JNI (native method names/signatures must survive exactly).
 -keep class com.meta.vpn.xray.** { *; }

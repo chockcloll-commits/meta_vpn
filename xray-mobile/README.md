@@ -2,7 +2,7 @@
 
 The Meta VPN Android app's tunnel core. A thin Go wrapper that the app
 binds into an AAR with `gomobile bind` and calls from
-`MetaVpnService.java` via the generated `com.meta.vpn.xray` package.
+`MetaVpnService.java` via the generated `com.meta.vpn.xray.xraymobile` package (gobind appends the Go package name `xraymobile` to `-javapkg com.meta.vpn.xray`).
 
 ## Pinned version
 

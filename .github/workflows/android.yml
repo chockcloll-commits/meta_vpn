@@ -210,7 +210,9 @@ jobs:
         # generated Java surface is the contract the Java tunnel code
         # (MetaVpnService) is written against. Fail loudly here if the
         # generated AAR's surface differs instead of dying at runtime.
-        # Pinned API (package com.meta.vpn.xray) — gobind generates
+        # Pinned API (package com.meta.vpn.xray.xraymobile — gobind
+        # appends the Go package name to -javapkg, so the classes live
+        # one level deeper than the -javapkg base) — gobind generates
         # lowerCamel Java names, and the two package-level Go funcs live
         # on class Xraymobile, not XrayPoint: Xraymobile with
         # newXrayPoint(String, long, String) and version(); XrayPoint with
@@ -224,9 +226,9 @@ jobs:
           mkdir -p /tmp/xray-aar /tmp/xray-classes
           unzip -o -q android/app/libs/xray.aar classes.jar -d /tmp/xray-aar
           unzip -o -q /tmp/xray-aar/classes.jar -d /tmp/xray-classes
-          javap -classpath /tmp/xray-classes com.meta.vpn.xray.Xraymobile >> /tmp/xray-api.txt
-          javap -classpath /tmp/xray-classes com.meta.vpn.xray.XrayPoint >> /tmp/xray-api.txt
-          javap -classpath /tmp/xray-classes com.meta.vpn.xray.SocketProtector >> /tmp/xray-api.txt
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.xraymobile.Xraymobile >> /tmp/xray-api.txt
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.xraymobile.XrayPoint >> /tmp/xray-api.txt
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.xraymobile.SocketProtector >> /tmp/xray-api.txt
           cat /tmp/xray-api.txt
           for sig in \
             "newXrayPoint\(java\.lang\.String, (int|long), java\.lang\.String\)" \
@@ -234,7 +236,7 @@ jobs:
             "stopLoop\(\)" \
             "getIsRunning\(\)" \
             "queryStatsJSON\(java\.lang\.String\)" \
-            "setProtector\(com\.meta\.vpn\.xray\.SocketProtector\)" \
+            "setProtector\(com\.meta\.vpn\.xray\.xraymobile\.SocketProtector\)" \
             "version\(\)" \
             "protect\((int|long)\)" ; do
             grep -Eq "$sig" /tmp/xray-api.txt || { echo "API DRIFT: missing xray signature: $sig"; exit 1; }

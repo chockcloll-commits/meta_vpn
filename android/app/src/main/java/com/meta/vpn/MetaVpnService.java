@@ -35,9 +35,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-import com.meta.vpn.xray.SocketProtector;
-import com.meta.vpn.xray.XrayPoint;
-import com.meta.vpn.xray.Xraymobile;
+import com.meta.vpn.xray.xraymobile.SocketProtector;
+import com.meta.vpn.xray.xraymobile.XrayPoint;
+import com.meta.vpn.xray.xraymobile.Xraymobile;
 
 /**
  * MetaVpnService — the native tunnel.
