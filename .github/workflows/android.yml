@@ -279,6 +279,14 @@ jobs:
         # the Android project, or the APK ships unstyled.
         run: npm run build:css
 
+      - name: Run web UI smoke tests
+        # jsdom harness (test/smoke.js): navigation, tunnel bridge (mocked
+        # plugin), settings sync, plan display, server list, theme
+        # switching… The Gradle build below only compiles Java — without
+        # this step a broken www/ change would still ship a green APK.
+        # Runs AFTER the Tailwind build: the harness reads the built CSS.
+        run: node test/smoke.js
+
       - name: Sync web assets into the Android project
         run: npx cap sync android
 
