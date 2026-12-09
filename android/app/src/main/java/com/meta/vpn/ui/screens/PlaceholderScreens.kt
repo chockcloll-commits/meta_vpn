@@ -120,15 +120,16 @@ fun TourPlaceholder(onFinish: () -> Unit) {
 
 @Composable
 fun LoginPlaceholder(onLoggedIn: () -> Unit) {
+    // The scaffold-only "ادامه (نمایشی)" button that skipped auth was
+    // DELETED here (login-home build, 2026-12-09) — it must never ship.
+    // The real login screen lives in ui/login/LoginScreen.kt
+    // (loginGraph); the coordinator wires it into the NavHost and then
+    // deletes this placeholder entirely.
     PlaceholderScreen(
         title = "ورود",
         body = "ورود با نام کاربری و رمز عبور پنل — اینجا ساخته می‌شود.",
         icon = Icons.Filled.Lock,
-    ) {
-        // Scaffold-only shortcut so the navigation can be walked
-        // end-to-end before the real login screen lands.
-        Button(onClick = onLoggedIn) { Text("ادامه (نمایشی)") }
-    }
+    )
 }
 
 @Composable
