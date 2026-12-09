@@ -129,6 +129,22 @@ jobs:
           unzip -l "$GITHUB_WORKSPACE/xray.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a)/libgojni\.so'
           echo "sha256=$(sha256sum "$GITHUB_WORKSPACE/xray.aar" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
+      - name: Run xray-mobile Go tests (geodata asset path)
+        working-directory: xray-mobile
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "1"
+        run: |
+          # Proves the core loads a config with geosite:/geoip: rules
+          # against the BUNDLED asset dir, and fails without it (the
+          # 2026-12-09 phone failure: geosite.dat looked up in
+          # /system/bin). Uses the real translator-generated configs in
+          # testdata/ + the real android/app/src/main/assets/geodata
+          # files, so this fails if the wrapper regresses or the
+          # assets go missing. Runs here (Go is set up) rather than in
+          # the `build` job, which has no Go toolchain.
+          go test -count=1 -run 'TestNewXrayPoint|TestLoadJSONConfig' ./...
+
       - name: Upload xray.aar
         uses: actions/upload-artifact@v4
         with:

@@ -94,6 +94,22 @@ func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, e
 	if strings.TrimSpace(configJson) == "" {
 		return nil, errors.New("xraymobile: empty config")
 	}
+	// The geodata asset location MUST be set before this validation
+	// load: LoadJSONConfig builds the DNS configuration (and the
+	// router) eagerly, so a config with a geosite:/geoip: rule opens
+	// geosite.dat / geoip.dat right here. Before this fix the env
+	// var was only set in RunLoop, so the validation load used the
+	// default asset location — on Android the executable's directory
+	// (/system/bin) — and every connect failed on the owner's phone
+	// with "failed to open geosite.dat > stat /system/bin/geosite.dat:
+	// no such file or directory" as soon as the files were cached.
+	// Setting it here is safe: the env var is only read when a config
+	// is built/loaded, and RunLoop sets it again before core.New.
+	if assetPath != "" {
+		if err := os.Setenv("xray.location.asset", assetPath); err != nil {
+			return nil, fmt.Errorf("xraymobile: cannot set asset path env: %w", err)
+		}
+	}
 	// Parse + build the config now so a malformed config (bad JSON,
 	// unknown protocol, missing proxy outbound, bad tun settings) fails
 	// here, before the TUN is established. LoadJSONConfig runs the full

@@ -121,18 +121,10 @@ public class MetaVpnService extends VpnService {
     private static final String CHANNEL_NAME = "Meta VPN";
 
     private static final long USAGE_REPORT_INTERVAL_MS = 60_000L;
-    private static final long GEODATA_MAX_AGE_MS = 7L * 24 * 3600 * 1000;
     private static final int HTTP_TIMEOUT_MS = 10_000;
     private static final long RESET_NETWORK_DEBOUNCE_MS = 5_000L;
     private static final long STATS_POLL_INTERVAL_MS = 1_000L;
     private static final int STATS_MAX_FAILURES = 3;
-
-    /** v2fly geoip releases: the file is published as geoip.dat. */
-    private static final String GEOIP_URL =
-            "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat";
-    /** v2fly domain-list-community releases: published as dlc.dat. */
-    private static final String GEOSITE_URL =
-            "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat";
 
     // --- States ---------------------------------------------------------
     public static final String STATE_DISCONNECTED = "disconnected";
@@ -457,7 +449,7 @@ public class MetaVpnService extends VpnService {
             int fd = establishTun();
             detachedTunFd = fd;
 
-            downloadGeodataBestEffort();
+            ensureBundledGeodata();
 
             ConfigTranslator.Options options = new ConfigTranslator.Options(
                     params.adblock, params.directIr, workingDir(this).getAbsolutePath());
@@ -531,6 +523,7 @@ public class MetaVpnService extends VpnService {
             // routing). The old point is stopped first; its unreported
             // usage delta is preserved in the pending bucket.
             capturePendingDelta();
+            ensureBundledGeodata();
             ConfigTranslator.Options options = new ConfigTranslator.Options(
                     adblock, directIr, workingDir(this).getAbsolutePath());
             String decrypted = ConfigTranslator.decryptInfo(currentParams.config);
@@ -1206,52 +1199,78 @@ public class MetaVpnService extends VpnService {
     }
 
     // ------------------------------------------------------------------
-    // Geodata downloads (best effort — never blocks connect)
+    // Bundled geodata (no network dependency)
     // ------------------------------------------------------------------
 
-    private void downloadGeodataBestEffort() {
+    /**
+     * Installs the geodata files the core needs into the working dir
+     * ({@code <files>/xray/}) from the APK assets
+     * ({@code assets/geodata/geoip.dat} + {@code geosite.dat}) — the
+     * same files Alpha ships in its APK. Runs before every config
+     * build (connect + live reload), so the translator's
+     * {@code geoip:ir} / {@code geosite:category-ir} rules always have
+     * real files behind them and the core never has to open a file by
+     * a default path that does not exist on Android.
+     *
+     * <p>Why bundled, not downloaded (2026-12-09, owner's phone): the
+     * old runtime download from GitHub left the files cached after the
+     * first session, so the config gained the geosite rule — but the
+     * core then failed to open {@code geosite.dat} because the asset
+     * env var was only set after config validation (see xray-mobile).
+     * A tunnel that needs the network to fetch its own data files is
+     * a failure mode; the bundled files make connect deterministic.
+     * A file is (re)copied when it is missing or its size differs
+     * from the bundled one (so an app update with newer geodata
+     * replaces a stale copy); a stale-but-present copy is never
+     * deleted, so a failed copy still leaves a working file.</p>
+     *
+     * <p>Never fatal: if the copy fails, connect proceeds and the
+     * translator falls back to the inline {@code .ir} domain rule
+     * (no {@code geoip:}/{@code geosite:} references without files).</p>
+     */
+    private void ensureBundledGeodata() {
         File dir = workingDir(this);
-        dir.mkdirs();
-        downloadGeodata(GEOIP_URL, new File(dir, ConfigTranslator.GEOIP_FILE));
-        downloadGeodata(GEOSITE_URL, new File(dir, ConfigTranslator.GEOSITE_FILE));
+        try {
+            dir.mkdirs();
+            installGeodataAsset(ConfigTranslator.GEOIP_FILE, new File(dir, ConfigTranslator.GEOIP_FILE));
+            installGeodataAsset(ConfigTranslator.GEOSITE_FILE, new File(dir, ConfigTranslator.GEOSITE_FILE));
+        } catch (Exception e) {
+            Log.w(TAG, "bundled geodata install failed: " + e.getMessage());
+        }
     }
 
-    private void downloadGeodata(String url, File dest) {
-        try {
-            if (dest.isFile() && System.currentTimeMillis() - dest.lastModified() < GEODATA_MAX_AGE_MS) {
-                return; // fresh cache
-            }
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(HTTP_TIMEOUT_MS);
-            conn.setReadTimeout(HTTP_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "MetaVPN/1.0");
-            int code = conn.getResponseCode();
-            if (code != 200) {
-                Log.w(TAG, "geodata download HTTP " + code + " for " + url);
-                conn.disconnect();
-                return;
-            }
-            File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
-            InputStream in = conn.getInputStream();
-            OutputStream out = new FileOutputStream(tmp);
+    private void installGeodataAsset(String assetName, File dest) {
+        long expectedSize = ConfigTranslator.GEOIP_FILE.equals(assetName)
+                ? ConfigTranslator.GEOIP_SIZE : ConfigTranslator.GEOSITE_SIZE;
+        if (dest.isFile() && dest.length() == expectedSize) {
+            return; // already installed (matches the bundled file)
+        }
+        File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
+        try (InputStream in = getAssets().open("geodata/" + assetName);
+             OutputStream out = new FileOutputStream(tmp)) {
             byte[] buffer = new byte[8192];
             int n;
+            long copied = 0;
             while ((n = in.read(buffer)) != -1) {
                 out.write(buffer, 0, n);
+                copied += n;
             }
-            out.close();
-            in.close();
-            conn.disconnect();
+            out.flush();
+            if (copied != expectedSize) {
+                tmp.delete();
+                Log.w(TAG, "geodata asset size mismatch: " + assetName
+                        + " copied " + copied + " expected " + expectedSize);
+                return;
+            }
             if (!tmp.renameTo(dest)) {
                 tmp.delete();
                 Log.w(TAG, "could not install geodata " + dest.getName());
             } else {
-                Log.i(TAG, "geodata cached: " + dest.getName());
+                Log.i(TAG, "geodata installed: " + dest.getName() + " (" + copied + " bytes)");
             }
         } catch (Exception e) {
-            // Never block connect on this — the translator falls back to
-            // the inline .ir domain rule.
-            Log.w(TAG, "geodata download failed for " + url + ": " + e.getMessage());
+            tmp.delete();
+            Log.w(TAG, "geodata install failed for " + assetName + ": " + e.getMessage());
         }
     }
 

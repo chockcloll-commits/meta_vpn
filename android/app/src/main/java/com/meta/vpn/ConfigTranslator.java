@@ -97,6 +97,19 @@ public final class ConfigTranslator {
     public static final String GEOSITE_FILE = "geosite.dat";
 
     /**
+     * Exact byte sizes of the bundled geodata assets
+     * ({@code android/app/src/main/assets/geodata/}). The service
+     * (re)copies an asset when the installed copy's size differs, so
+     * these MUST be updated together with the asset files. Downloaded
+     * 2026-12-09 from v2fly (geoip releases, domain-list-community
+     * dlc.dat renamed to geosite.dat):
+     * geoip.dat sha256 abfb82e23d03573848fd58c2504813a95ad409abec6e2b234f287a69bae54579;
+     * geosite.dat sha256 8ea326363e981660d6cf90ea0d5554f1ed9f8fcfdbb3abee1085a8eaa910dc99.
+     */
+    public static final long GEOIP_SIZE = 23429025L;
+    public static final long GEOSITE_SIZE = 2432421L;
+
+    /**
      * Inline ad/tracker domains used when ad-block is on. These are
      * well-known advertising/analytics/tracking hosts only — never whole
      * content platforms.
