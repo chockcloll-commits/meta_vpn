@@ -117,7 +117,7 @@ export PATH="$PATH:$(go env GOPATH)/bin"
 gomobile init
 gomobile bind -target android/arm,android/arm64 -androidapi 23 \
   -javapkg com.meta.vpn.xray \
-  -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+  -ldflags "-checklinkname=0 -s -w -extldflags=-Wl,-z,max-page-size=16384" \
   -o ../android/app/libs/xray.aar \
   metavpn/xraymobile
 cd ..

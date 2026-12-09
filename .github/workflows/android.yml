@@ -121,7 +121,7 @@ jobs:
           gomobile init
           gomobile bind -target android/arm,android/arm64 -androidapi 23 \
             -javapkg com.meta.vpn.xray \
-            -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+            -ldflags "-checklinkname=0 -s -w -extldflags=-Wl,-z,max-page-size=16384" \
             -o "$GITHUB_WORKSPACE/xray.aar" \
             metavpn/xraymobile
           ls -la "$GITHUB_WORKSPACE/xray.aar"
@@ -352,6 +352,31 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+      - name: Report debug APK size (R8 proof)
+        # Prints the size breakdown so the size pass is measurable from
+        # the log: total APK, classes.dex (R8-minified), the two
+        # libgojni.so entries (stripped + deflated), resources.arsc
+        # (shrinkResources), and whether mapping.txt exists (it only
+        # exists when R8 actually ran).
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          SIZE=$(stat -c%s "$APK")
+          echo "APK size: $SIZE bytes ($((SIZE/1048576)) MiB)"
+          unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          MAP="android/app/build/outputs/mapping/debug/mapping.txt"
+          if [ -f "$MAP" ]; then echo "R8 mapping present: $(stat -c%s "$MAP") bytes (R8 ran)"; else echo "WARNING: no R8 mapping.txt — R8 may not have run"; fi
+
+      - name: Upload R8 mapping (debug)
+        # Lets a future crash be deobfuscated; also proves R8 ran.
+        # warn (not error) so a path quirk in a new AGP never bricks a
+        # green build — the size-report step above already shows whether
+        # the file exists.
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-vpn-mapping-debug
+          path: android/app/build/outputs/mapping/debug/mapping.txt
+          if-no-files-found: warn
+
       - name: Build release APK (unsigned — signed locally afterwards)
         # No keystore, no secrets: build.gradle only applies the release
         # signing config when a store file is configured, so assembleRelease
@@ -391,6 +416,24 @@ jobs:
           name: meta-vpn-release-apk-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+
+      - name: Report release APK size (R8 proof)
+        if: ${{ inputs.build_release }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIZE=$(stat -c%s "$APK")
+          echo "Release APK size: $SIZE bytes ($((SIZE/1048576)) MiB)"
+          unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          MAP="android/app/build/outputs/mapping/release/mapping.txt"
+          if [ -f "$MAP" ]; then echo "R8 mapping present: $(stat -c%s "$MAP") bytes (R8 ran)"; else echo "WARNING: no R8 mapping.txt — R8 may not have run"; fi
+
+      - name: Upload R8 mapping (release)
+        if: ${{ inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-vpn-mapping-release
+          path: android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
 
       - name: Notify Telegram (build result + APK)
         # Runs even when the build failed (if: always) so the owner hears

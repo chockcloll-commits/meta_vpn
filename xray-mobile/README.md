@@ -48,7 +48,7 @@ export PATH="$PATH:$(go env GOPATH)/bin"
 gomobile init
 gomobile bind -target android/arm,android/arm64 -androidapi 23 \
   -javapkg com.meta.vpn.xray \
-  -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+  -ldflags "-checklinkname=0 -s -w -extldflags=-Wl,-z,max-page-size=16384" \
   -o xray.aar metavpn/xraymobile
 ```
 
@@ -58,8 +58,10 @@ emulator code is dropped. `-s -w` strips Go symbols/DWARF from the
 .so. The `-extldflags -Wl,-z,max-page-size=16384` forces 16 KB page
 size — the NDK r28 default is 4 KB for the 32-bit armeabi-v7a .so,
 which would fail the 16 KB alignment gate, target SDK 35 / Android
-15. The `-checklinkname=0` flag from the previous core's build does NOT apply
-here: Xray-core does not linkname stdlib symbols.)
+15. `-checklinkname=0` is REQUIRED: Xray-core's dependency
+wlynxg/anet linknames the stdlib symbol `net.zoneCache`, which the
+linker rejects without it — proven by a local bind failure
+(`link: github.com/wlynxg/anet: invalid reference to net.zoneCache`).)
 
 The AAR is downloaded into `android/app/libs/` as `xray.aar` (never
 committed) and the app depends on it with

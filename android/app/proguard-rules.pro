@@ -53,6 +53,13 @@
 # Go-side JNI (native method names/signatures must survive exactly).
 -keep class com.meta.vpn.xray.** { *; }
 
+# --- gobind runtime ---------------------------------------------------------
+# go.seq.* is the Java side of the gobind bridge (Seq/Ref/Proxy). It is
+# tiny and reached from the generated XrayPoint code; keep it whole —
+# if R8 stripped its internals the tunnel bridge would die at runtime
+# with no build error.
+-keep class go.seq.** { *; }
+
 # --- Native methods everywhere --------------------------------------------
 # Any native method (incl. gomobile's) must keep its exact name/signature.
 -keepclasseswithmembernames class * {
