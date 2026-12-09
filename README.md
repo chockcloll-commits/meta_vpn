@@ -98,7 +98,7 @@ unaffected.
 
 ## Build from a clean checkout (locally)
 
-Prerequisites: Node 20, JDK 17.0.16 (Gradle JVM) + JDK 21 (compiler
+Prerequisites: Node 22, JDK 17.0.16 (Gradle JVM) + JDK 21 (compiler
 toolchain), Android SDK (`platforms;android-35`, `build-tools;35.0.0`),
 NDK `28.0.13004108`, Go 1.26.x.
 
