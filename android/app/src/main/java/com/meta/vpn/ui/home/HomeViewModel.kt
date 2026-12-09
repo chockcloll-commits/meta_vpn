@@ -1,0 +1,547 @@
+package com.meta.vpn.ui.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonElement
+import com.meta.vpn.MetaVpnService
+import com.meta.vpn.data.ApiException
+import com.meta.vpn.data.MetaRepository
+import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.api.AdSlot
+import com.meta.vpn.data.api.NotificationItem
+import com.meta.vpn.di.AppContainer
+import com.meta.vpn.tunnel.TunnelBridge
+import com.meta.vpn.tunnel.TunnelException
+import com.meta.vpn.ui.BaseViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** One-shot toast hand-off from Login → Home (welcome / settings-sync). */
+object HomeToastHandoff {
+    var pendingToast: String? = null
+}
+
+enum class HomeConnectionState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+}
+
+/** Selected server, as rendered on the Home card (SPEC §2.3 item 5). */
+data class SelectedServer(
+    val id: String,
+    val countryName: String,
+    val flag: String,
+    val label: String,
+    val isSuggested: Boolean,
+) {
+    /** `{Country} – {label}`. */
+    val displayName: String get() = serverDisplayName(countryName, label)
+}
+
+data class HomeBanner(
+    val id: String,
+    val title: String,
+    val body: String,
+    val actionLabel: String?,
+    val actionUrl: String?,
+)
+
+data class HomeUiState(
+    val connection: HomeConnectionState = HomeConnectionState.DISCONNECTED,
+    /** Precomputed `HH:MM:SS` (Persian digits) — no formatting in composition. */
+    val timerText: String = formatTimer(0),
+    /** Precomputed chip text: live speed pair while connected, ping while disconnected, else null. */
+    val chipText: String? = null,
+    val selectedServer: SelectedServer? = null,
+    val serversLoading: Boolean = true,
+    val banner: HomeBanner? = null,
+    val adSlot: AdSlot? = null,
+    internal val pingByServer: Map<String, Long> = emptyMap(),
+    internal val downBytesPerSec: Long = 0,
+    internal val upBytesPerSec: Long = 0,
+)
+
+/**
+ * Home ViewModel (SPEC §2.3 + §1.3 step 6 + §2.3.5).
+ *
+ * - Reads the REAL tunnel state from [TunnelBridge.getStatus] first, on
+ *   cold start: if the service is already connected/connecting (app was
+ *   closed while the VPN was on, or the service auto-resumed after boot)
+ *   Home renders that state — it NEVER defaults to disconnected while
+ *   the VPN icon is up (recorded real-user bug, SPEC §1.3 step 6).
+ *   Caveat: the service's status JSON carries no connected-since, so a
+ *   restored connection's timer restarts at `۰۰:۰۰:۰۰`.
+ * - Live speed comes from the bridge's 1 s status flow (the service's
+ *   1 s tick) — never polled faster, never animated per frame; the
+ *   formatted strings are precomputed here, not in composition (SPEC §6).
+ * - Ping: one probe per server per 60 s, on select/connect only; a
+ *   failed probe releases the cache slot and leaves the ping hidden —
+ *   never a made-up number (SPEC §2.3.3).
+ * - Auto-connect runs at most once per launch, after the server list
+ *   loads: server-synced `auto_connect` + `was-connected` flag + a
+ *   non-empty list; target is the last server, else the suggested one.
+ *
+ * [connectToServer] is public so the Servers screen (built by another
+ * agent) can route a row tap through it: select silently + go Home +
+ * connect (if already connected, disconnect first). The coordinator
+ * should share ONE HomeViewModel instance between the Home and Servers
+ * graph entries so a server tap lands here.
+ */
+class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
+
+    private val repository: MetaRepository get() = container.repository
+    private val bridge: TunnelBridge get() = container.tunnelBridge
+    private val prefs get() = container.preferencesStore
+    private val apiClient get() = container.apiClient
+
+    private val _ui = MutableStateFlow(HomeUiState())
+    val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
+
+    /** One toast at a time; the screen shows it for 2200 ms (SPEC §0). */
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val toast: SharedFlow<String> = _toast.asSharedFlow()
+
+    private var leaves: List<ServerLeaf> = emptyList()
+    private var countries: List<com.meta.vpn.data.ServerCountry> = emptyList()
+    private var suggestedId: String? = null
+    private var lastConfig: String? = null
+    private var notifications: List<NotificationItem> = emptyList()
+    private val pingAt = mutableMapOf<String, Long>()
+    private var timerJob: Job? = null
+    private var autoConnectTried = false
+    private var connectedSeconds: Long = 0
+
+    init {
+        viewModelScope.launch { collectBridgeStatus() }
+        viewModelScope.launch {
+            // 1. Real tunnel state FIRST (bug-5 rule) — before any
+            //    assumption about being disconnected.
+            adoptBridgeState(bridge.getStatus(), restored = true)
+            // 2. Server list, then 3. auto-connect (once), 4. banner/ads.
+            loadServers()
+            maybeAutoConnect()
+            refreshBannerAndAds()
+        }
+    }
+
+    // -- Tunnel status ------------------------------------------------------
+
+    private suspend fun collectBridgeStatus() {
+        bridge.status.collect { status -> adoptBridgeState(status, restored = false) }
+    }
+
+    /**
+     * Applies a bridge status. Transitions driven by the service (an
+     * unexpected death, a boot resume) are adopted here; transitions
+     * driven by our own connect()/disconnect() calls are set by those
+     * methods and this stays idempotent for them.
+     */
+    private fun adoptBridgeState(status: TunnelBridge.VpnStatus, restored: Boolean) {
+        // Live speed (1 s tick) — precomputed strings, state update only.
+        if (status.isConnected) {
+            _ui.update {
+                it.copy(
+                    downBytesPerSec = status.downlinkRate,
+                    upBytesPerSec = status.uplinkRate,
+                )
+            }
+            refreshChipText()
+        }
+        when {
+            status.isConnected -> {
+                if (_ui.value.connection != HomeConnectionState.CONNECTED) {
+                    setConnected(restored = restored)
+                }
+            }
+            status.isConnecting -> {
+                if (_ui.value.connection == HomeConnectionState.DISCONNECTED) {
+                    _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
+                }
+            }
+            status.isError || status.state == MetaVpnService.STATE_DISCONNECTED -> {
+                if (_ui.value.connection == HomeConnectionState.CONNECTED) {
+                    // Unexpected tunnel death while connected.
+                    viewModelScope.launch { prefs.setWasConnected(false) }
+                    stopTimer()
+                    connectedSeconds = 0
+                    _ui.update {
+                        it.copy(
+                            connection = HomeConnectionState.DISCONNECTED,
+                            timerText = formatTimer(0),
+                            downBytesPerSec = 0,
+                            upBytesPerSec = 0,
+                        )
+                    }
+                    refreshChipText()
+                    showToast(status.error?.takeIf { it.isNotBlank() } ?: "اتصال قطع شد")
+                }
+            }
+        }
+    }
+
+    private fun setConnected(restored: Boolean) {
+        connectedSeconds = 0
+        _ui.update {
+            it.copy(
+                connection = HomeConnectionState.CONNECTED,
+                timerText = formatTimer(0),
+            )
+        }
+        refreshChipText()
+        startTimer()
+        if (!restored) {
+            viewModelScope.launch { prefs.setWasConnected(true) }
+        }
+    }
+
+    private fun startTimer() {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                if (_ui.value.connection != HomeConnectionState.CONNECTED) break
+                connectedSeconds += 1
+                _ui.update { it.copy(timerText = formatTimer(connectedSeconds)) }
+            }
+        }
+    }
+
+    private fun stopTimer() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+
+    /** Chip: live speed pair while connected, measured ping while disconnected, else hidden. */
+    private fun refreshChipText() {
+        val state = _ui.value
+        val chip = when (state.connection) {
+            HomeConnectionState.CONNECTED ->
+                formatSpeedPair(state.downBytesPerSec, state.upBytesPerSec)
+            HomeConnectionState.DISCONNECTED ->
+                state.selectedServer?.let { state.pingByServer[it.id] }?.let(::formatPing)
+            HomeConnectionState.CONNECTING -> null
+        }
+        if (chip != state.chipText) _ui.update { it.copy(chipText = chip) }
+    }
+
+    // -- Power button / connect / disconnect --------------------------------
+
+    fun onPowerButton() {
+        when (_ui.value.connection) {
+            HomeConnectionState.DISCONNECTED ->
+                viewModelScope.launch { connectToSelected() }
+            HomeConnectionState.CONNECTED -> disconnectNow()
+            HomeConnectionState.CONNECTING -> Unit // Taps ignored while connecting.
+        }
+    }
+
+    /**
+     * Server tap (Servers row / featured `اتصال` / auto-connect card):
+     * select silently (no `سرور … انتخاب شد` toast), measure its ping,
+     * and connect — disconnecting first if already connected.
+     */
+    fun connectToServer(serverId: String) {
+        viewModelScope.launch {
+            selectServer(serverId)
+            if (_ui.value.connection == HomeConnectionState.CONNECTED) {
+                // Await the native teardown first: TunnelBridge.connect()
+                // returns immediately while the service still reports
+                // connected, so a switch must wait for the old tunnel
+                // to actually go down.
+                setDisconnectedUi()
+                try {
+                    bridge.disconnect()
+                } catch (_: Exception) {
+                    // Best effort — proceed to connect anyway.
+                }
+            }
+            connectToSelected()
+        }
+    }
+
+    private suspend fun connectToSelected() {
+        val selected = _ui.value.selectedServer
+        if (selected == null || leaves.isEmpty()) {
+            showToast("سروری برای اتصال در دسترس نیست")
+            return
+        }
+        if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
+        _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
+        try {
+            val info = repository.connect(selected.id)
+            if (info.isNullOrBlank()) {
+                setDisconnectedUi()
+                showToast("سروری برای اتصال در دسترس نیست")
+                return
+            }
+            lastConfig = info
+            prefs.setLastServerId(selected.id)
+            val toggles = prefs.getToggles()
+            bridge.connect(
+                TunnelBridge.ConnectParams(
+                    config = info,
+                    serverName = selected.displayName,
+                    serverId = selected.id,
+                    token = apiClient.token ?: "",
+                    adblock = toggles.adblock,
+                    directIr = toggles.directIr,
+                    killSwitch = toggles.killSwitch,
+                    autoConnect = toggles.autoConnect,
+                ),
+            )
+            prefs.setWasConnected(true)
+            setConnected(restored = false)
+            // Measure the connected server's latency with the same blob —
+            // no second /connect call.
+            measurePing(selected.id, configOverride = info)
+        } catch (e: ApiException) {
+            setDisconnectedUi()
+            showToast(
+                if (e.code == "network") {
+                    "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+                } else {
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
+                },
+            )
+        } catch (e: TunnelException) {
+            setDisconnectedUi()
+            showToast(connectErrorMessage(e.code, e.message))
+        } catch (_: Exception) {
+            setDisconnectedUi()
+            showToast("اتصال ناموفق بود؛ دوباره تلاش کنید")
+        }
+    }
+
+    /** Instant UI flip; the native teardown runs in the background (SPEC §2.3.2). */
+    fun disconnectNow() {
+        if (_ui.value.connection == HomeConnectionState.DISCONNECTED) return
+        val wasConnected = _ui.value.connection == HomeConnectionState.CONNECTED
+        setDisconnectedUi()
+        viewModelScope.launch { prefs.setWasConnected(false) }
+        if (wasConnected) {
+            viewModelScope.launch {
+                try {
+                    bridge.disconnect()
+                } catch (_: Exception) {
+                    // Best effort.
+                }
+            }
+        }
+    }
+
+    private fun setDisconnectedUi() {
+        stopTimer()
+        connectedSeconds = 0
+        _ui.update {
+            it.copy(
+                connection = HomeConnectionState.DISCONNECTED,
+                timerText = formatTimer(0),
+                downBytesPerSec = 0,
+                upBytesPerSec = 0,
+            )
+        }
+        refreshChipText()
+    }
+
+    // -- Servers --------------------------------------------------------------
+
+    private suspend fun loadServers() {
+        _ui.update { it.copy(serversLoading = true) }
+        try {
+            val splashSuggested = try {
+                repository.fetchSplash().suggestedServerId?.let(::idString)
+            } catch (_: Exception) {
+                null
+            }
+            val list = repository.fetchServers(splashSuggested)
+            leaves = list.leaves.filter { !it.placeholder }
+            countries = list.countries
+            suggestedId = list.suggestedId
+            val lastId = prefs.lastServerId.firstOrNull()
+            val target = leaves.find { it.id == lastId }
+                ?: leaves.find { it.id == list.suggestedId }
+                ?: leaves.firstOrNull()
+            val selected = target?.let { toSelectedServer(it) }
+            _ui.update {
+                it.copy(serversLoading = false, selectedServer = selected)
+            }
+            refreshChipText()
+            selected?.let { measurePing(it.id) }
+        } catch (_: Exception) {
+            _ui.update { it.copy(serversLoading = false) }
+            showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+        }
+    }
+
+    private fun toSelectedServer(leaf: ServerLeaf): SelectedServer {
+        val country = countries.find { it.id == leaf.countryId }
+        return SelectedServer(
+            id = leaf.id,
+            countryName = country?.name.orEmpty(),
+            flag = country?.flag ?: "🌐",
+            label = leaf.city,
+            isSuggested = leaf.id == suggestedId,
+        )
+    }
+
+    private fun selectServer(serverId: String) {
+        val leaf = leaves.find { it.id == serverId } ?: return
+        val selected = toSelectedServer(leaf)
+        _ui.update { it.copy(selectedServer = selected) }
+        refreshChipText()
+        measurePing(serverId)
+    }
+
+    private suspend fun maybeAutoConnect() {
+        if (autoConnectTried) return
+        autoConnectTried = true
+        if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
+        val toggles = try {
+            prefs.getToggles()
+        } catch (_: Exception) {
+            return
+        }
+        val wasConnected = try {
+            prefs.wasConnected.firstOrNull() ?: false
+        } catch (_: Exception) {
+            false
+        }
+        if (!toggles.autoConnect || !wasConnected || leaves.isEmpty()) return
+        val lastId = prefs.lastServerId.firstOrNull()
+        val target = leaves.find { it.id == lastId }
+            ?: leaves.find { it.id == suggestedId }
+            ?: return
+        connectToServer(target.id)
+    }
+
+    // -- Ping (SPEC §2.3.3) -----------------------------------------------------
+
+    /**
+     * One probe per server per 60 s, on select/connect only. Without a
+     * cached blob the probe first calls POST /connect for that server
+     * (the blob is used only to extract host:port natively; it does not
+     * start a connection). A failed probe releases the cache slot and
+     * leaves the ping hidden.
+     */
+    fun measurePing(serverId: String, configOverride: String? = null) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val last = pingAt[serverId]
+            if (last != null && now - last < PING_CACHE_MS) return@launch
+            pingAt[serverId] = now // Reserve the slot; concurrent calls skip.
+            try {
+                val config = configOverride
+                    ?: repository.connect(serverId)?.takeIf { it.isNotBlank() }
+                    ?: run {
+                        pingAt.remove(serverId)
+                        return@launch
+                    }
+                val result = bridge.ping(config)
+                _ui.update {
+                    it.copy(pingByServer = it.pingByServer + (serverId to result.ms))
+                }
+                refreshChipText()
+            } catch (_: Exception) {
+                pingAt.remove(serverId)
+            }
+        }
+    }
+
+    // -- Banner + house ad slot (SPEC §2.7.3–§2.7.4) ------------------------------
+
+    private suspend fun refreshBannerAndAds() {
+        try {
+            notifications = repository.fetchNotifications().items
+        } catch (_: Exception) {
+            // Banner/ad stay hidden; the inbox retries on open.
+        }
+        pickBanner()
+        try {
+            val slot = repository.fetchAds()["home"]
+            _ui.update {
+                it.copy(
+                    adSlot = slot?.takeIf {
+                        it.enabled == true &&
+                            (!it.title.isNullOrBlank() || !it.text.isNullOrBlank() ||
+                                !it.image.isNullOrBlank())
+                    },
+                )
+            }
+        } catch (_: Exception) {
+            // Ad slot stays hidden.
+        }
+    }
+
+    private fun pickBanner() {
+        val item = notifications.firstOrNull {
+            it.kind == "banner" && it.read != true
+        }
+        _ui.update {
+            it.copy(
+                banner = item?.let { n ->
+                    HomeBanner(
+                        id = idString(n.id).orEmpty(),
+                        title = n.title?.takeIf { t -> t.isNotBlank() } ?: "پیام سرور",
+                        body = n.body.orEmpty(),
+                        actionLabel = n.actionLabel?.takeIf { l -> l.isNotBlank() },
+                        actionUrl = n.actionUrl?.takeIf { u -> u.isNotBlank() },
+                    )
+                },
+            )
+        }
+    }
+
+    /** Dismiss (×): mark read server-side + hide; the next unread banner takes its place. */
+    fun dismissBanner() {
+        val banner = _ui.value.banner ?: return
+        _ui.update { it.copy(banner = null) }
+        viewModelScope.launch {
+            try {
+                if (banner.id.isNotBlank()) repository.markNotificationRead(banner.id)
+            } catch (_: Exception) {
+                // Optimistic dismiss stands; the inbox re-syncs on open.
+            }
+            notifications = notifications.map {
+                if (idString(it.id) == banner.id) it.copy(read = true) else it
+            }
+            pickBanner()
+        }
+    }
+
+    // -- Helpers ---------------------------------------------------------------
+
+    private fun showToast(message: String) {
+        _toast.tryEmit(message)
+    }
+
+    private fun idString(element: JsonElement?): String? {
+        if (element == null || element.isJsonNull) return null
+        return if (element.isJsonPrimitive) element.asJsonPrimitive.asString else null
+    }
+
+    companion object {
+        private const val PING_CACHE_MS = 60_000L
+    }
+}
+
+class HomeViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(HomeViewModel::class.java)) {
+            return HomeViewModel(container) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: $modelClass")
+    }
+}
