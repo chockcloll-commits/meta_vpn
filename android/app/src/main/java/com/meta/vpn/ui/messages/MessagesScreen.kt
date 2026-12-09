@@ -136,7 +136,12 @@ fun MessagesScreen(
                     uiState.error && uiState.items.isEmpty() -> MessagesError(
                         onRetry = { viewModel.refreshAsync() },
                     )
-                    uiState.items.isEmpty() -> MessagesEmpty()
+                    // Empty inbox: the FCM push note still belongs here —
+                    // it used to be reachable only when messages existed.
+                    uiState.items.isEmpty() -> MessagesEmptyWithPushNote(
+                        pushStatus = uiState.pushStatus,
+                        onRetryPush = { viewModel.retryPushRegistration() },
+                    )
                     else -> MessagesList(
                         items = uiState.items,
                         pushStatus = uiState.pushStatus,
@@ -177,6 +182,11 @@ fun MessagesScreen(
     }
 }
 
+/**
+ * Header (SPEC §2.7.1): back button at the start, M mark + `Meta` +
+ * subtitle `پیام‌های روز` centred, a 40dp spacer at the end — the same
+ * centred sub-header shape as the other sub-screens (SubHeader).
+ */
 @Composable
 private fun MessagesHeader(onBack: () -> Unit) {
     Row(
@@ -193,20 +203,31 @@ private fun MessagesHeader(onBack: () -> Unit) {
                 tint = MaterialTheme.colorScheme.onSurface,
             )
         }
-        Spacer(Modifier.width(4.dp))
-        // M-logo mark: the M polyline is the app logo; the header shows
-        // the wordmark + subtitle (same as the other screens' headers).
-        Text(
-            text = "Meta",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+        Spacer(Modifier.weight(1f))
+        com.meta.vpn.ui.MLogo(
+            logoSize = 32.dp,
+            color = MaterialTheme.colorScheme.primary,
         )
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = "پیام‌های روز",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.weight(1f, fill = false),
+        ) {
+            Text(
+                text = "Meta",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "پیام‌های روز",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(Modifier.weight(1f))
         Spacer(Modifier.size(40.dp))
     }
@@ -239,9 +260,13 @@ private fun MessagesList(
 }
 
 @Composable
-private fun PushNoteCard(status: PushStatus, onRetry: () -> Unit) {
+private fun PushNoteCard(
+    status: PushStatus,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -368,6 +393,26 @@ private fun MessagesEmpty() {
         title = "هنوز پیامی نرسیده است",
         subtitle = "پیام‌های سرور متا اینجا نمایش داده می‌شوند",
     )
+}
+
+/** Empty inbox with the FCM push note above it (SPEC §2.7.1). */
+@Composable
+private fun MessagesEmptyWithPushNote(
+    pushStatus: PushStatus,
+    onRetryPush: () -> Unit,
+) {
+    if (pushStatus != PushStatus.DENIED && pushStatus != PushStatus.FAILED) {
+        MessagesEmpty()
+        return
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        PushNoteCard(
+            status = pushStatus,
+            onRetry = onRetryPush,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
+        )
+        Box(modifier = Modifier.weight(1f)) { MessagesEmpty() }
+    }
 }
 
 @Composable

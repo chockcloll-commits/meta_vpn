@@ -206,6 +206,23 @@ class SettingsProfileTest {
     }
 
     @Test
+    fun removePendingKey_dropsOnlyThatKey() {
+        // A successful POST for one toggle must not discard other
+        // unsynced keys queued in the same pending patch.
+        val kept = SettingsViewModel.removePendingKey(
+            """{"adblock":true,"direct_ir":false}""", "adblock",
+        )
+        assertTrue(kept!!.contains("\"direct_ir\":false"))
+        assertFalse(kept.contains("adblock"))
+        // Last key out clears the store (null, not an empty "{}").
+        assertNull(
+            SettingsViewModel.removePendingKey("""{"adblock":true}""", "adblock"),
+        )
+        assertNull(SettingsViewModel.removePendingKey(null, "adblock"))
+        assertNull(SettingsViewModel.removePendingKey("not json", "adblock"))
+    }
+
+    @Test
     fun splitBypassJson_roundTrip() {
         val pkgs = listOf("com.bank.app", "com.example.ir")
         val json = SplitTunnelViewModel.buildPackageJson(pkgs)

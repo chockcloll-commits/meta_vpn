@@ -270,6 +270,10 @@ fun ColorPickerScreen(
                             }
                             .size(24.dp)
                             .clip(CircleShape)
+                            // Filled with the draft colour: a bare white
+                            // ring is invisible on the white (low
+                            // saturation) corner of the square.
+                            .background(draft, CircleShape)
                             .border(2.dp, Color.White, CircleShape),
                     )
                 }

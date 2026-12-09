@@ -295,17 +295,25 @@ fun TourOverlayHost(
     val anchors = LocalTourAnchors.current
 
     // Once-after-login auto-start (fresh login and restored session).
-    LaunchedEffect(loggedIn, state.done) {
-        viewModel.maybeAutoStart(loggedIn)
+    // Gated on the Home route: starting the tour anywhere else (e.g.
+    // on the forced-update / maintenance route) would navigate the user
+    // to Home and silently bypass the blocking screen (SPEC §1.3 step
+    // 5 order: maintenance, forced update, …, tour last).
+    LaunchedEffect(loggedIn, state.done, currentRoute) {
+        if (currentRoute == Routes.HOME) viewModel.maybeAutoStart(loggedIn)
     }
 
     // Tour-owned navigation to the step's screen.
     var tourNavTarget by remember { mutableStateOf<String?>(null) }
-    var lastTourRoute by remember { mutableStateOf<String?>(null) }
+    // Route the tour is navigating AWAY from while a tour-driven
+    // navigation is in flight (the stepIndex effect sets the target
+    // before navigating; the route effect below must not treat the
+    // still-current old route as the user walking away).
+    var previousRoute by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.stepIndex) {
         val target = state.currentStep?.route ?: return@LaunchedEffect
         if (currentRoute != target) {
-            lastTourRoute = currentRoute
+            previousRoute = currentRoute
             tourNavTarget = target
             navController.navigate(target) {
                 launchSingleTop = true
@@ -315,16 +323,26 @@ fun TourOverlayHost(
     }
 
     // The user's OWN navigation hides the overlay (tour stays owed).
+    // A tour-driven change always lands on tourNavTarget; while one is
+    // in flight the old route is not a walk-away either. Anything else
+    // — including navigating back to a previous step's route — hides
+    // the overlay, so returning Home re-shows it at step 1 (the old
+    // code exempted the previous route forever and left the tour stuck
+    // invisible at step 2).
     LaunchedEffect(currentRoute) {
         val st = viewModel.state.value
         if (st.stepIndex < 0) return@LaunchedEffect
         val expected = st.currentStep?.route
         if (tourNavTarget != null && currentRoute == tourNavTarget) {
             tourNavTarget = null
-            lastTourRoute = null
+            previousRoute = null
             return@LaunchedEffect
         }
-        if (currentRoute != expected && currentRoute != tourNavTarget && currentRoute != lastTourRoute) {
+        if (currentRoute != expected &&
+            !(tourNavTarget != null && currentRoute == previousRoute)
+        ) {
+            tourNavTarget = null
+            previousRoute = null
             viewModel.hideTemporarily()
         }
     }

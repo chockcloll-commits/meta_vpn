@@ -136,7 +136,12 @@ class SettingsViewModel(
             )
             try {
                 repository.pushSettings(mapOf(key.panelKey to value))
-                prefs.setSettingsPending(null)
+                // Drop ONLY the key that just synced — clearing the whole
+                // pending patch here used to silently discard other
+                // unsynced toggle changes queued in the meantime.
+                prefs.setSettingsPending(
+                    removePendingKey(prefs.settingsPending.first(), key.panelKey),
+                )
                 toast.show("تنظیم با موفقیت به‌روزرسانی شد")
             } catch (_: Exception) {
                 val pending = mergePendingPatch(
@@ -192,6 +197,21 @@ class SettingsViewModel(
             }
             for ((k, v) in patch) obj.put(k, v)
             return obj.toString()
+        }
+
+        /**
+         * Removes one key from the stored pending-settings JSON object.
+         * Returns null when nothing is left pending, so the store is
+         * cleared instead of holding an empty `{}`.
+         */
+        fun removePendingKey(existingJson: String?, key: String): String? {
+            val obj = try {
+                JSONObject(existingJson ?: "{}")
+            } catch (_: Exception) {
+                return null
+            }
+            obj.remove(key)
+            return if (obj.length() == 0) null else obj.toString()
         }
     }
 }

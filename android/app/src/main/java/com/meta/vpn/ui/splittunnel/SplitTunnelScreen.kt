@@ -124,7 +124,16 @@ fun SplitTunnelScreen(
                         }
                     }
                     is BaseViewModel.UiState.Error -> {
-                        EmptyStateText("دریافت لیست اپ‌ها ممکن نشد؛ دوباره تلاش کنید.")
+                        // Tapping retries the PackageManager query (same
+                        // tap-to-retry pattern as the inbox error state).
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.load() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            EmptyStateText("دریافت لیست اپ‌ها ممکن نشد؛ دوباره تلاش کنید.")
+                        }
                     }
                     is BaseViewModel.UiState.Success -> {
                         val q = query.trim().lowercase()
