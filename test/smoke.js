@@ -258,6 +258,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 4. Server list rendered from the (mocked) panel — 2 countries, 3 nodes
   const countryGroups = document.querySelectorAll('#country-list > div');
   check('2 country groups rendered', countryGroups.length === 2, `found ${countryGroups.length}`);
+  // Regression (2026-12-09, real phone): group headers rendered "سوئد ()" —
+  // nameEn is never populated, so the parens must be omitted when empty.
+  check('no empty "()" in country group headers',
+    ![...countryGroups].some((g) => g.textContent.includes('()')),
+    'a header still shows empty parens');
   const allRows = document.querySelectorAll('#pinned-list [data-server], #country-list [data-server]');
   check('server rows present (pinned + expanded Germany)', allRows.length === 3, `found ${allRows.length}`);
   const rows = document.querySelectorAll('#country-list [data-server]');

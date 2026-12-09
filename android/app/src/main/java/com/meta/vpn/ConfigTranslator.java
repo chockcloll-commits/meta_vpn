@@ -82,6 +82,15 @@ public final class ConfigTranslator {
     public static final String TUN_ADDRESS = "172.19.0.1/30";
     public static final String TUN_DNS = "172.19.0.2";
     public static final int TUN_MTU = 1500;
+    // Fixed tun inbound name. Xray invents a "utun<N>" name when this is
+    // empty by enumerating system interfaces (net.Interfaces() -> netlink),
+    // which the Android app sandbox denies (EPERM) — the exact failure
+    // seen on the owner's phone (2026-12-09): "fail to get system
+    // interface information: route ip+net: netlinkrib: permission
+    // denied". The name is only a log label for the handler (the fd
+    // comes from VpnService); Android names the VPN interface tun0, and
+    // only one VPN can be active at a time.
+    public static final String TUN_NAME = "tun0";
 
     /** Geodata file names under the working dir (see MetaVpnService). */
     public static final String GEOIP_FILE = "geoip.dat";
@@ -930,10 +939,14 @@ public final class ConfigTranslator {
             // arrives via the xray.tun.fd environment variable (see
             // xray-mobile), and the packet stack is built into the
             // core. Sniffing lets the router see http/tls hostnames.
+            // The name MUST be set (see TUN_NAME): an empty name makes
+            // Xray enumerate system interfaces to invent one, which the
+            // Android sandbox denies and connect fails.
             JSONObject tun = new JSONObject();
             tun.put("tag", "tun-in");
             tun.put("protocol", "tun");
             JSONObject tunSettings = new JSONObject();
+            tunSettings.put("name", TUN_NAME);
             tunSettings.put("mtu", TUN_MTU);
             tun.put("settings", tunSettings);
             JSONObject sniffing = new JSONObject();

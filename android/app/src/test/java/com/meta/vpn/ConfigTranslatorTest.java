@@ -630,6 +630,12 @@ public class ConfigTranslatorTest {
         assertEquals("tun", tun.getString("protocol"));
         assertEquals("tun-in", tun.getString("tag"));
         assertEquals(1500, tun.getJSONObject("settings").getInt("mtu"));
+        // Regression: an empty tun name makes Xray enumerate system
+        // interfaces (net.Interfaces -> netlink), which the Android app
+        // sandbox denies — connect failed on the owner's phone with
+        // "fail to get system interface information: route ip+net:
+        // netlinkrib: permission denied" (2026-12-09).
+        assertEquals("tun0", tun.getJSONObject("settings").getString("name"));
         assertTrue("sniffing must be enabled", tun.getJSONObject("sniffing").getBoolean("enabled"));
         JSONArray destOverride = tun.getJSONObject("sniffing").getJSONArray("destOverride");
         assertEquals("http", destOverride.getString(0));

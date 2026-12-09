@@ -2239,7 +2239,7 @@ function countryGroup(country) {
       <span class="flex items-center gap-3 min-w-0">
         <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
         <span class="flex flex-col min-w-0">
-          <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
+          <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name}${country.nameEn ? ` (${country.nameEn})` : ''}</span>
           <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور${country.note ? ` • ${country.note}` : ''}</span>
         </span>
       </span>
