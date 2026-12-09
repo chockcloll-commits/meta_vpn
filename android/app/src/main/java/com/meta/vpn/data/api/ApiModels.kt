@@ -23,6 +23,9 @@ data class LoginResponse(
 
 data class AuthUser(
     val username: String? = null,
+    // Plan display name (SPEC §2.6/§3.1) — used by the Profile screen's
+    // status chip + subscription row. Absent on older panel responses.
+    @SerializedName("plan_type") val planType: String? = null,
     @SerializedName("remaining_gb") val remainingGb: Double? = null,
     @SerializedName("total_quota_gb") val totalQuotaGb: Double? = null,
     @SerializedName("used_gb") val usedGb: Double? = null,
