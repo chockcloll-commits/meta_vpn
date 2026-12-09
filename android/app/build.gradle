@@ -102,6 +102,13 @@ android {
             universalApk true
         }
     }
+    testOptions {
+        // Robolectric screenshot tests (LoginHomeScreenshotTest) need
+        // the real resources (fonts, drawables, themes).
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
     buildTypes {
         // R8 minification + resource shrinking on BOTH build types
         // (owner order 2026-12-09): the app shell is mostly Capacitor +
@@ -166,6 +173,12 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
+    // JVM screenshot tests for the Compose screens (Robolectric native
+    // graphics + compose-ui-test). Local + CI: renders the real Login /
+    // Home screens and writes PNGs for visual review.
+    testImplementation 'org.robolectric:robolectric:4.13'
+    testImplementation 'androidx.compose.ui:ui-test-junit4'
+    testImplementation 'androidx.test:core:1.6.1'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

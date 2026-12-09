@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -53,11 +55,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +74,7 @@ import com.meta.vpn.ui.MLogo
 import com.meta.vpn.ui.messages.HomeBanner
 import com.meta.vpn.ui.messages.MessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
+import com.meta.vpn.ui.theme.mix
 import com.meta.vpn.ui.theme.relativeLuminance
 import kotlinx.coroutines.delay
 
@@ -169,11 +174,14 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(16.dp))
 
-                // 3. Title + subtitle (per-state copy, SPEC §2.3).
+                // 3. Title + subtitle (per-state copy, SPEC §2.3; www: 22sp bold title, 13sp subtitle).
                 val copy = homeCopy(ui.connection)
                 Text(
                     text = copy.title,
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                     color = homeTitleColor(ui.connection),
                     textAlign = TextAlign.Center,
                 )
@@ -181,7 +189,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = copy.subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
@@ -215,8 +223,9 @@ fun HomeScreen(
                     )
                 }
 
-                // Clearance above the bottom nav.
-                Spacer(Modifier.height(96.dp))
+                // Clearance above the floating bottom nav (the Scaffold
+                // innerPadding already accounts for the nav itself).
+                Spacer(Modifier.height(24.dp))
             }
         }
 
@@ -294,39 +303,76 @@ private fun HomeHeader(
     onProfileClick: () -> Unit,
     onSettingsClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onProfileClick, modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = Icons.Filled.Person,
-                contentDescription = "حساب کاربری",
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
-        }
+    // www: fixed 64dp header, frosted surface (80%), hairline bottom
+    // border, 20dp side padding, round bordered 40dp buttons.
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+                .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MLogo(logoSize = 20.dp, color = MaterialTheme.colorScheme.primary)
-            Text(
-                text = "صفحه اصلی",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = 8.dp),
-            )
+            HeaderRoundButton(onClick = onProfileClick, contentDescription = "حساب کاربری") {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                MLogo(logoSize = 20.dp, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = "صفحه اصلی",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            HeaderRoundButton(onClick = onSettingsClick, contentDescription = "تنظیمات شبکه") {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
-        IconButton(onClick = onSettingsClick, modifier = Modifier.size(40.dp)) {
-            Icon(
-                imageVector = Icons.Filled.Tune,
-                contentDescription = "تنظیمات شبکه",
-                tint = MaterialTheme.colorScheme.onSurface,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        )
+    }
+}
+
+/** Round 40dp bordered header button (www). */
+@Composable
+private fun HeaderRoundButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest, CircleShape)
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                shape = CircleShape,
             )
-        }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
     }
 }
 
@@ -350,38 +396,64 @@ private fun StatusPill(
         HomeConnectionState.CONNECTING -> "در حال اتصال..."
         HomeConnectionState.CONNECTED -> "متصل"
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .background(dotColor, CircleShape),
-        )
-        Text(
-            text = pillText,
-            style = MaterialTheme.typography.labelLarge,
-            color = textColor,
-            modifier = Modifier.padding(start = 6.dp),
-        )
-        Text(
-            text = " • ",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Icon(
-            imageVector = Icons.Filled.Schedule,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = timerText,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp),
-        )
+    // www #home-pill: a bordered pill (white bg, hairline border,
+    // soft shadow) — the old bare Row looked unfinished next to it.
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = CircleShape,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        ),
+        shadowElevation = 1.dp,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(dotColor, CircleShape),
+            )
+            Text(
+                text = pillText,
+                style = MaterialTheme.typography.labelLarge,
+                color = textColor,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+            Text(
+                text = " • ",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = timerText,
+                // www: 12sp timer.
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+        }
     }
 }
 
+/**
+ * Power button (www, styles.css .mv-btn-*): a 144dp outer disc with a
+ * per-state gradient + 2dp border + shadow, an 80dp inner disc holding
+ * the 44dp icon, and the label BELOW the inner disc. Rings are 3
+ * concentric circles (192/240/288dp) centred exactly on the button.
+ *
+ * The old Compose version put the icon AND the label inside one flat
+ * 144dp disc with no inner disc, no border and no gradient — visibly
+ * different from the build Arshia liked.
+ */
 @Composable
 private fun PowerButton(
     connection: HomeConnectionState,
@@ -393,48 +465,88 @@ private fun PowerButton(
     val isDark = scheme.background.relativeLuminance() < 0.5
     val accent = scheme.primaryContainer
     val amber = Color(0xFFD99B26)
+    val grey = if (isDark) Color(0xFF94A3B8) else Color(0xFF6C7A72)
 
-    val discBrush: Brush? = when (connection) {
-        HomeConnectionState.DISCONNECTED -> null
-        HomeConnectionState.CONNECTING -> Brush.linearGradient(
-            listOf(amber, Color(0xFFB97F14)),
-        )
-        HomeConnectionState.CONNECTED -> Brush.linearGradient(
-            listOf(accent, accent),
-        )
+    // Outer-disc gradient + border per state (www .mv-btn-*).
+    val discBrush: Brush = remember(connection, accent, isDark) {
+        when (connection) {
+            HomeConnectionState.DISCONNECTED -> if (isDark) {
+                Brush.linearGradient(listOf(Color(0xFF13231E), Color(0xFF0C1914)))
+            } else {
+                Brush.linearGradient(
+                    listOf(Color.White, Color.White.mix(accent, 0.08f)),
+                )
+            }
+            HomeConnectionState.CONNECTING -> if (isDark) {
+                Brush.linearGradient(listOf(Color(0xFF1D1A10), Color(0xFF141109)))
+            } else {
+                Brush.linearGradient(listOf(Color.White, Color(0xFFFDF6E8)))
+            }
+            HomeConnectionState.CONNECTED -> Brush.linearGradient(listOf(accent, accent))
+        }
     }
+    val discBorder: Color = when (connection) {
+        HomeConnectionState.DISCONNECTED ->
+            if (isDark) Color.White.copy(alpha = 0.12f) else scheme.primary.copy(alpha = 0.3f)
+        HomeConnectionState.CONNECTING -> amber.copy(alpha = 0.55f)
+        HomeConnectionState.CONNECTED -> accent
+    }
+    // Icon: grey / amber while connecting (www: amber, not white) /
+    // white on the accent disc (dark: dark text).
     val iconColor = when (connection) {
-        HomeConnectionState.DISCONNECTED -> Color(0xFF6C7A72)
-        HomeConnectionState.CONNECTING -> Color.White
+        HomeConnectionState.DISCONNECTED -> grey
+        HomeConnectionState.CONNECTING -> amber
         HomeConnectionState.CONNECTED -> if (isDark) Color(0xFF0F1715) else Color.White
     }
+    // Label: grey medium, except connected (semibold, same as the icon).
     val labelColor = when (connection) {
-        HomeConnectionState.DISCONNECTED -> Color(0xFF6C7A72)
-        HomeConnectionState.CONNECTING -> scheme.tertiary
         HomeConnectionState.CONNECTED -> iconColor
+        else -> grey
+    }
+    val labelWeight = if (connection == HomeConnectionState.CONNECTED) {
+        FontWeight.SemiBold
+    } else {
+        FontWeight.Medium
+    }
+    // Inner 80dp disc: white (light) / faint white (dark) with a hairline
+    // border — transparent when connected (BUG 21: never white-on-white).
+    val innerDiscColor = when (connection) {
+        HomeConnectionState.CONNECTED -> Color.Transparent
+        else -> if (isDark) Color.White.copy(alpha = 0.03f) else scheme.surfaceContainerLowest
+    }
+    val innerDiscBorder = when (connection) {
+        HomeConnectionState.CONNECTED -> Color.Transparent
+        else -> if (isDark) Color.White.copy(alpha = 0.06f) else scheme.primary.copy(alpha = 0.25f)
     }
 
     Box(
         modifier = Modifier.size(288.dp),
         contentAlignment = Alignment.Center,
     ) {
-        // 3 concentric rings (192/240/288dp), centred exactly on the button.
-        if (connection != HomeConnectionState.DISCONNECTED) {
-            val ringColor = if (connection == HomeConnectionState.CONNECTING) amber else accent
-            RippleRings(color = ringColor, animate = animationsOn)
-        } else {
-            // Static faint rings while disconnected (no motion, no fake state).
-            for (ringSize in listOf(192.dp, 240.dp)) {
+        // 3 concentric rings (192/240/288dp), centred exactly on the
+        // button. Disconnected: static www rings (primary-tinted
+        // borders + faint container fill). Connected/connecting: the
+        // rippling 68% rings.
+        if (connection == HomeConnectionState.DISCONNECTED) {
+            for ((ringSize, borderAlpha, fillAlpha) in listOf(
+                Triple(288.dp, 0.22f, 0.07f),
+                Triple(240.dp, 0.30f, 0.10f),
+                Triple(192.dp, 0.40f, 0.14f),
+            )) {
                 Box(
                     modifier = Modifier
                         .size(ringSize)
+                        .background(accent.copy(alpha = fillAlpha), CircleShape)
                         .border(
                             width = 1.dp,
-                            color = scheme.outlineVariant.copy(alpha = 0.5f),
+                            color = scheme.primary.copy(alpha = borderAlpha),
                             shape = CircleShape,
                         ),
                 )
             }
+        } else {
+            val ringColor = if (connection == HomeConnectionState.CONNECTING) amber else accent
+            RippleRings(color = ringColor, animate = animationsOn)
         }
 
         // Connecting: rotating arc on the disc edge (1.4 s spin).
@@ -465,28 +577,41 @@ private fun PowerButton(
         Box(
             modifier = Modifier
                 .size(144.dp)
-                .clip(CircleShape)
-                .then(
-                    if (discBrush != null) {
-                        Modifier.background(discBrush)
+                .shadow(
+                    elevation = if (connection == HomeConnectionState.CONNECTED) 12.dp else 8.dp,
+                    shape = CircleShape,
+                    spotColor = if (connection == HomeConnectionState.CONNECTED) {
+                        accent.copy(alpha = 0.35f)
                     } else {
-                        Modifier.background(scheme.surfaceContainerLowest)
+                        scheme.primary.copy(alpha = 0.15f)
                     },
                 )
+                .clip(CircleShape)
+                .background(discBrush)
+                .border(width = 2.dp, color = discBorder, shape = CircleShape)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Filled.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = iconColor,
-                    modifier = Modifier.size(44.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .background(innerDiscColor, CircleShape)
+                        .border(1.dp, innerDiscBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = iconColor,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = buttonLabel,
                     fontSize = 11.sp,
+                    fontWeight = labelWeight,
                     color = labelColor,
                     textAlign = TextAlign.Center,
                 )
@@ -540,6 +665,27 @@ private fun RippleRings(color: Color, animate: Boolean) {
     }
 }
 
+/** Pulsing 6dp accent dot (www `animate-pulse` on the suggested chip). */
+@Composable
+private fun PulsingDot() {
+    val transition = rememberInfiniteTransition(label = "suggested-dot")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            tween(1000, easing = LinearEasing),
+            RepeatMode.Reverse,
+        ),
+        label = "suggested-dot-alpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(6.dp)
+            .alpha(alpha)
+            .background(MaterialTheme.colorScheme.primary, CircleShape),
+    )
+}
+
 @Composable
 private fun SelectedServerSection(
     selectedServer: SelectedServer?,
@@ -554,34 +700,21 @@ private fun SelectedServerSection(
         ) {
             Text(
                 text = "موقعیت سرور انتخابی",
-                style = MaterialTheme.typography.labelLarge,
+                // www: 12sp medium.
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (selectedServer != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = CircleShape,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .background(
-                                    MaterialTheme.colorScheme.primary,
-                                    CircleShape,
-                                ),
-                        )
-                        Text(
-                            text = if (selectedServer.isSuggested) "پیشنهادی متا" else "انتخاب شما",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
+                // www: no pill background — pulsing accent dot + primary text.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PulsingDot()
+                    Text(
+                        text = if (selectedServer.isSuggested) "پیشنهادی متا" else "انتخاب شما",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
                 }
             }
         }
@@ -615,12 +748,17 @@ private fun SelectedServerSection(
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Flag tile (44dp).
+                // Flag tile (44dp, www: gradient tile).
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .background(
-                            MaterialTheme.colorScheme.surfaceContainer,
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.surfaceContainer,
+                                    MaterialTheme.colorScheme.surfaceContainerHighest,
+                                ),
+                            ),
                             RoundedCornerShape(10.dp),
                         ),
                     contentAlignment = Alignment.Center,
@@ -661,21 +799,44 @@ private fun SelectedServerSection(
                 }
                 // Speed/ping chip (shrink-0, max ~45% of the card width).
                 // Shown ONLY: live speed while connected, measured ping
-                // while disconnected — never a fake number.
+                // while disconnected — never a fake number. www style:
+                // primary-tinted bg + border, speed icon, 12sp semibold
+                // primary text.
                 if (chipText != null) {
+                    val isSpeed = chipText.contains("B/s")
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        ),
                         modifier = Modifier.widthIn(max = 160.dp),
                     ) {
-                        Text(
-                            text = chipText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            if (isSpeed) {
+                                Icon(
+                                    imageVector = Icons.Filled.Speed,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(Modifier.size(6.dp))
+                            }
+                            Text(
+                                text = chipText,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 Icon(

@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +34,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
@@ -96,18 +99,29 @@ fun LoginScreen(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
+        // Footer pinned to the bottom (www `mt-auto`): the logo + fields
+        // scroll above it on small screens / with the keyboard open,
+        // the footer itself stays put. The 448dp column is centred.
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Column(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 448.dp)
+                .padding(horizontal = 24.dp)
+                .padding(top = 56.dp, bottom = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
                 modifier = Modifier
-                    .widthIn(max = 448.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(top = 56.dp, bottom = 40.dp),
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Logo block: concentric soft circles + M-logo + title + subtitle.
@@ -127,13 +141,18 @@ fun LoginScreen(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = "Meta VPN",
-                    style = MaterialTheme.typography.headlineMedium,
+                    // www: 26sp bold (the old 20sp headlineMedium was visibly smaller).
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "اینترنت آزاد، امن و پرسرعت — در یک لمس",
-                    style = MaterialTheme.typography.bodyMedium,
+                    // www: 13sp.
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
@@ -156,8 +175,13 @@ fun LoginScreen(
                             keyboardType = KeyboardType.Text,
                             imeAction = ImeAction.Next,
                         ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        // www: 48dp tall, 12dp radius, white (light) /
+                        // faint-white (dark) fill, hairline border.
+                        shape = RoundedCornerShape(12.dp),
+                        colors = loginFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
@@ -200,8 +224,11 @@ fun LoginScreen(
                         keyboardActions = KeyboardActions(
                             onDone = { viewModel.submit(force = false) },
                         ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = loginFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(
@@ -211,7 +238,7 @@ fun LoginScreen(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = Color.White,
                         ),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
@@ -225,7 +252,8 @@ fun LoginScreen(
                         Spacer(Modifier.height(12.dp))
                         Text(
                             text = ui.error!!,
-                            style = MaterialTheme.typography.bodyMedium,
+                            // www: 13sp medium.
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                             color = MaterialTheme.colorScheme.error,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
@@ -242,7 +270,7 @@ fun LoginScreen(
                                 ),
                                 contentColor = MaterialTheme.colorScheme.error,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(44.dp),
@@ -254,22 +282,36 @@ fun LoginScreen(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(40.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "اتصال مستقیم به سرور متا",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "نسخه $APP_VERSION_FA",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
+            }
+
+            Spacer(Modifier.height(40.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "اتصال مستقیم به سرور متا",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "نسخه $APP_VERSION_FA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         }
     }
 }
+
+/** Login field colours (www): filled, hairline border, accent on focus. */
+@Composable
+private fun loginFieldColors() = OutlinedTextFieldDefaults.colors(
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    focusedBorderColor = MaterialTheme.colorScheme.primary,
+    disabledBorderColor = MaterialTheme.colorScheme.outlineVariant,
+    cursorColor = MaterialTheme.colorScheme.primary,
+)
