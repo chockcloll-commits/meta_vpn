@@ -42,6 +42,10 @@ android {
     // features used by the new UI. The old WebView UI (www/) is untouched.
     buildFeatures {
         compose true
+        // BuildConfig (BuildConfig.DEBUG / VERSION_CODE) is referenced by
+        // the Kotlin scaffold (MetaApiClient, AppViewModel). AGP 8+
+        // disables BuildConfig generation by default — enable it.
+        buildConfig true
     }
     signingConfigs {
         release {
