@@ -1,8 +1,15 @@
 # Meta VPN — Android (debug APK)
 #
 # Builds the Capacitor Android app and uploads the debug APK as a workflow
-# artifact. No secrets are needed: this is a debug build, unsigned.
-# A release (signed) build is a later step, once a keystore exists.
+# artifact. No secrets are needed for the build itself: this is a debug
+# build, unsigned. A release (signed) build is a later step, once a
+# keystore exists.
+#
+# Telegram notify: after every run the last step sends the build result
+# (and the APK file itself when it is under Telegram's 50 MB bot limit)
+# to the owner's Telegram chat via the TELEGRAM_BOT_TOKEN repository
+# secret. Without that secret the step skips silently and the build is
+# unaffected.
 #
 # Release: a manual dispatch with build_release: true builds the release
 # APK UNSIGNED in CI (no secrets needed) and uploads it as
@@ -368,3 +375,61 @@ jobs:
           name: meta-vpn-release-apk-unsigned
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+      - name: Notify Telegram (build result + APK)
+        # Runs even when the build failed (if: always) so the owner hears
+        # about red builds too. Never fails the job (continue-on-error):
+        # a Telegram outage must not turn a green build red.
+        # Needs the TELEGRAM_BOT_TOKEN repository secret; without it the
+        # step skips silently. Chat id is the owner's build group.
+        if: always()
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: "-1005701689859"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -u
+          if [ -z "${TG_TOKEN:-}" ]; then
+            echo "TELEGRAM_BOT_TOKEN secret not set — skipping Telegram notify."
+            exit 0
+          fi
+          STATUS="${{ job.status }}"
+          if [ "${{ inputs.build_release }}" = "true" ]; then
+            KIND="release (unsigned)"
+            APK="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            KIND="debug"
+            APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          if [ "$STATUS" = "success" ]; then ICON="✅"; else ICON="❌"; fi
+          SHA="$(git rev-parse --short HEAD 2>/dev/null || echo "?")"
+          MSG="$ICON Meta VPN — بیلد $KIND
+          وضعیت: $STATUS
+          برنچ: ${{ github.ref_name }}
+          کامیت: $SHA
+          ران: ${{ github.run_number }}
+          لینک: $RUN_URL"
+          if [ "$STATUS" = "success" ] && [ "$KIND" = "release (unsigned)" ]; then
+            MSG="$MSG
+          نکته: این اماپه هنوز امضا نشده؛ امضای محلی و انتشار در ادامه انجام می‌شود."
+          fi
+          curl -s -X POST "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
+            -d "chat_id=$TG_CHAT_ID" --data-urlencode "text=$MSG" \
+            -d "disable_web_page_preview=true" -o /tmp/tg-msg.json -w "sendMessage HTTP:%{http_code}\n"
+          cat /tmp/tg-msg.json; echo
+          # Send the APK file itself when the build succeeded and the file
+          # fits Telegram's 50 MB bot-upload limit.
+          if [ "$STATUS" = "success" ] && [ -f "$APK" ]; then
+            SIZE=$(stat -c%s "$APK")
+            if [ "$SIZE" -lt 52428800 ]; then
+              echo "Sending APK ($SIZE bytes) to Telegram…"
+              curl -s -X POST "https://api.telegram.org/bot$TG_TOKEN/sendDocument" \
+                -F "chat_id=$TG_CHAT_ID" -F "document=@$APK" \
+                -F "caption=Meta VPN — بیلد $KIND ($SHA)" \
+                -o /tmp/tg-doc.json -w "sendDocument HTTP:%{http_code}\n"
+              cat /tmp/tg-doc.json; echo
+            else
+              echo "APK is $SIZE bytes (> 50 MB Telegram bot limit) — file not sent; link above."
+            fi
+          fi
