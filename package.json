@@ -9,11 +9,12 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "GPL-3.0-or-later",
   "dependencies": {
     "@capacitor/android": "^7.6.11",
     "@capacitor/cli": "^7.6.11",
-    "@capacitor/core": "^7.6.11"
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/push-notifications": "^7.0.7"
   },
   "devDependencies": {
     "jsdom": "^31.0.1",

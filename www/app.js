@@ -208,6 +208,336 @@ async function apiRedeem(code) {
   return api.request('/off-code-check', { method: 'POST', form: true, body: { code } });
 }
 
+/* ---------- settings sync / notifications / splash (2026-12-09) ----------
+   Live shapes: see goals/meta-vpn-android-app/hidden_files/
+   notifications-sync-2026-12-09-API-CONTRACT.md. Base is /api/v2.
+   Errors are { success:false, message }; created_at is "YYYY-MM-DD HH:MM:SS". */
+async function apiFetchSettings() {
+  const data = await api.request('/api/v2/settings', { method: 'GET' });
+  return (data && data.settings) || {};
+}
+async function apiPushSettings(patch) {
+  const data = await api.request('/api/v2/settings', { method: 'POST', body: patch });
+  return (data && data.settings) || {};
+}
+async function apiFetchNotifications() {
+  const data = await api.request('/api/v2/notifications', { method: 'GET' });
+  return {
+    notifications: Array.isArray(data.notifications) ? data.notifications : [],
+    unreadCount: typeof data.unread_count === 'number' ? data.unread_count : null,
+  };
+}
+async function apiMarkNotificationRead(id) {
+  return api.request(`/api/v2/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+}
+async function apiPostFcmToken(token) {
+  return api.request('/api/v2/fcm-token', {
+    method: 'POST',
+    body: { token, device_info: 'Meta VPN Android 1.0' },
+  });
+}
+/* Change password — POST /profile/change-password reads form data
+   (parseBody), fields current_password + password (new). 422 auth_failed
+   = wrong current password; 422 validation_error = new password too
+   short (< 4). The session is NOT invalidated: the user stays logged in. */
+async function apiChangePassword(currentPassword, newPassword) {
+  return api.request('/profile/change-password', {
+    method: 'POST', form: true,
+    body: { current_password: currentPassword, password: newPassword },
+  });
+}
+async function apiFetchSplash() {
+  // Public endpoint (no auth needed): the panel's update policy + alert.
+  const data = await api.request('/api/v2/splash', { method: 'GET', auth: false });
+  return (data && data.setting) || {};
+}
+
+/* ---------- settings sync (server ↔ app, 2026-12-09) ----------
+   The panel is the source of truth: on login and on a restored session
+   GET /api/v2/settings wins over localStorage (toggles + Tunnel options
+   are re-applied from it). A toggle change saves locally AND POSTs
+   immediately (best-effort); a failed POST is kept as a pending patch in
+   localStorage and retried on the next launch, before the GET. Server
+   defaults when no row exists: adblock/direct_ir/kill_switch off,
+   auto_connect on. */
+const SETTING_DEFS = [
+  { key: 'adblock', storage: 'meta-vpn-adblock', el: 'setting-adblock', def: false },
+  { key: 'direct_ir', storage: 'meta-vpn-direct-ir', el: 'setting-direct-ir', def: false },
+  { key: 'kill_switch', storage: 'meta-vpn-killswitch', el: 'setting-killswitch', def: false },
+  { key: 'auto_connect', storage: 'meta-vpn-autoconnect', el: 'setting-auto-connect', def: true },
+];
+const SETTINGS_DEFAULTS = { adblock: false, direct_ir: false, kill_switch: false, auto_connect: true };
+function settingsFromLocal() {
+  const out = {};
+  SETTING_DEFS.forEach((d) => {
+    let raw = null;
+    try { raw = localStorage.getItem(d.storage); } catch (e) { /* storage unavailable */ }
+    out[d.key] = raw === null ? d.def : raw === '1';
+  });
+  return out;
+}
+function readPendingSettings() {
+  try {
+    const raw = localStorage.getItem('meta-vpn-settings-pending');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (e) { return null; }
+}
+function storePendingSettings(patch) {
+  try {
+    const merged = { ...(readPendingSettings() || {}), ...patch };
+    localStorage.setItem('meta-vpn-settings-pending', JSON.stringify(merged));
+  } catch (e) { /* storage unavailable */ }
+}
+function clearPendingSettings() {
+  try { localStorage.removeItem('meta-vpn-settings-pending'); } catch (e) { /* ignore */ }
+}
+/* Apply a settings object to localStorage + the Settings toggles + the
+   native tunnel (live routing reload while connected). */
+function applySettingsToUI(settings) {
+  SETTING_DEFS.forEach((d) => {
+    const value = settings && settings[d.key] !== undefined ? !!settings[d.key] : d.def;
+    try { localStorage.setItem(d.storage, value ? '1' : '0'); } catch (e) { /* ignore */ }
+    const el = document.getElementById(d.el);
+    if (el) el.checked = value;
+  });
+  Tunnel.setOptions(Tunnel.settings()).catch(() => { /* no tunnel */ });
+}
+/* Server wins: push any pending patch first, then GET and apply. */
+async function syncSettingsFromServer() {
+  if (!state.loggedIn || !api.token) return false;
+  try {
+    const pending = readPendingSettings();
+    if (pending) {
+      try { await apiPushSettings(pending); clearPendingSettings(); } catch (e) { /* keep pending; GET still applies server truth */ }
+    }
+    const server = await apiFetchSettings();
+    applySettingsToUI({ ...SETTINGS_DEFAULTS, ...server });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+/* Best-effort push after a toggle change; on failure the patch stays
+   pending and is retried on the next launch (local value is kept).
+   Resolves true only when the panel confirmed the write — the toggle
+   handler toasts honestly on that (no fake "updated" when the server
+   never got it). */
+function pushSettingsPatch(patch) {
+  if (!state.loggedIn || !api.token) { storePendingSettings(patch); return Promise.resolve(false); }
+  return apiPushSettings(patch)
+    .then(() => true)
+    .catch(() => { storePendingSettings(patch); return false; });
+}
+
+/* ---------- FCM push (Capacitor PushNotifications, 2026-12-09) ----------
+   CLIENT IS LIVE (2026-12-09 ~04:10 Tehran): the owner provided the real
+   google-services.json (Firebase project meta-9387a, package com.meta.vpn)
+   at android/app/google-services.json, @capacitor/push-notifications
+   7.0.7 is installed + cap-synced (native plugin registered), and the
+   Google Services Gradle plugin (4.4.2, already on the root classpath)
+   applies in android/app/build.gradle whenever the file is present. On
+   a real device the flow below requests permission, registers with FCM
+   and POSTs the token to the panel — no Firebase project setup left on
+   the client. What is STILL missing is the SERVER side: the panel's
+   fcm_service_account_json is empty, so attemptFcmPush returns
+   fcm_not_configured and nothing can be sent until the owner provides
+   the FCM service-account key (Firebase console → Service accounts →
+   Generate new private key). Until then the inbox polling below is the
+   delivery path. In the web preview there is no native plugin at all:
+   every call below is a silent no-op and the app behaves exactly as
+   before. */
+const FcmPush = {
+  _plugin() {
+    try {
+      const C = window.Capacitor;
+      if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
+      const p = C.Plugins && C.Plugins.PushNotifications;
+      return (p && typeof p.requestPermissions === 'function' && typeof p.register === 'function') ? p : null;
+    } catch (e) { return null; }
+  },
+  get available() { return !!this._plugin(); },
+  _registered: false,
+  // Honest push state for the inbox note: 'unknown' (never tried),
+  // 'ok' (token posted), 'denied' (permission refused by the user),
+  // 'failed' (registration or the token POST errored). The web preview
+  // has no plugin at all, so `available` stays false there and the note
+  // never appears — the inbox itself is the delivery path on web.
+  status: 'unknown',
+  async register() {
+    if (this._registered) return false;
+    const p = this._plugin();
+    if (!p || !state.loggedIn) return false;
+    try {
+      const perm = await p.requestPermissions();
+      if (perm && perm.receive === 'denied') { this.status = 'denied'; return false; }
+      // The token arrives on the 'registration' event; errors on
+      // 'registrationError'. A received push refreshes the inbox —
+      // polling is the delivery path until FCM is configured server-side.
+      // A tapped push re-checks /splash (fresh): if the panel now
+      // requires a newer version, the update dialog opens — tapping a
+      // forced-update notification lands the user on the dialog.
+      if (typeof p.addListener === 'function') {
+        p.addListener('registration', (tok) => { if (tok && tok.value) this._sendToken(tok.value); });
+        p.addListener('registrationError', () => { this.status = 'failed'; });
+        p.addListener('pushNotificationReceived', () => {
+          refreshNotifications().catch(() => { /* inbox stays as-is */ });
+          checkForcedUpdate(true).catch(() => { /* no update pending */ });
+        });
+        p.addListener('pushNotificationActionPerformed', () => {
+          checkForcedUpdate(true).catch(() => { /* no update pending */ });
+        });
+      }
+      await p.register();
+      this._registered = true;
+      return true;
+    } catch (e) { this.status = 'failed'; return false; }
+  },
+  async _sendToken(token) {
+    try {
+      // One POST per token: re-registering the same token is a no-op.
+      if (localStorage.getItem('meta-vpn-fcm-token') === token) { this.status = 'ok'; return; }
+      await apiPostFcmToken(token);
+      this.status = 'ok';
+      try { localStorage.setItem('meta-vpn-fcm-token', token); } catch (e) { /* ignore */ }
+    } catch (e) { this.status = 'failed'; /* best effort — inbox polling still delivers */ }
+  },
+  reset() {
+    this._registered = false;
+    this.status = 'unknown';
+    try { localStorage.removeItem('meta-vpn-fcm-token'); } catch (e) { /* ignore */ }
+  },
+};
+
+/* ---------- forced update + maintenance mode (2026-12-09) ----------
+   Both read the SAME /api/v2/splash setting (one fetch, cached 60 s):
+   - min_version_code (fallback: force_update_version_code) above this
+     build's APP_VERSION_CODE blocks the app on a full-screen,
+     non-bypassable update screen; a newer last_version_code only shows a
+     dismissible prompt. Checked AFTER auth (login / restored session),
+     before the main UI — never before login.
+   - maintenance_mode (bool) + maintenance_message (string): when true
+     the panel is under maintenance and the app shows a blocking
+     maintenance screen (no bypass) with the panel's message. Checked on
+     launch AND after auth. Version codes arrive as strings ("1",
+     "1.0.0"); only the leading integer is a version code. */
+let _splashCache = null; // { setting, at } — one splash fetch per minute
+async function fetchSplashSetting(force) {
+  const now = Date.now();
+  if (!force && _splashCache && now - _splashCache.at < 60000) return _splashCache.setting;
+  const setting = await apiFetchSplash();
+  _splashCache = { setting, at: now };
+  return setting;
+}
+function truthyFlag(v) {
+  return v === true || v === 1 || v === '1' || v === 'true';
+}
+async function checkMaintenanceMode(force) {
+  try {
+    const setting = await fetchSplashSetting(force);
+    if (truthyFlag(setting.maintenance_mode)) {
+      showMaintenanceScreen(typeof setting.maintenance_message === 'string' ? setting.maintenance_message : '');
+      return true;
+    }
+    hideMaintenanceScreen();
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+function showMaintenanceScreen(message) {
+  const screen = document.getElementById('maintenance-screen');
+  if (!screen) return;
+  const text = document.getElementById('maintenance-message');
+  if (text) {
+    text.textContent = (message || '').trim()
+      || 'سرور متا موقتاً در دست تعمیر است؛ لطفاً کمی بعد دوباره تلاش کنید.';
+  }
+  screen.classList.remove('hidden');
+  screen.classList.add('flex');
+}
+function hideMaintenanceScreen() {
+  const screen = document.getElementById('maintenance-screen');
+  if (!screen) return;
+  screen.classList.add('hidden');
+  screen.classList.remove('flex');
+}
+function parseVersionCode(v) {
+  if (v == null) return null;
+  const n = parseInt(String(v).trim().split('.')[0], 10);
+  return Number.isFinite(n) ? n : null;
+}
+async function checkForcedUpdate() {
+  try {
+    const setting = await fetchSplashSetting();
+    const min = parseVersionCode(setting.min_version_code);
+    const forcedMin = min != null ? min : parseVersionCode(setting.force_update_version_code);
+    const last = parseVersionCode(setting.last_version_code);
+    if (forcedMin != null && forcedMin > APP_VERSION_CODE) {
+      showUpdateScreen(true, setting);
+      return 'forced';
+    }
+    if (last != null && last > APP_VERSION_CODE) {
+      showUpdateScreen(false, setting);
+      return 'optional';
+    }
+    return 'ok';
+  } catch (e) {
+    return 'error';
+  }
+}
+function showUpdateScreen(forced, setting) {
+  const screen = document.getElementById('update-screen');
+  if (!screen) return;
+  const title = document.getElementById('update-title');
+  const text = document.getElementById('update-text');
+  const version = document.getElementById('update-version');
+  const link = document.getElementById('update-link');
+  const dismiss = document.getElementById('update-dismiss-btn');
+  if (title) title.textContent = forced ? 'به‌روزرسانی اجباری' : 'نسخهٔ جدید در دسترس است';
+  if (text) {
+    text.textContent = forced
+      ? 'این نسخه دیگر پشتیبانی نمی‌شود. برای ادامهٔ استفاده از Meta VPN، برنامه را به‌روز کنید.'
+      : 'نسخهٔ جدیدی از Meta VPN منتشر شده است؛ برای بهترین تجربه، برنامه را به‌روز کنید.';
+  }
+  if (version) {
+    const min = parseVersionCode(setting.min_version_code) ?? parseVersionCode(setting.force_update_version_code);
+    version.textContent = forced
+      ? `نسخهٔ فعلی: ${APP_VERSION} • حداقل نسخهٔ لازم: ${faNum(min != null ? min : '?')}`
+      : `نسخهٔ فعلی: ${APP_VERSION}`;
+  }
+  const resellerNote = document.getElementById('update-reseller-note');
+  if (link) {
+    const url = typeof setting.link_update_app === 'string' ? setting.link_update_app.trim() : '';
+    if (url) {
+      link.href = url;
+      link.classList.remove('hidden');
+      link.classList.add('flex');
+      if (resellerNote) resellerNote.classList.add('hidden');
+    } else {
+      // No link on the panel: hide the (dead) button and tell the user
+      // to get the new version from their reseller instead.
+      link.classList.add('hidden');
+      link.classList.remove('flex');
+      if (resellerNote) resellerNote.classList.remove('hidden');
+    }
+  } else if (resellerNote) {
+    resellerNote.classList.remove('hidden');
+  }
+  // Forced: no dismiss, no way around the screen (it sits above the
+  // splash, tour, palette and toast at z-[110]). Optional: «بعداً».
+  if (dismiss) dismiss.classList.toggle('hidden', !!forced);
+  screen.classList.remove('hidden');
+  screen.classList.add('flex');
+}
+function hideUpdateScreen() {
+  const screen = document.getElementById('update-screen');
+  if (!screen) return;
+  screen.classList.add('hidden');
+  screen.classList.remove('flex');
+}
+
 /* ---------- helpers (restored from the pre-wiring file — they were in the
    replaced header block) ---------- */
 const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
@@ -258,9 +588,27 @@ function flagForCountry(name, image) {
   if (typeof image === 'string' && image && !image.startsWith('http') && image.length <= 8) return image;
   return COUNTRY_FLAGS[name] || '🌐';
 }
-function applyServerData(categories) {
+/* Suggested server (2026-12-09): the panel names one server as the
+   suggestion — either the /servers `suggested` flag on a folder or a
+   child node, or /splash `suggested_server_id`. Precedence: the splash
+   id (explicit admin choice, when it matches a real server) > the flag
+   > the first server. The suggested server is pinned AND selected by
+   default, so the featured card, the home card and instant-connect all
+   use it instead of a hardcoded SERVERS[0]. */
+function isSuggestedFlag(v) {
+  return v === true || v === 1 || v === '1' || v === 'true';
+}
+function getSuggestedServer() {
+  if (state.suggestedServerId) {
+    const found = SERVERS.find((s) => s.id === state.suggestedServerId);
+    if (found) return found;
+  }
+  return SERVERS.length > 0 ? SERVERS[0] : null;
+}
+function applyServerData(categories, suggestedIdFromSplash) {
   const countries = [];
   const servers = [];
+  let flaggedId = '';
   (categories || []).forEach((cat) => {
     (cat.servers || []).forEach((folder) => {
       const kids = Array.isArray(folder.children) ? folder.children : [];
@@ -275,12 +623,27 @@ function applyServerData(categories) {
         servers: kids.length,
       };
       const addNode = (node, pinned) => {
+        // Meta display names (2026-12-09): the API sends «Country · Label»
+        // (e.g. «آلمان · laada-ipfind»); the row shows the label as the
+        // title and the country as the subtitle, so split on « · » and keep
+        // the last part. Names without « · » (placeholders, standalone
+        // nodes) keep their full name.
+        const displayName = node.name || '';
+        const city = displayName.includes(' · ') ? displayName.split(' · ').pop() : displayName;
         servers.push({
           id: String(node.id), country: countryId,
-          city: node.name || '', label: '', ping: null, load: null,
+          city, label: '', load: null,
           pinned: !!pinned, starred: false,
+          placeholder: !!node.is_placeholder,
+          badge: node.badge || '',
+          description: node.description || '',
         });
+        if (!flaggedId && isSuggestedFlag(node.suggested)) flaggedId = String(node.id);
       };
+      if (isSuggestedFlag(folder.suggested) && kids.length === 0 && folder.link) {
+        // A suggested standalone node is itself the suggestion.
+        if (!flaggedId) flaggedId = String(folder.id);
+      }
       if (kids.length > 0) {
         countries.push(country);
         kids.forEach((k) => addNode(k, false));
@@ -293,16 +656,29 @@ function applyServerData(categories) {
   });
   COUNTRIES = countries;
   SERVERS = servers;
-  // The first server is pinned by default (it is also the tour's step-2
-  // target); the user can star/unstar the rest.
-  if (SERVERS.length > 0) SERVERS[0].pinned = true;
+  // Suggested wins; otherwise the first server (the old behaviour).
+  // Placeholders («سرور ۱/۲», no config yet) are never the suggestion —
+  // they cannot connect, so skip them in every fallback.
+  const firstReal = SERVERS.find((s) => !s.placeholder) || null;
+  const splashId = suggestedIdFromSplash != null ? String(suggestedIdFromSplash) : '';
+  const suggested = (splashId && SERVERS.find((s) => s.id === splashId && !s.placeholder))
+    || (flaggedId && SERVERS.find((s) => s.id === flaggedId && !s.placeholder))
+    || firstReal;
+  state.suggestedServerId = suggested ? suggested.id : '';
+  // The suggested server is pinned by default (it is also the tour's
+  // step-2 target); the user can star/unstar the rest.
+  if (suggested) suggested.pinned = true;
   state.expanded = {};
   if (COUNTRIES.length > 0) state.expanded[COUNTRIES[0].id] = true;
-  state.selectedServerId = SERVERS.length > 0 ? SERVERS[0].id : '';
+  state.selectedServerId = suggested ? suggested.id : '';
 }
 async function refreshServers() {
   const categories = await apiFetchServers();
-  applyServerData(categories);
+  // The splash setting carries suggested_server_id (cached 60 s — the
+  // same fetch the maintenance/update checks already made).
+  let suggestedId = '';
+  try { suggestedId = (await fetchSplashSetting()).suggested_server_id || ''; } catch (e) { /* flag/first fallback */ }
+  applyServerData(categories, suggestedId);
   renderHome();
   renderServers();
 }
@@ -311,6 +687,7 @@ const countryOf = (server) => COUNTRIES.find((c) => c.id === server.country);
 
 /* ---------- app version (single source; shown in Settings/Profile/Login) ---------- */
 const APP_VERSION = '۱.۰'; // package.json 1.0.0 / versionCode 1 / versionName "1.0"
+const APP_VERSION_CODE = 1; // versionCode — compared against the panel's min_version_code (forced update)
 
 /* ---------- app state ---------- */
 const state = {
@@ -323,7 +700,9 @@ const state = {
   identity: '',              // username signed in with (real panel account)
   profile: null,             // auth_user from the panel (/auth/login, /auth/user)
   selectedServerId: '',
-  serverMessages: [],        // real announcements from GET /messages
+  suggestedServerId: '',     // panel's suggested server (flag or splash id)
+  notifications: [],        // real notifications from GET /api/v2/notifications
+  unreadCount: 0,           // server-side unread count (badge source)
   lastConfig: null,          // encrypted config from /connect (handed to the native tunnel)
   liveSpeed: { down: 0, up: 0 }, // bytes/s from the native tunnel status stream
   connectedSeconds: 0,
@@ -983,6 +1362,8 @@ function renderHomeServerCard() {
   const nameEl = document.getElementById('home-server-name');
   const codeEl = document.getElementById('home-server-code');
   const pingEl = document.getElementById('home-server-ping');
+  const pingWrap = document.getElementById('home-server-ping-wrap');
+  const chipEl = document.getElementById('home-server-chip');
   const subEl = document.getElementById('home-server-sub');
   if (!nameEl) return;
   const server = SERVERS.find((s) => s.id === state.selectedServerId);
@@ -990,7 +1371,9 @@ function renderHomeServerCard() {
     // Honest empty state: no upstream accounts yet, so no servers at all.
     nameEl.textContent = 'سروری در دسترس نیست';
     codeEl.textContent = '—';
-    pingEl.textContent = '—';
+    if (pingEl) pingEl.textContent = '';
+    if (pingWrap) pingWrap.classList.add('hidden');
+    if (chipEl) chipEl.textContent = '';
     if (subEl) subEl.textContent = 'هنوز سروری از سمت متا اضافه نشده است';
     return;
   }
@@ -1000,7 +1383,15 @@ function renderHomeServerCard() {
   // when ids were 'de'/'nl', but the live panel sends numeric group ids
   // like 88001, which rendered as a bare number on the card.)
   codeEl.textContent = country.flag || '🌐';
-  pingEl.textContent = state.homeState === 'connected' ? 'متصل' : (server.ping == null ? '—' : `${faNum(server.ping)} ms`);
+  // Suggested chip: the selected server is the panel's suggestion, or
+  // the user's own pick. (The old «هوشمند (کمترین تأخیر)» claimed a
+  // measured lowest latency the app never measured.)
+  if (chipEl) chipEl.textContent = server.id === state.suggestedServerId ? 'پیشنهادی متا' : 'انتخاب شما';
+  // No latency is shown until the tunnel measures it for real: the chip
+  // below only carries the live up/down speed while connected (renderSpeed),
+  // and stays hidden while disconnected — the old «—» was a fake ping.
+  if (pingWrap) pingWrap.classList.toggle('hidden', state.homeState !== 'connected');
+  if (pingEl) pingEl.textContent = state.homeState === 'connected' ? 'متصل' : '';
   if (subEl) subEl.textContent = 'تونل مستقیم ابری • پایداری ۹۹.۹٪';
 }
 
@@ -1106,7 +1497,7 @@ function applyTunnelStatus(st) {
   renderSpeed();
 }
 
-/* Live up/down readout in the server card's ping slot (connected only). */
+/* Live up/down readout in the server card's speed chip (connected only). */
 function renderSpeed() {
   const pingEl = document.getElementById('home-server-ping');
   if (!pingEl || state.homeState !== 'connected') return;
@@ -1127,7 +1518,7 @@ function maybeAutoConnect() {
   if (!s.autoConnect || !wasConnected || SERVERS.length === 0) return;
   let lastId = null;
   try { lastId = localStorage.getItem('meta-vpn-last-server'); } catch (e) { /* ignore */ }
-  const target = SERVERS.find((x) => String(x.id) === String(lastId)) || SERVERS[0];
+  const target = SERVERS.find((x) => String(x.id) === String(lastId)) || getSuggestedServer();
   if (target) connectToServer(target.id);
 }
 
@@ -1196,6 +1587,76 @@ function renderProfile() {
   }
   if (noteEl) noteEl.classList.toggle('hidden', !guest);
   renderPlanElements();
+  renderSettingsDevices();
+}
+
+/* ---------- settings: real devices (2026-12-09 audit) ----------
+   The panel's /auth/user gives COUNTS only (active_devices / max_devices)
+   — no per-device list, no model names, no last-seen times. So the
+   Settings devices section shows exactly that: the real counts, this
+   device (its own stored device id, first 8 chars), and — when the count
+   says so — how many OTHER devices are active, without inventing names,
+   models or activity times for them. The old static Samsung/Xiaomi cards
+   were demo data; a per-device list + remote logout need a panel
+   endpoint that does not exist yet. */
+function renderSettingsDevices() {
+  const badge = document.getElementById('settings-devices-badge');
+  const cap = document.getElementById('settings-devices-cap');
+  const list = document.getElementById('settings-devices-list');
+  if (!badge || !cap || !list) return;
+  const p = state.profile;
+  const guest = !state.loggedIn || !p;
+  if (guest) {
+    badge.textContent = '—';
+    cap.textContent = '—';
+    list.innerHTML = '<p class="text-[12px] text-on-surface-variant text-center py-2">پس از ورود، دستگاه‌های فعال شما اینجا نمایش داده می‌شوند</p>';
+    return;
+  }
+  const active = p.active_devices ?? 0;
+  const max = p.max_devices ?? 0;
+  badge.textContent = `${faNum(active)} از ${faNum(max)} دستگاه مجاز`;
+  cap.textContent = `سقف مجاز: ${faNum(max)} دستگاه`;
+  const shortId = escapeHtml(String(api.getDeviceId() || '').slice(0, 8));
+  let html = `
+    <div class="flex items-center justify-between p-3 rounded-lg bg-surface-container-low border border-primary/20">
+      <div class="flex items-center gap-2 min-w-0">
+        <div class="w-9 h-9 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">phone_android</span>
+        </div>
+        <div class="flex flex-col min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span class="font-title-md text-[14px] font-bold text-on-surface">این دستگاه</span>
+            <span class="font-label-sm text-[11px] px-1.5 py-0.5 rounded bg-secondary-container text-on-secondary-container font-semibold" dir="ltr">${shortId}</span>
+          </div>
+          <div class="flex items-center gap-1 mt-0.5">
+            <span class="w-1.5 h-1.5 rounded-full bg-primary-container animate-pulse"></span>
+            <span class="font-label-sm text-[11px] text-primary font-medium">هم‌اکنون فعال است</span>
+          </div>
+        </div>
+      </div>
+      <span class="flex items-center gap-2 shrink-0">
+        <span class="material-symbols-outlined text-[18px] text-primary">verified_user</span>
+        <button data-device-logout type="button" class="px-2.5 py-1 rounded-lg bg-error-container text-on-error-container font-label-sm text-[11px] font-semibold hover:opacity-90 transition-all flex items-center gap-1 shrink-0">
+          <span class="material-symbols-outlined text-[14px]">logout</span><span>خروج از این دستگاه</span>
+        </button>
+      </span>
+    </div>`;
+  const others = Math.max(0, active - 1);
+  if (others > 0) {
+    html += `
+    <div class="flex items-center justify-between p-3 rounded-lg bg-surface-container-lowest border border-surface-container">
+      <div class="flex items-center gap-2 min-w-0">
+        <div class="w-9 h-9 rounded-full bg-surface-container text-on-surface-variant flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[20px]">smartphone</span>
+        </div>
+        <div class="flex flex-col min-w-0">
+          <span class="font-title-md text-[14px] font-semibold text-on-surface">${faNum(others)} دستگاه دیگر</span>
+          <span class="font-label-sm text-[11px] text-on-surface-variant mt-0.5">جزئیات دستگاه‌های دیگر هنوز از سمت سرور در دسترس نیست</span>
+        </div>
+      </div>
+    </div>`;
+  }
+  list.innerHTML = html;
 }
 
 /* ---------- plan-type elements (owner orders 2026-12-09) ---------- */
@@ -1247,7 +1708,7 @@ function showForceLoginBtn(show) {
   if (btn) btn.classList.toggle('hidden', !show);
 }
 
-function loginSuccess(identity, profile) {
+async function loginSuccess(identity, profile) {
   state.loggedIn = true;
   state.identity = identity || '';
   state.profile = profile || null;
@@ -1255,11 +1716,34 @@ function loginSuccess(identity, profile) {
     localStorage.setItem('meta-vpn-identity', state.identity);
   } catch (e) { /* storage unavailable */ }
   renderProfile();
+  // Maintenance first (blocking, no bypass), then the forced-update
+  // check — both AFTER auth, BEFORE the main UI.
+  if (await checkMaintenanceMode()) {
+    showScreen('home');
+    return;
+  }
+  // Forced update is checked AFTER auth, BEFORE the main UI: a forced
+  // screen stops here (the overlay sits above everything); otherwise the
+  // normal post-login refresh runs.
+  const update = await checkForcedUpdate();
+  if (update === 'forced') {
+    showScreen('home');
+    return;
+  }
   showScreen('home');
   showToast('خوش آمدید!');
+  // Server settings sync runs BEFORE the server refresh / auto-connect:
+  // maybeAutoConnect must read the server's auto_connect, not a stale
+  // local value (a local true + server false used to auto-connect
+  // against the panel's wish — race fixed 2026-12-09). If the panel
+  // cannot be reached here, keep the local settings and say so honestly
+  // instead of silently pretending the sync worked.
+  const settingsSynced = await syncSettingsFromServer();
+  if (!settingsSynced) showToast('تنظیمات سرور در دسترس نبود؛ تنظیمات ذخیره‌شده روی دستگاه استفاده شد');
   // Refresh live data now that we have a token.
   refreshServers().then(() => maybeAutoConnect()).catch(() => { /* toast comes from the caller */ });
-  refreshServerMessages().catch(() => { /* inbox stays empty until opened */ });
+  refreshNotifications().catch(() => { /* inbox stays empty until opened */ });
+  FcmPush.register().catch(() => { /* no push on web; inbox polling still works */ });
   // WISH 30 — the tour runs once, right after the first successful login.
   if (!isTourDone()) startTour();
 }
@@ -1269,50 +1753,114 @@ async function logout() {
   state.loggedIn = false;
   state.identity = '';
   state.profile = null;
-  state.serverMessages = [];
+  state.notifications = [];
+  state.unreadCount = 0;
+  FcmPush.reset();
   try {
     localStorage.removeItem('meta-vpn-identity');
   } catch (e) { /* storage unavailable */ }
   renderProfile();
+  renderMessages();
   showScreen('login');
   showToast('از حساب خارج شدید');
 }
 
-/* ---------- server messages inbox (WISH 31 — real panel announcements) ---------- */
-/* GET /messages returns { current, messages: [{ id, body, created_ts, date,
-   time }] } — no titles from the server, so the first line of the body is
-   the title. Read state is local (ids in localStorage); the server has no
-   read flag. */
-function messageTitle(m) {
-  const first = String(m.body || '').split('\n')[0].trim();
-  return first ? first.slice(0, 60) : 'پیام سرور';
+/* ---------- change password (real: POST /profile/change-password) ---------- */
+function showChangePasswordError(message) {
+  const el = document.getElementById('change-password-error');
+  if (!el) return;
+  if (message) { el.textContent = message; el.classList.remove('hidden'); }
+  else el.classList.add('hidden');
 }
-function getReadMessageIds() {
+function openChangePassword() {
+  const cur = document.getElementById('change-password-current');
+  const nw = document.getElementById('change-password-new');
+  const conf = document.getElementById('change-password-confirm');
+  if (cur) cur.value = '';
+  if (nw) nw.value = '';
+  if (conf) conf.value = '';
+  showChangePasswordError(null);
+  showScreen('change-password');
+}
+async function submitChangePassword() {
+  const cur = document.getElementById('change-password-current');
+  const nw = document.getElementById('change-password-new');
+  const conf = document.getElementById('change-password-confirm');
+  const submit = document.getElementById('change-password-submit');
+  const current = (cur.value || '').trim();
+  const next = (nw.value || '').trim();
+  const confirm = (conf.value || '').trim();
+  if (!current || !next || !confirm) { showChangePasswordError('هر سه فیلد را کامل کنید'); return; }
+  if (next.length < 4) { showChangePasswordError('رمز عبور جدید باید حداقل ۴ کاراکتر باشد'); return; }
+  if (next !== confirm) { showChangePasswordError('تکرار رمز عبور با رمز جدید یکی نیست'); return; }
+  showChangePasswordError(null);
+  if (submit) { submit.disabled = true; submit.textContent = 'در حال تغییر...'; }
   try {
-    const arr = JSON.parse(localStorage.getItem('meta-vpn-read-messages') || '[]');
-    return new Set(Array.isArray(arr) ? arr.map(String) : []);
-  } catch (e) { return new Set(); }
+    await apiChangePassword(current, next);
+    if (cur) cur.value = '';
+    if (nw) nw.value = '';
+    if (conf) conf.value = '';
+    showScreen('profile');
+    showToast('رمز عبور با موفقیت تغییر کرد');
+  } catch (e) {
+    if (e.code === 'auth_failed') showChangePasswordError('رمز عبور فعلی اشتباه است');
+    else if (e.code === 'validation_error') showChangePasswordError(e.message || 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد');
+    else if (e.code === 'network') showChangePasswordError('به سرور متصل نشد؛ اینترنت را بررسی کنید');
+    else showChangePasswordError(e.message || 'تغییر رمز عبور ناموفق بود');
+  } finally {
+    if (submit) { submit.disabled = false; submit.textContent = 'تغییر رمز عبور'; }
+  }
 }
-function markMessagesRead() {
-  try {
-    const ids = state.serverMessages.map((m) => String(m.id));
-    localStorage.setItem('meta-vpn-read-messages', JSON.stringify(ids));
-  } catch (e) { /* ignore */ }
+
+/* ---------- notifications inbox (WISH 31 — real panel notifications) ---------- */
+/* GET /api/v2/notifications returns { notifications: [{ id, title, body,
+   type, created_at ("YYYY-MM-DD HH:MM:SS"), read }], unread_count } —
+   broadcast rows + rows targeted to this user, newest first. Read state
+   lives on the server: tapping an item POSTs /api/v2/notifications/:id/read.
+   The legacy GET /messages (announcements) is still available via
+   apiFetchMessages below, but the inbox no longer uses it. */
+function formatNotificationDate(createdAt) {
+  const s = String(createdAt || '').trim();
+  if (!s) return '';
+  const parts = s.split(' ');
+  const date = parts[0] || '';
+  const time = (parts[1] || '').slice(0, 5);
+  return toFa(time ? `${date} ${time}` : date);
 }
-async function refreshServerMessages() {
+async function refreshNotifications() {
   if (!state.loggedIn) return false;
   try {
-    const list = await apiFetchMessages();
-    state.serverMessages = list.map((m) => ({
-      id: m.id,
-      title: messageTitle(m),
-      body: m.body || '',
-      date: [m.date, m.time].filter(Boolean).join(' '),
+    const { notifications, unreadCount } = await apiFetchNotifications();
+    state.notifications = notifications.map((n) => ({
+      id: n.id,
+      title: (n.title || '').trim() || 'پیام سرور',
+      body: n.body || '',
+      type: n.type || 'info',
+      date: formatNotificationDate(n.created_at),
+      read: !!n.read,
     }));
+    state.unreadCount = unreadCount != null
+      ? unreadCount
+      : state.notifications.filter((n) => !n.read).length;
     renderMessages();
     return true;
   } catch (e) {
     return false;
+  }
+}
+async function markNotificationRead(id) {
+  const item = (state.notifications || []).find((n) => String(n.id) === String(id));
+  if (!item || item.read) return;
+  // Optimistic: clear the dot + badge at once, revert if the POST fails.
+  item.read = true;
+  state.unreadCount = Math.max(0, state.unreadCount - 1);
+  renderMessages();
+  try {
+    await apiMarkNotificationRead(id);
+  } catch (e) {
+    item.read = false;
+    state.unreadCount += 1;
+    renderMessages();
   }
 }
 
@@ -1324,14 +1872,28 @@ function renderMessages() {
   const list = document.getElementById('messages-list');
   const empty = document.getElementById('messages-empty');
   const badge = document.getElementById('messages-unread-badge');
+  const pushNote = document.getElementById('messages-push-note');
+  const pushNoteText = document.getElementById('messages-push-note-text');
   if (!list || !empty) return;
-  const msgs = state.serverMessages || [];
-  const read = getReadMessageIds();
-  const unread = msgs.filter((m) => !read.has(String(m.id))).length;
+  const msgs = state.notifications || [];
+  const unread = state.unreadCount;
   if (badge) {
     badge.textContent = faNum(unread);
     badge.classList.toggle('hidden', unread === 0);
     badge.classList.toggle('flex', unread > 0);
+  }
+  // Push status (native only): denied/failed registration is shown
+  // honestly with a retry — the web preview never shows this (no
+  // plugin → the inbox itself is the delivery path).
+  if (pushNote) {
+    const showNote = FcmPush.available && (FcmPush.status === 'denied' || FcmPush.status === 'failed');
+    pushNote.classList.toggle('hidden', !showNote);
+    pushNote.classList.toggle('flex', !!showNote);
+    if (showNote && pushNoteText) {
+      pushNoteText.textContent = FcmPush.status === 'denied'
+        ? 'اعلان‌های فوری خاموش است — دسترسی اعلان را در تنظیمات گوشی فعال کنید؛ پیام‌ها با باز کردن برنامه به‌روز می‌شوند.'
+        : 'ثبت اعلان‌های فوری ناموفق بود؛ پیام‌ها با باز کردن برنامه به‌روز می‌شوند.';
+    }
   }
   if (msgs.length === 0) {
     list.innerHTML = '';
@@ -1340,40 +1902,77 @@ function renderMessages() {
   }
   empty.classList.add('hidden');
   list.innerHTML = msgs.map((m) => `
-    <article class="bg-surface-container-lowest rounded-2xl border border-outline-variant/60 shadow-sm p-3.5 flex flex-col gap-1.5">
+    <article data-notification-id="${escapeHtml(m.id)}" class="bg-surface-container-lowest rounded-2xl border border-outline-variant/60 shadow-sm p-3.5 flex flex-col gap-1.5 cursor-pointer active:scale-[0.99] transition-transform">
       <div class="flex items-center justify-between gap-2">
-        <span class="font-semibold text-[14px] text-on-surface">${escapeHtml(m.title || 'پیام سرور')}</span>
-        ${m.date ? `<span class="font-label-sm text-[11px] text-on-surface-variant shrink-0">${escapeHtml(m.date)}</span>` : ''}
+        <span class="flex items-center gap-2 min-w-0">
+          ${m.read ? '' : '<span class="mv-unread-dot w-2 h-2 rounded-full bg-[var(--mv-primary-container)] shrink-0" aria-label="خوانده نشده"></span>'}
+          <span class="font-semibold text-[14px] text-on-surface truncate">${escapeHtml(m.title || 'پیام سرور')}</span>
+        </span>
+        ${m.date ? `<span class="font-label-sm text-[11px] text-on-surface-variant shrink-0" dir="ltr">${escapeHtml(m.date)}</span>` : ''}
       </div>
       <p class="text-[13px] leading-6 text-on-surface-variant">${escapeHtml(m.body || '')}</p>
     </article>`).join('');
 }
 
+/* Loading + failure states: the loading row shows while the inbox
+   fetch is in flight (never flash «هنوز پیامی نرسیده است» over real
+   messages); on failure the stale list stays, a toast says so, and
+   with an empty list the error row offers a tap-to-retry. */
 async function openMessages() {
   showScreen('messages');
-  renderMessages();
-  const ok = await refreshServerMessages();
-  if (ok) {
-    // Opening the inbox marks everything read; the badge clears.
-    markMessagesRead();
+  const loading = document.getElementById('messages-loading');
+  const error = document.getElementById('messages-error');
+  const empty = document.getElementById('messages-empty');
+  const list = document.getElementById('messages-list');
+  if (error) error.classList.add('hidden');
+  if (empty) empty.classList.add('hidden');
+  if (list) list.innerHTML = '';
+  if (loading) { loading.classList.remove('hidden'); loading.classList.add('flex'); }
+  const ok = await refreshNotifications();
+  if (loading) { loading.classList.add('hidden'); loading.classList.remove('flex'); }
+  if (!ok) {
+    showToast('دریافت پیام‌ها ممکن نشد؛ دوباره تلاش کنید');
     renderMessages();
+    if ((state.notifications || []).length === 0) {
+      if (empty) empty.classList.add('hidden');
+      if (error) error.classList.remove('hidden');
+    }
   }
 }
 
-/* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
-function pingBadge(server) {
-  // The panel reports no ping yet — show '—' instead of a fake number.
-  if (server.ping == null) {
-    return '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-surface-container dark:bg-surface-container-lowest text-on-surface-variant">—</span>';
-  }
-  const good = server.ping <= 50;
-  return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${good ? 'bg-surface-container dark:bg-surface-container-lowest text-[var(--mv-primary)]' : 'bg-[#ffdeae]/40 text-[#7f5700]'}">${faNum(server.ping)} ms</span>`;
+/* ---------- licenses screen (GPL-3.0 attribution, static content) ---------- */
+function openLicenses() {
+  showScreen('licenses');
 }
+
+/* ---------- servers screen (rebuilt cleanly from the Stitch content) ---------- */
+/* No ping/latency is rendered anywhere: the panel reports no ping and the
+   app never measured one — the old «—» badges and «تأخیر: —» line were a
+   fake ping display. Latency appears only when the tunnel can measure it
+   for real (a later step); until then the rows show no latency at all. */
 
 function serverRow(server, opts = {}) {
   const country = countryOf(server);
   const selected = server.id === state.selectedServerId;
   const connected = selected && state.homeState === 'connected';
+  // Placeholder servers («سرور ۱/۲» — no config yet, needs an app update)
+  // render greyed and disabled, with their description instead of the
+  // country line; the tap guard below shows a message instead of connecting.
+  if (server.placeholder) {
+    return `
+  <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right opacity-60 cursor-not-allowed bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08]">
+    <span class="flex items-center gap-3 min-w-0">
+      <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
+      <span class="flex flex-col min-w-0 text-right">
+        <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}</span>
+        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${server.description || 'به‌زودی فعال می‌شود'}</span>
+      </span>
+    </span>
+    <span class="flex items-center gap-2 shrink-0">
+      <span class="text-[11px] font-semibold text-[#6c7a72] dark:text-slate-400">به‌زودی</span>
+    </span>
+  </button>`;
+  }
   return `
   <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-[#eaf7f0] dark:bg-[#172421] border-[var(--mv-primary)]/40' : 'bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30'}">
     <span class="flex items-center gap-3 min-w-0">
@@ -1384,7 +1983,7 @@ function serverRow(server, opts = {}) {
       </span>
     </span>
     <span class="flex items-center gap-2 shrink-0">
-      ${connected ? '<span class="text-[11px] font-semibold text-[var(--mv-primary)]">متصل</span>' : pingBadge(server)}
+      ${connected ? '<span class="text-[11px] font-semibold text-[var(--mv-primary)]">متصل</span>' : ''}
       <span class="material-symbols-outlined text-[18px] ${server.starred ? 'text-[#d99b26]' : 'text-[#bbcac0] dark:text-slate-500'}" data-star="${server.id}" style="font-variation-settings:'FILL' ${server.starred ? 1 : 0};">star</span>
     </span>
   </button>`;
@@ -1394,9 +1993,6 @@ function countryGroup(country) {
   const servers = SERVERS.filter((s) => s.country === country.id);
   const visible = servers.filter((s) => matchesFilters(s));
   if (state.search && visible.length === 0) return '';
-  const avgPing = servers.some((s) => s.ping != null)
-    ? Math.round(servers.filter((s) => s.ping != null).reduce((a, s) => a + s.ping, 0) / servers.filter((s) => s.ping != null).length)
-    : null;
   const open = !!state.expanded[country.id];
   const rows = (open ? visible : []).map((s) => serverRow(s)).join('');
   return `
@@ -1406,11 +2002,10 @@ function countryGroup(country) {
         <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
         <span class="flex flex-col min-w-0">
           <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white">${country.name} (${country.nameEn})</span>
-          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور${avgPing == null ? '' : ` • میانگین پینگ: ${faNum(avgPing)}ms`}${country.note ? ` • ${country.note}` : ''}</span>
+          <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">${faNum(servers.length)} سرور${country.note ? ` • ${country.note}` : ''}</span>
         </span>
       </span>
       <span class="flex items-center gap-2 shrink-0">
-        ${pingBadge({ ping: avgPing })}
         <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[20px] transition-transform ${open ? 'rotate-180' : ''}">expand_more</span>
       </span>
     </button>
@@ -1434,7 +2029,9 @@ function matchesFilters(server) {
 
 function renderServers() {
   const featuredEl = document.getElementById('featured-card');
-  const featured = SERVERS.find((s) => s.pinned) || SERVERS[0];
+  // The featured card is the panel's SUGGESTED server (flag or splash id),
+  // falling back to the first server — never a hardcoded SERVERS[0].
+  const featured = getSuggestedServer();
   if (featured) {
     const fc = countryOf(featured);
     featuredEl.innerHTML = `
@@ -1442,8 +2039,7 @@ function renderServers() {
       <div class="flex flex-col gap-1 min-w-0">
         <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--mv-primary)]"><span class="material-symbols-outlined text-[14px]">verified</span>پیشنهادی ویژه Meta</span>
         <span class="font-bold text-[15px] text-[#131e1a] dark:text-white">${fc.flag} ${fc.name} - ${featured.city.replace(/ ۰\d$/, '')}</span>
-        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.label || 'سریع‌ترین مسیر در دسترس'}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400">تأخیر: ${featured.ping == null ? '—' : `${faNum(featured.ping)} میلی‌ثانیه`}</span>
+        <span class="text-[12px] text-[#3d4a42] dark:text-slate-300">${featured.label || 'پیشنهاد رسمی متا'}</span>
       </div>
       <button data-connect-server="${featured.id}" class="shrink-0 px-4 py-2 rounded-xl bg-[var(--mv-primary-container)] text-white text-[12px] font-bold flex items-center gap-1.5 active:scale-95 transition-transform">
         <span class="material-symbols-outlined text-[16px]">power_settings_new</span>اتصال
@@ -1462,6 +2058,9 @@ function renderServers() {
   document.getElementById('pinned-list').innerHTML = pinned.length
     ? pinned.map((s) => serverRow(s)).join('')
     : '<p class="text-center text-[12px] text-[#6c7a72] dark:text-slate-400 py-2">سرور سنجاق‌شده‌ای با این فیلتر نیست</p>';
+  // The pinned header used to claim a hardcoded «۲ نود» — render the real count.
+  const pinnedCountEl = document.getElementById('pinned-count');
+  if (pinnedCountEl) pinnedCountEl.textContent = `${faNum(pinned.length)} نود • دسترسی سریع`;
 
   const groups = COUNTRIES
     .filter((c) => state.region === 'all' || state.region === 'favorites' || c.region === state.region)
@@ -1560,34 +2159,26 @@ function init() {
   if (customSwatch) customSwatch.addEventListener('click', openPalette);
   initPalette();
 
-  // Settings: auto-connect toggle persists locally; on the native app it
-  // also reaches the tunnel (auto-connect on boot / network return).
-  const autoConnect = document.getElementById('setting-auto-connect');
-  if (autoConnect) {
-    try { autoConnect.checked = localStorage.getItem('meta-vpn-autoconnect') !== '0'; } catch (e) { /* ignore */ }
-    autoConnect.addEventListener('change', () => {
-      try { localStorage.setItem('meta-vpn-autoconnect', autoConnect.checked ? '1' : '0'); } catch (e) { /* ignore */ }
-      Tunnel.setOptions(Tunnel.settings()).catch(() => { /* no tunnel */ });
-      showToast('تنظیم با موفقیت به‌روزرسانی شد');
-    });
-  }
-  // WISH 32 — adblock + direct routing for Iranian sites + kill switch.
-  // These are REAL tunnel settings now: the native tunnel reloads its
-  // routing rules live when they change while connected (and applies them
-  // on the next connect otherwise). Default OFF (opt-in), unlike auto-connect.
-  function bindSettingToggle(id, key) {
-    const el = document.getElementById(id);
+  // Settings: the four tunnel toggles. Their state starts from
+  // localStorage (offline-safe) and is overwritten by the server on login
+  // / restored session (syncSettingsFromServer — server wins). A change
+  // saves locally, reaches the native tunnel live, AND posts to the panel
+  // immediately (best-effort; a failed POST is retried next launch).
+  applySettingsToUI(settingsFromLocal());
+  SETTING_DEFS.forEach((d) => {
+    const el = document.getElementById(d.el);
     if (!el) return;
-    try { el.checked = localStorage.getItem(key) === '1'; } catch (e) { /* ignore */ }
     el.addEventListener('change', () => {
-      try { localStorage.setItem(key, el.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      try { localStorage.setItem(d.storage, el.checked ? '1' : '0'); } catch (e) { /* ignore */ }
       Tunnel.setOptions(Tunnel.settings()).catch(() => { /* no tunnel */ });
-      showToast('تنظیم با موفقیت به‌روزرسانی شد');
+      // Honest toast: "updated" only when the panel confirmed the write;
+      // otherwise the setting is saved locally and queued for the next
+      // launch — the toast says so instead of faking a server sync.
+      pushSettingsPatch({ [d.key]: el.checked }).then((ok) => {
+        showToast(ok ? 'تنظیم با موفقیت به‌روزرسانی شد' : 'تنظیم ذخیره شد؛ همگام‌سازی با سرور در ورود بعد انجام می‌شود');
+      });
     });
-  }
-  bindSettingToggle('setting-adblock', 'meta-vpn-adblock');
-  bindSettingToggle('setting-direct-ir', 'meta-vpn-direct-ir');
-  bindSettingToggle('setting-killswitch', 'meta-vpn-killswitch');
+  });
   document.querySelectorAll('[data-settings-row]').forEach((row) => {
     row.addEventListener('click', () => showToast(row.dataset.settingsRow));
   });
@@ -1607,12 +2198,67 @@ function init() {
   if (tourReplay) tourReplay.addEventListener('click', startTour);
   window.addEventListener('resize', () => { if (tourStepIndex >= 0) positionTourRing(); });
 
-  // WISH 31 — server messages inbox.
+  // WISH 31 — notifications inbox (GET /api/v2/notifications). Tapping
+  // an item marks THAT item read on the server (POST .../:id/read).
   const messagesRow = document.getElementById('messages-row-btn');
   if (messagesRow) messagesRow.addEventListener('click', openMessages);
   const messagesBack = document.getElementById('messages-back-btn');
   if (messagesBack) messagesBack.addEventListener('click', () => showScreen('settings'));
+  // Inbox error row: tap to retry the fetch. Push note: tap to retry
+  // FCM registration, then re-render the note from the new status.
+  const messagesError = document.getElementById('messages-error');
+  if (messagesError) messagesError.addEventListener('click', openMessages);
+  const pushRetry = document.getElementById('messages-push-retry-btn');
+  if (pushRetry) pushRetry.addEventListener('click', () => {
+    FcmPush.register().then(() => renderMessages()).catch(() => renderMessages());
+  });
+  const licensesRow = document.getElementById('licenses-row-btn');
+  if (licensesRow) licensesRow.addEventListener('click', openLicenses);
+  const licensesBack = document.getElementById('licenses-back-btn');
+  if (licensesBack) licensesBack.addEventListener('click', () => showScreen('settings'));
+  const messagesList = document.getElementById('messages-list');
+  if (messagesList) {
+    messagesList.addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-notification-id]');
+      if (item) markNotificationRead(item.dataset.notificationId);
+    });
+  }
   renderMessages();
+
+  // Forced / optional update screen: «بعداً» only exists in optional mode
+  // (the button is hidden when the update is forced).
+  const updateDismiss = document.getElementById('update-dismiss-btn');
+  if (updateDismiss) updateDismiss.addEventListener('click', hideUpdateScreen);
+
+  // Maintenance screen: «تلاش دوباره» re-checks the panel (forced fresh
+  // fetch, not the cache); if maintenance is still on, the screen stays.
+  const maintRetry = document.getElementById('maintenance-retry-btn');
+  if (maintRetry) maintRetry.addEventListener('click', () => { checkMaintenanceMode(true).catch(() => { /* still offline */ }); });
+
+  // Change password (real: POST /profile/change-password) — the Settings
+  // row and the Profile row both open the same screen.
+  const cpRowSettings = document.getElementById('change-password-row');
+  if (cpRowSettings) cpRowSettings.addEventListener('click', openChangePassword);
+  const cpRowProfile = document.getElementById('change-password-row-profile');
+  if (cpRowProfile) cpRowProfile.addEventListener('click', openChangePassword);
+  const cpBack = document.getElementById('change-password-back-btn');
+  if (cpBack) cpBack.addEventListener('click', () => showScreen('profile'));
+  const cpSubmit = document.getElementById('change-password-submit');
+  if (cpSubmit) cpSubmit.addEventListener('click', submitChangePassword);
+  ['change-password-current', 'change-password-new', 'change-password-confirm'].forEach((id) => {
+    const input = document.getElementById(id);
+    if (input) input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') submitChangePassword(); });
+  });
+
+  // Device logout: the "this device" card in Settings logs THIS device
+  // out (POST /auth/logout removes this session server-side) — the same
+  // real logout as the Profile button, from the device that owns it.
+  const devicesList = document.getElementById('settings-devices-list');
+  if (devicesList) {
+    devicesList.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-device-logout]')) logout();
+    });
+  }
 
   // Servers screen: search + filters + delegation
   const search = document.getElementById('server-search');
@@ -1629,8 +2275,8 @@ function init() {
   const pingAll = document.getElementById('ping-all-btn');
   if (pingAll) {
     pingAll.addEventListener('click', async () => {
-      // Real refresh: re-fetch the server list from the panel (the panel
-      // reports no ping values, so there is nothing to "re-measure" yet).
+      // Refresh: re-fetch the server list from the panel. (The old
+      // «تست پینگ همه» label promised a measurement the app never made.)
       try {
         await refreshServers();
         showToast('لیست سرورها به‌روز شد');
@@ -1646,9 +2292,9 @@ function init() {
         showToast('سروری برای اتصال در دسترس نیست');
         return;
       }
-      // No ping values from the panel yet — take the first (pinned) server.
-      const first = [...SERVERS].sort((a, b) => (a.ping ?? Infinity) - (b.ping ?? Infinity))[0];
-      connectToServer(first.id);
+      // Instant connect goes to the panel's suggested server.
+      const suggested = getSuggestedServer();
+      connectToServer(suggested.id);
     });
   }
   const serversSection = document.getElementById('screen-servers');
@@ -1672,7 +2318,15 @@ function init() {
       }
       const row = ev.target.closest('[data-server]');
       // WISH 25 — tapping a server connects to it at once and goes home.
-      if (row) connectToServer(row.dataset.server);
+      // Placeholder servers have no config: show a message instead.
+      if (row) {
+        const srv = SERVERS.find((x) => x.id === row.dataset.server);
+        if (srv && srv.placeholder) {
+          showToast(srv.description || 'این سرور هنوز فعال نشده است؛ برنامه را به‌روزرسانی کنید');
+          return;
+        }
+        connectToServer(row.dataset.server);
+      }
     });
   }
 
@@ -1779,6 +2433,10 @@ function init() {
   // BUG 7 — version comes from APP_VERSION, one place for every screen.
   document.querySelectorAll('.mv-app-version').forEach((el) => { el.textContent = `نسخه ${APP_VERSION}`; });
   showScreen(state.loggedIn ? 'home' : 'login');
+  // Maintenance is checked on launch too (public endpoint, no auth):
+  // when the panel is under maintenance the blocking screen covers the
+  // login screen as well — there is no bypass.
+  checkMaintenanceMode().catch(() => { /* offline: normal flow */ });
   // Restored session: validate the stored JWT with the panel. A dead token
   // (expired/revoked) drops back to the login screen; a live one loads the
   // real profile + servers + messages. Re-login on every launch would burn
@@ -1788,8 +2446,22 @@ function init() {
       if (profile) {
         state.profile = profile;
         renderProfile();
-        refreshServers().then(() => maybeAutoConnect()).catch(() => { /* empty list until the panel answers */ });
-        refreshServerMessages().catch(() => { /* inbox stays empty until opened */ });
+        // Maintenance first (blocking), then the forced-update check —
+        // both AFTER auth, BEFORE the main UI.
+        checkMaintenanceMode().then((maint) => {
+          if (maint) return;
+          checkForcedUpdate().then(async (update) => {
+            if (update === 'forced') return;
+            // Server settings sync runs BEFORE auto-connect (same race as
+            // loginSuccess: the server's auto_connect must decide). If
+            // it fails, keep local settings and say so honestly.
+            const settingsSynced = await syncSettingsFromServer();
+            if (!settingsSynced) showToast('تنظیمات سرور در دسترس نبود؛ تنظیمات ذخیره‌شده روی دستگاه استفاده شد');
+            refreshServers().then(() => maybeAutoConnect()).catch(() => { /* empty list until the panel answers */ });
+            refreshNotifications().catch(() => { /* inbox stays empty until opened */ });
+            FcmPush.register().catch(() => { /* no push on web; inbox polling still works */ });
+          });
+        });
       } else {
         state.loggedIn = false;
         state.identity = '';

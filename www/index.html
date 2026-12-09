@@ -194,7 +194,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <span class="font-label-md text-[12px] text-[#3d4a42] dark:text-slate-400 font-medium">موقعیت سرور انتخابی</span>
           <div class="flex items-center gap-1 text-[var(--mv-primary)]">
             <span class="w-1.5 h-1.5 rounded-full bg-[var(--mv-primary)] animate-pulse"></span>
-            <span class="font-label-sm text-[11px] font-medium">هوشمند (کمترین تأخیر)</span>
+            <span id="home-server-chip" class="font-label-sm text-[11px] font-medium">پیشنهادی متا</span>
           </div>
         </div>
         <button id="home-server-card" class="w-full bg-white dark:bg-[#111e1a]/90 hover:bg-surface-container-low dark:hover:bg-surface-container-low border border-[#bbcac0]/60 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30 dark:hover:border-white/[0.14] p-3.5 rounded-2xl shadow-[0_4px_20px_rgba(19,30,26,0.05)] dark:shadow-lg transition-all flex items-center justify-between active:scale-[0.99]">
@@ -206,9 +206,12 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             </span>
           </span>
           <span class="flex items-center gap-2.5 shrink-0">
-            <span class="inline-flex items-center gap-1.5 bg-[var(--mv-primary-container)]/10 border border-[var(--mv-primary)]/20 px-2.5 py-1 rounded-lg">
-              <span class="material-symbols-outlined text-[13px] text-[var(--mv-primary)]">network_ping</span>
-              <span id="home-server-ping" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold" dir="ltr">۳۸ ms</span>
+            <!-- Speed chip: hidden while disconnected (no latency is shown
+                 until the tunnel measures it for real); while connected it
+                 carries the live up/down speed (renderSpeed). -->
+            <span id="home-server-ping-wrap" class="hidden inline-flex items-center gap-1.5 bg-[var(--mv-primary-container)]/10 border border-[var(--mv-primary)]/20 px-2.5 py-1 rounded-lg">
+              <span class="material-symbols-outlined text-[13px] text-[var(--mv-primary)]">speed</span>
+              <span id="home-server-ping" class="font-label-md text-[12px] text-[var(--mv-primary)] font-semibold" dir="ltr"></span>
             </span>
             <span class="material-symbols-outlined text-[#6c7a72] dark:text-slate-400 text-[18px]">chevron_left</span>
           </span>
@@ -257,7 +260,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <button data-region="asia" class="shrink-0 px-3.5 py-1.5 rounded-full border border-outline-variant bg-surface-container-lowest text-on-surface font-label-md text-[12px] font-medium transition-colors">آسیا و خاورمیانه</button>
         <button data-region="america" class="shrink-0 px-3.5 py-1.5 rounded-full border border-outline-variant bg-surface-container-lowest text-on-surface font-label-md text-[12px] font-medium transition-colors">آمریکا</button>
         <button id="ping-all-btn" class="shrink-0 px-3.5 py-1.5 rounded-full border border-outline-variant bg-surface-container-lowest text-primary font-label-md text-[12px] font-semibold transition-colors flex items-center gap-1">
-          <span class="material-symbols-outlined text-[16px]">bolt</span>تست پینگ همه
+          <span class="material-symbols-outlined text-[16px]">refresh</span>به‌روزرسانی لیست
         </button>
       </div>
 
@@ -287,7 +290,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <span class="flex items-center gap-1.5 font-semibold text-[13px] text-on-surface">
             <span class="material-symbols-outlined text-[16px] text-primary">push_pin</span>سرورهای سنجاق‌شده
           </span>
-          <span class="text-[11px] text-on-surface-variant">۲ نود • دسترسی سریع</span>
+          <span id="pinned-count" class="text-[11px] text-on-surface-variant">۱ نود • دسترسی سریع</span>
         </div>
         <div id="pinned-list" class="flex flex-col gap-2"></div>
       </div>
@@ -418,7 +421,6 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="flex flex-col">
               <span class="flex items-center gap-2">
                 <span class="font-title-md font-semibold text-on-surface text-[14px]">تونل دوگانه (Split Tunneling)</span>
-                <span class="font-label-sm text-[11px] px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-semibold">۵۸ برنامه</span>
               </span>
               <span class="font-body-md text-[12px] text-on-surface-variant">دور زدن فیلترشکن برای اپ‌های بانکی و ایرانی (.ir)</span>
             </span>
@@ -450,48 +452,22 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
             <span class="material-symbols-outlined text-primary text-[18px]">security</span>
             <h2 class="font-title-md text-on-surface font-bold text-[14px]">امنیت و دستگاه‌های متصل</h2>
           </div>
-          <span class="font-label-sm text-[11px] px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant font-medium">۲ از ۳ دستگاه مجاز</span>
+          <span id="settings-devices-badge" class="font-label-sm text-[11px] px-2 py-0.5 rounded-full bg-surface-container text-on-surface-variant font-medium">—</span>
         </div>
         <div class="bg-surface-container-lowest rounded-xl shadow-sm flex flex-col divide-y divide-surface-container">
           <div class="p-3 flex flex-col gap-3">
             <div class="flex items-center justify-between">
               <span class="font-label-md text-[12px] font-semibold text-on-surface-variant">دستگاه‌های فعال</span>
-              <span class="font-label-sm text-[11px] text-primary font-semibold">سقف مجاز: ۳ کاربر</span>
+              <span id="settings-devices-cap" class="font-label-sm text-[11px] text-primary font-semibold">—</span>
             </div>
-            <div class="flex items-center justify-between p-3 rounded-lg bg-surface-container-low border border-primary/20">
-              <div class="flex items-center gap-2">
-                <div class="w-9 h-9 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-[20px]">phone_android</span>
-                </div>
-                <div class="flex flex-col">
-                  <div class="flex items-center gap-1.5">
-                    <span class="font-title-md text-[14px] font-bold text-on-surface">سامسونگ Galaxy S23</span>
-                    <span class="font-label-sm text-[11px] px-1.5 py-0.5 rounded bg-secondary-container text-on-secondary-container font-semibold">این دستگاه</span>
-                  </div>
-                  <div class="flex items-center gap-1 mt-0.5">
-                    <span class="w-1.5 h-1.5 rounded-full bg-primary-container animate-pulse"></span>
-                    <span class="font-label-sm text-[11px] text-primary font-medium">هم‌اکنون فعال و متصل</span>
-                  </div>
-                </div>
-              </div>
-              <span class="material-symbols-outlined text-[18px] text-primary">verified_user</span>
-            </div>
-            <div class="flex items-center justify-between p-3 rounded-lg bg-surface-container-lowest border border-surface-container">
-              <div class="flex items-center gap-2">
-                <div class="w-9 h-9 rounded-full bg-surface-container text-on-surface-variant flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-[20px]">smartphone</span>
-                </div>
-                <div class="flex flex-col">
-                  <span class="font-title-md text-[14px] font-semibold text-on-surface">شیائومی Redmi Note 12</span>
-                  <span class="font-label-sm text-[11px] text-on-surface-variant mt-0.5">آخرین فعالیت: دیروز ۲۱:۱۵</span>
-                </div>
-              </div>
-              <button data-settings-row="خروج دستگاه در نسخهٔ بعد فعال می‌شود" type="button" class="px-2.5 py-1 rounded-lg bg-error-container text-on-error-container font-label-sm text-[11px] font-semibold hover:opacity-90 transition-all flex items-center gap-1 shrink-0">
-                <span class="material-symbols-outlined text-[14px]">logout</span><span>خروج</span>
-              </button>
-            </div>
+            <!-- Real devices (2026-12-09): rendered by renderSettingsDevices()
+                 from the panel profile (active/max devices) + this device's
+                 own id. The old static Samsung/Xiaomi cards were invented
+                 demo data — the panel exposes counts, not a device list, so
+                 other devices are counted honestly, never named. -->
+            <div id="settings-devices-list" class="flex flex-col gap-3"></div>
           </div>
-          <button data-settings-row="تغییر رمز عبور در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
+          <button id="change-password-row" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
             <span class="flex items-center gap-3">
               <span class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
                 <span class="material-symbols-outlined text-[18px]">password</span>
@@ -506,11 +482,14 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         </div>
       </section>
 
-      <!-- 4. Support -->
+      <!-- 4. Help & messages — NO support contact here: Meta has no
+           support handle and no Telegram bot (owner 2026-12-09); this
+           section holds only the panel inbox, the tour replay and the
+           licenses. -->
       <section class="flex flex-col mb-4">
         <div class="flex items-center gap-2 px-1 mb-2">
           <span class="material-symbols-outlined text-primary text-[18px]">help_center</span>
-          <h2 class="font-title-md text-on-surface font-bold text-[14px]">پشتیبانی و ارتباط</h2>
+          <h2 class="font-title-md text-on-surface font-bold text-[14px]">راهنما و پیام‌ها</h2>
         </div>
         <div class="bg-surface-container-lowest rounded-xl shadow-sm flex flex-col divide-y divide-surface-container">
           <!-- WISH 31 — in-app inbox fed by the Meta panel later (NOT the
@@ -539,6 +518,21 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
               <span class="flex flex-col">
                 <span class="font-title-md font-semibold text-on-surface text-[14px]">تور راهنما</span>
                 <span class="font-body-md text-[12px] text-on-surface-variant">آشنایی کوتاه با بخش‌های اصلی برنامه</span>
+              </span>
+            </span>
+            <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
+          </button>
+          <!-- GPL-3.0 — open-source licenses: names sing-box (the tunnel
+               core) and the other bundled components; full texts live in
+               LICENSE + NOTICE.md in the public repo. -->
+          <button id="licenses-row-btn" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container/50 text-right transition-all">
+            <span class="flex items-center gap-3">
+              <span class="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
+                <span class="material-symbols-outlined text-[18px]">gavel</span>
+              </span>
+              <span class="flex flex-col">
+                <span class="font-title-md font-semibold text-on-surface text-[14px]">متن‌باز و مجوزها</span>
+                <span class="font-body-md text-[12px] text-on-surface-variant">sing-box و سایر اجزای متن‌باز برنامه</span>
               </span>
             </span>
             <span class="material-symbols-outlined text-on-surface-variant text-[20px] shrink-0 mr-2">chevron_left</span>
@@ -582,12 +576,76 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
   <main class="flex-1 flex flex-col relative w-full pt-[76px] pb-28 px-5 bg-surface max-w-md mx-auto">
     <div id="messages-list" class="flex flex-col w-full gap-3 select-none"></div>
+    <!-- Loading state while the inbox fetch is in flight (openMessages
+         shows this and hides the empty state, so a slow panel never
+         flashes «هنوز پیامی نرسیده است» over real messages). -->
+    <div id="messages-loading" class="hidden flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
+      <span class="material-symbols-outlined text-[32px] text-on-surface-variant">hourglass_top</span>
+      <p class="text-[13px] text-on-surface-variant">در حال دریافت پیام‌ها…</p>
+    </div>
+    <!-- Fetch-failure state (only when the list is empty — with stale
+         messages we keep showing them). Tapping retries the fetch. -->
+    <button id="messages-error" type="button" class="hidden w-full flex-col items-center justify-center gap-2 py-16 text-center">
+      <span class="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
+        <span class="material-symbols-outlined text-[32px]">cloud_off</span>
+      </span>
+      <span class="font-semibold text-[14px] text-on-surface">دریافت پیام‌ها ممکن نشد</span>
+      <span class="text-[12px] text-on-surface-variant">برای تلاش دوباره ضربه بزنید</span>
+    </button>
+    <!-- Push status (native only — hidden in the web preview, where the
+         inbox itself is the delivery path): when FCM permission was
+         denied or token registration failed, say so honestly and offer
+         a retry. Filled in by renderMessages from FcmPush.status. -->
+    <div id="messages-push-note" class="hidden w-full bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-3.5 flex-col gap-2 mb-3">
+      <p id="messages-push-note-text" class="text-[12px] leading-6 text-on-surface-variant"></p>
+      <button id="messages-push-retry-btn" type="button" class="self-start px-4 py-2 rounded-xl bg-primary text-on-primary font-semibold text-[12px] active:scale-95 transition-transform">تلاش دوباره</button>
+    </div>
     <div id="messages-empty" class="flex-1 flex flex-col items-center justify-center gap-3 py-16 text-center">
       <span class="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant">
         <span class="material-symbols-outlined text-[32px]">campaign</span>
       </span>
       <p class="font-semibold text-[14px] text-on-surface">هنوز پیامی نرسیده است</p>
       <p class="text-[12px] text-on-surface-variant">پیام‌های سرور متا اینجا نمایش داده می‌شوند</p>
+    </div>
+  </main>
+</section>
+
+<!-- ================= LICENSES (GPL-3.0 — open-source attribution) ================= -->
+<section id="screen-licenses" class="screen flex-col min-h-screen">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+    <div class="h-16 px-5 flex items-center justify-between">
+      <button id="licenses-back-btn" type="button" aria-label="بازگشت به تنظیمات" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+        <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+      </button>
+      <span class="flex items-center gap-2" aria-label="Meta VPN">
+        <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-licenses" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-licenses)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+        <span class="flex flex-col">
+          <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
+          <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">متن‌باز و مجوزها</span>
+        </span>
+      </span>
+      <span class="w-10 h-10 shrink-0"></span>
+    </div>
+  </header>
+
+  <main class="flex-1 flex flex-col relative w-full pt-[76px] pb-28 px-5 bg-surface max-w-md mx-auto">
+    <div class="flex flex-col w-full gap-3 select-none">
+      <article class="bg-surface-container-lowest rounded-xl shadow-sm p-4">
+        <h3 class="font-semibold text-[14px] text-on-surface">Meta VPN — نسخه ۱.۰</h3>
+        <p class="text-[13px] leading-6 text-on-surface-variant mt-1">این برنامه نرم‌افزار آزاد است؛ تحت مجوز GNU General Public License نسخه ۳ یا جدیدتر منتشر می‌شود. متن کامل مجوز در فایل LICENSE مخزن سورس برنامه آمده است.</p>
+      </article>
+      <article class="bg-surface-container-lowest rounded-xl shadow-sm p-4">
+        <h3 class="font-semibold text-[14px] text-on-surface">sing-box نسخه ۱.۱۴.۷ — هسته تونل</h3>
+        <p class="text-[13px] leading-6 text-on-surface-variant mt-1">موتور تونل این برنامه (libbox) از پروژه sing-box ساخته شده و تحت همان مجوز GPL-3.0-or-later است. سورس آن: github.com/SagerNet/sing-box (برچسب v1.14.7).</p>
+      </article>
+      <article class="bg-surface-container-lowest rounded-xl shadow-sm p-4">
+        <h3 class="font-semibold text-[14px] text-on-surface">سایر اجزا</h3>
+        <p class="text-[13px] leading-6 text-on-surface-variant mt-1">Capacitor و افزونه اعلان‌ها (MIT)؛ فونت‌های وزیرمتن و Plus Jakarta Sans (SIL Open Font License)؛ آیکن‌های Material Symbols (Apache 2.0). فهرست کامل در فایل NOTICE.md مخزن آمده است.</p>
+      </article>
+      <article class="bg-surface-container-lowest rounded-xl shadow-sm p-4">
+        <h3 class="font-semibold text-[14px] text-on-surface">سورس برنامه</h3>
+        <p class="text-[13px] leading-6 text-on-surface-variant mt-1" dir="ltr">github.com/chockcloll-commits/meta_vpn</p>
+      </article>
     </div>
   </main>
 </section>
@@ -696,7 +754,7 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           </span>
           <span class="material-symbols-outlined text-on-surface-variant text-[18px]">arrow_back</span>
         </button>
-        <button data-settings-row="تغییر رمز عبور در نسخهٔ بعد فعال می‌شود" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
+        <button id="change-password-row-profile" type="button" class="w-full flex items-center justify-between p-3 hover:bg-surface-container-low transition-colors text-right">
           <span class="flex items-center gap-3">
             <span class="w-9 h-9 rounded-lg bg-surface-container flex items-center justify-center text-on-surface-variant">
               <span class="material-symbols-outlined text-[20px]">password</span>
@@ -727,6 +785,45 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
         <span class="material-symbols-outlined text-[20px]">power_settings_new</span>
         <span>خروج از حساب کاربری</span>
       </button>
+    </div>
+  </main>
+</section>
+
+<!-- ================= CHANGE PASSWORD (real: POST /profile/change-password) ================= -->
+<section id="screen-change-password" class="screen flex-col min-h-screen">
+  <header class="fixed top-0 w-full z-50 bg-[var(--mv-surface-glass)] backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] pt-safe">
+    <div class="h-16 px-5 flex items-center justify-between">
+      <button id="change-password-back-btn" type="button" aria-label="بازگشت به حساب کاربری" class="w-10 h-10 rounded-full bg-white dark:bg-white/[0.05] hover:bg-surface-container dark:hover:bg-white/10 border border-[#bbcac0]/50 dark:border-white/[0.08] flex items-center justify-center text-[#3d4a42] dark:text-slate-300 shadow-sm dark:shadow-none transition-colors">
+        <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+      </button>
+      <span class="flex items-center gap-2" aria-label="Meta VPN">
+        <svg viewBox="0 0 48 48" class="w-8 h-8 mv-logo" role="img" aria-label="Meta logo"><defs><linearGradient id="mv-m-grad-h-changepw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity="0.55"/></linearGradient></defs><path d="M11 39V13L24 27L37 13V39" fill="none" stroke="url(#mv-m-grad-h-changepw)" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="28.5" r="2.6" fill="currentColor"/></svg>
+        <span class="flex flex-col">
+          <span class="font-headline-md text-[17px] font-bold text-on-surface tracking-tight leading-none">Meta</span>
+          <span class="font-label-sm text-[11px] text-on-surface-variant mt-1">تغییر رمز عبور</span>
+        </span>
+      </span>
+      <span class="w-10 h-10 shrink-0"></span>
+    </div>
+  </header>
+
+  <main class="flex-1 flex flex-col relative w-full pt-[76px] pb-28 px-5 bg-surface max-w-md mx-auto">
+    <div class="flex flex-col w-full gap-4 select-none">
+      <div class="flex flex-col gap-1.5">
+        <label for="change-password-current" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">رمز عبور فعلی</label>
+        <input id="change-password-current" type="password" autocomplete="current-password" placeholder="رمز عبور فعلی" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <label for="change-password-new" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">رمز عبور جدید</label>
+        <input id="change-password-new" type="password" autocomplete="new-password" placeholder="حداقل ۴ کاراکتر" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+      </div>
+      <div class="flex flex-col gap-1.5">
+        <label for="change-password-confirm" class="font-label-md text-[13px] font-semibold text-[#131e1a] dark:text-white">تکرار رمز عبور جدید</label>
+        <input id="change-password-confirm" type="password" autocomplete="new-password" placeholder="رمز عبور جدید را دوباره وارد کنید" class="w-full h-12 px-4 rounded-xl bg-white dark:bg-white/[0.05] border border-[#bbcac0]/60 dark:border-white/[0.12] text-[#131e1a] dark:text-white placeholder:text-[#6c7a72] dark:placeholder:text-slate-500 focus:outline-none focus:border-[var(--mv-primary)] transition-colors">
+      </div>
+      <button id="change-password-submit" type="button" class="w-full h-12 rounded-xl bg-[var(--mv-primary-container)] text-white font-bold text-[15px] active:scale-[0.99] transition-all shadow-[0_8px_20px_color-mix(in_srgb,var(--mv-primary-container)_35%,transparent)]">تغییر رمز عبور</button>
+      <p id="change-password-error" class="hidden text-center font-body-md text-[13px] text-error font-medium"></p>
+      <p class="text-[12px] text-on-surface-variant text-center leading-6">پس از تغییر رمز، با همان حساب وارد می‌مانید؛ برای ورودهای بعدی از رمز جدید استفاده کنید.</p>
     </div>
   </main>
 </section>
@@ -839,6 +936,40 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
       <button id="palette-confirm" type="button" class="flex-1 py-3 rounded-2xl bg-primary text-on-primary font-label-md text-[14px] font-bold shadow-sm active:scale-[0.98] transition-transform">تأیید</button>
     </div>
   </div>
+</div>
+
+<!-- Forced / optional update (2026-12-09): full-screen, non-bypassable
+     when the panel's min_version_code is above this build's versionCode
+     (z-[110] sits above the splash, tour, palette and toast); dismissible
+     via «بعداً» only when just last_version_code is newer. Shown after
+     auth, before the main UI — never before login. -->
+<div id="update-screen" class="hidden fixed inset-0 z-[110] bg-surface dark:bg-surface-dim flex-col items-center justify-center gap-4 px-6 text-center" role="dialog" aria-modal="true" aria-label="به‌روزرسانی برنامه">
+  <span class="w-20 h-20 rounded-full bg-primary-container/20 text-primary flex items-center justify-center shrink-0">
+    <span class="material-symbols-outlined text-[40px]">system_update</span>
+  </span>
+  <h2 id="update-title" class="font-headline-md text-[20px] font-bold text-on-surface">نسخهٔ جدید در دسترس است</h2>
+  <p id="update-text" class="font-body-md text-[14px] leading-7 text-on-surface-variant max-w-xs">برای ادامهٔ استفاده از Meta VPN، برنامه را به‌روز کنید.</p>
+  <p id="update-version" class="font-label-md text-[12px] text-on-surface-variant"></p>
+  <a id="update-link" href="#" target="_blank" rel="noopener" class="hidden w-full max-w-xs h-12 rounded-xl bg-primary text-on-primary font-bold text-[15px] items-center justify-center gap-2 active:scale-[0.99] transition-all">دریافت نسخهٔ جدید</a>
+  <!-- No update link set on the panel (resellers distribute the app):
+       the button above stays hidden and this note tells the user where
+       to get the new version instead — never a dead end. -->
+  <p id="update-reseller-note" class="hidden font-body-md text-[13px] leading-6 text-on-surface-variant max-w-xs">نسخهٔ جدید را از نمایندهٔ فروش خود دریافت کنید.</p>
+  <button id="update-dismiss-btn" type="button" class="px-5 py-2.5 rounded-xl font-label-md text-[13px] font-semibold text-on-surface-variant active:scale-95 transition-transform">بعداً</button>
+</div>
+
+<!-- Maintenance mode (2026-12-09): blocking, no bypass — shown when the
+     panel's /splash setting.maintenance_mode is true, with the panel's
+     maintenance_message. «تلاش دوباره» re-checks the panel; if
+     maintenance is still on, the screen stays. Checked on launch and
+     after auth. -->
+<div id="maintenance-screen" class="hidden fixed inset-0 z-[110] bg-surface dark:bg-surface-dim flex-col items-center justify-center gap-4 px-6 text-center" role="dialog" aria-modal="true" aria-label="در دست تعمیر">
+  <span class="w-20 h-20 rounded-full bg-tertiary-container/40 text-tertiary flex items-center justify-center shrink-0">
+    <span class="material-symbols-outlined text-[40px]">construction</span>
+  </span>
+  <h2 class="font-headline-md text-[20px] font-bold text-on-surface">در دست تعمیر</h2>
+  <p id="maintenance-message" class="font-body-md text-[14px] leading-7 text-on-surface-variant max-w-xs">سرور متا موقتاً در دست تعمیر است؛ لطفاً کمی بعد دوباره تلاش کنید.</p>
+  <button id="maintenance-retry-btn" type="button" class="w-full max-w-xs h-12 rounded-xl bg-primary text-on-primary font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.99] transition-all">تلاش دوباره</button>
 </div>
 
 <script src="app.js"></script>

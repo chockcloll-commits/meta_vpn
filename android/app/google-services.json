@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "787155962441",
+    "project_id": "meta-9387a",
+    "storage_bucket": "meta-9387a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:787155962441:android:c72d162fe204c634ec4d98",
+        "android_client_info": {
+          "package_name": "com.meta.vpn"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCTdyA7OSCL6prXf6rTm8qSTQUDBfqbBUo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

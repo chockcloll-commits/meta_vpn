@@ -58,6 +58,17 @@ const MOCK_MESSAGES = {
     created_ts: 1796763033, date: '2026-12-08', time: '12:00',
   }],
 };
+/* 2026-12-09 — settings sync / notifications / splash / FCM mocks.
+   MOCK_SETTINGS and MOCK_NOTIFICATIONS are stateful (the app POSTs back),
+   so sections that need fresh values reset them first. */
+const MOCK_SETTINGS = { adblock: false, direct_ir: false, kill_switch: false, auto_connect: true };
+const MOCK_NOTIFICATIONS = [{
+  id: 1,
+  title: 'به Meta VPN خوش آمدید! 🎉',
+  body: '📢 به Meta VPN خوش آمدید! 🎉\n\nاین یک پیام تست از سمت سرور است. پنل متا با موفقیت نصب شد و به‌زودی سرورها اضافه می‌شوند.',
+  type: 'info', created_at: '2026-12-08 12:00:00', read: false,
+}];
+const MOCK_SPLASH = { min_version_code: '1', force_update_version_code: '1', last_version_code: '1', link_update_app: '' };
 function mockFetch(url, opts = {}) {
   const method = (opts.method || 'GET').toUpperCase();
   const u = String(url);
@@ -104,9 +115,50 @@ function mockFetch(url, opts = {}) {
   }
   if (path === '/servers' && method === 'GET') {
     if (mockFetch.emptyServers) return Promise.resolve(resp(200, { status: 200, message: 'سرورها با موفقیت دریافت شدند', categories: [] }));
+    if (mockFetch.useSuggestedServers) return Promise.resolve(resp(200, MOCK_SERVERS_SUGGESTED));
     return Promise.resolve(resp(200, MOCK_SERVERS));
   }
   if (path === '/messages' && method === 'GET') return Promise.resolve(resp(200, MOCK_MESSAGES));
+  if (path === '/api/v2/settings' && method === 'GET') {
+    return Promise.resolve(resp(200, { settings: { ...MOCK_SETTINGS } }));
+  }
+  if (path === '/api/v2/settings' && method === 'POST') {
+    mockFetch.settingsPosts.push({ ...body });
+    Object.assign(MOCK_SETTINGS, body);
+    return Promise.resolve(resp(200, { settings: { ...MOCK_SETTINGS } }));
+  }
+  if (path === '/api/v2/notifications' && method === 'GET') {
+    const list = MOCK_NOTIFICATIONS.map((n) => ({ ...n }));
+    return Promise.resolve(resp(200, {
+      notifications: list,
+      unread_count: list.filter((n) => !n.read).length,
+    }));
+  }
+  if (path.startsWith('/api/v2/notifications/') && path.endsWith('/read') && method === 'POST') {
+    const id = Number(path.split('/')[4]); // /api/v2/notifications/:id/read
+    const n = MOCK_NOTIFICATIONS.find((x) => x.id === id);
+    if (!n) return Promise.resolve(resp(404, { success: false, message: 'اعلان یافت نشد' }));
+    n.read = true;
+    mockFetch.readPosts.push(id);
+    return Promise.resolve(resp(200, { ok: true }));
+  }
+  if (path === '/api/v2/splash' && method === 'GET') {
+    return Promise.resolve(resp(200, { status: 200, setting: { ...MOCK_SPLASH } }));
+  }
+  if (path === '/api/v2/fcm-token' && method === 'POST') {
+    mockFetch.fcmPosts.push(body);
+    return Promise.resolve(resp(200, { ok: true }));
+  }
+  if (path === '/profile/change-password' && method === 'POST') {
+    mockFetch.changePasswordPosts.push({ ...body });
+    if (body.current_password !== 'TestMeta-2026!') {
+      return Promise.resolve(resp(422, { status: 422, message: 'رمز عبور فعلی اشتباه است', code: 'auth_failed' }));
+    }
+    if (!body.password || body.password.length < 4) {
+      return Promise.resolve(resp(422, { status: 422, message: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد', code: 'validation_error' }));
+    }
+    return Promise.resolve(resp(200, { status: 200, message: 'رمز عبور با موفقیت تغییر کرد' }));
+  }
   if (path === '/off-code-check' && method === 'POST') {
     if (body.code === 'META-TEST1') {
       return Promise.resolve(resp(200, {
@@ -126,6 +178,15 @@ function mockFetch(url, opts = {}) {
   }
   return Promise.resolve(resp(404, { error: 'Not Found' }));
 }
+mockFetch.settingsPosts = [];
+mockFetch.readPosts = [];
+mockFetch.fcmPosts = [];
+mockFetch.changePasswordPosts = [];
+/* Suggested-server variant of the mock list: Amsterdam is the panel's
+   suggestion (flag), Frankfurt is not. Section 27 switches the /servers
+   mock to this with mockFetch.useSuggestedServers. */
+const MOCK_SERVERS_SUGGESTED = JSON.parse(JSON.stringify(MOCK_SERVERS));
+MOCK_SERVERS_SUGGESTED.categories[0].servers[1].children[0].suggested = true;
 
 const dom = new JSDOM(html, {
   url: 'http://localhost/',
@@ -177,7 +238,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 3. FIX — Meta wordmark SVG present, no "img" placeholder text in headers
   const logos = document.querySelectorAll('svg[aria-label="Meta logo"]');
-  check('Meta wordmark SVG in all four sub-headers', logos.length === 4, `found ${logos.length}`);
+  check('Meta wordmark SVG in all six sub-headers', logos.length === 6, `found ${logos.length}`);
   const imgPlaceholder = document.body.textContent.includes('img') && [...document.querySelectorAll('header')].some((h) => h.textContent.trim() === 'img');
   check('no "img" placeholder in headers (fix #3)', !imgPlaceholder);
 
@@ -465,8 +526,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 15 — splash glow element present (layout + fade covered in section 15)
   check('splash has glow element (bug #15)', document.querySelector('.mv-splash-glow') !== null);
   // 17 — M mark everywhere, shield gone
-  check('7 M-mark gradients (splash, login, home header, 4 sub-headers)',
-    document.querySelectorAll('linearGradient[id^="mv-m-grad"]').length === 7,
+  check('9 M-mark gradients (splash, login, home header, 5 sub-headers, change-password)',
+    document.querySelectorAll('linearGradient[id^="mv-m-grad"]').length === 9,
     `found ${document.querySelectorAll('linearGradient[id^="mv-m-grad"]').length}`);
   check('no shield SVG path remains (item #17)', !html.includes('M12 2l8 3v6c0 5-3.5 9.4'));
   check('no shield ligature remains',
@@ -574,21 +635,45 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     document.getElementById('tour-overlay').classList.contains('hidden')
     && document.getElementById('screen-home').classList.contains('active'));
 
-  // 18. WISH 31 — پیام‌های روز inbox (real panel announcements, mocked here;
-  // the live announcement is asserted in the Chromium harness).
+  // 18. WISH 31 — پیام‌های روز inbox (real panel notifications, mocked
+  // here; the live broadcast + targeted + read flow is asserted in the
+  // Chromium harness). Read state is server-side now: opening the inbox
+  // refreshes it but marks nothing read — tapping an item does.
   document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
   check('messages row exists in settings (wish #31)', !!document.getElementById('messages-row-btn'));
-  check('unread badge shows ۱ for the real announcement (wish #31)',
+  check('unread badge shows ۱ for the real notification (wish #31)',
     !document.getElementById('messages-unread-badge').classList.contains('hidden')
     && document.getElementById('messages-unread-badge').textContent.trim() === '۱');
   document.getElementById('messages-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
   await sleep(100);
   check('messages row opens messages screen (wish #31)', document.getElementById('screen-messages').classList.contains('active'));
-  check('real announcement renders in the list (wish #31)',
+  // GPL-3.0 — licenses row in Settings opens the attribution screen and
+  // names sing-box (the tunnel core) + the repo source.
+  document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
+  check('licenses row exists in settings (GPL)', !!document.getElementById('licenses-row-btn'));
+  document.getElementById('licenses-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('licenses row opens licenses screen (GPL)', document.getElementById('screen-licenses').classList.contains('active'));
+  check('licenses screen names sing-box + GPL-3.0 + repo (GPL)',
+    document.getElementById('screen-licenses').textContent.includes('sing-box')
+    && document.getElementById('screen-licenses').textContent.includes('GPL')
+    && document.getElementById('screen-licenses').textContent.includes('chockcloll-commits/meta_vpn'));
+  document.getElementById('licenses-back-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('licenses back returns to settings (GPL)', document.getElementById('screen-settings').classList.contains('active'));
+  check('real notification renders in the list (wish #31)',
     document.getElementById('messages-list').textContent.includes('به Meta VPN خوش آمدید')
     && document.getElementById('messages-empty').classList.contains('hidden'));
-  check('opening the inbox clears the badge (wish #31)',
+  check('unread item carries an unread dot (wish #31)',
+    document.querySelector('[data-notification-id="1"] .mv-unread-dot') !== null);
+  check('opening the inbox does NOT mark read by itself (wish #31)',
+    !document.getElementById('messages-unread-badge').classList.contains('hidden'));
+  document.querySelector('[data-notification-id="1"]').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('tapping an item marks it read on the server (wish #31)',
+    mockFetch.readPosts.includes(1));
+  check('tapping an item clears the badge (wish #31)',
     document.getElementById('messages-unread-badge').classList.contains('hidden'));
+  check('read item loses its unread dot (wish #31)',
+    document.querySelector('[data-notification-id="1"] .mv-unread-dot') === null);
   document.getElementById('messages-back-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('back returns to settings (wish #31)', document.getElementById('screen-settings').classList.contains('active'));
 
@@ -734,8 +819,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     appJs.includes("api.request('/auth/login'"));
   check('server list comes from GET /servers',
     appJs.includes("api.request('/servers'"));
-  check('messages come from GET /messages',
+  check('legacy GET /messages helper stays available (inbox no longer uses it)',
     appJs.includes("api.request('/messages'"));
+  check('inbox reads GET /api/v2/notifications (not the legacy /messages)',
+    appJs.includes("api.request('/api/v2/notifications'"));
+  check('inbox marks read via POST /api/v2/notifications/:id/read',
+    appJs.includes("/api/v2/notifications/${encodeURIComponent(id)}/read"));
+  check('settings sync uses GET + POST /api/v2/settings',
+    appJs.includes("api.request('/api/v2/settings'"));
+  check('forced update reads GET /api/v2/splash',
+    appJs.includes("api.request('/api/v2/splash'"));
+  check('FCM token posts to /api/v2/fcm-token',
+    appJs.includes("api.request('/api/v2/fcm-token'"));
   check('redeem posts form-encoded to /off-code-check',
     appJs.includes("api.request('/off-code-check'") && appJs.includes('form: true'));
   check('connect calls POST /connect with the server id',
@@ -803,6 +898,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 23. Native tunnel bridge (MetaVpn Capacitor plugin) — mocked, because
   // jsdom has no Android runtime. The mock plugin records calls and
   // resolves connect; /connect returns a (mock) encrypted config here.
+  // Section 19's toggle tests mutated MOCK_SETTINGS; reset so the tunnel
+  // harness starts from the server defaults (adblock/direct-ir off).
+  Object.assign(MOCK_SETTINGS, { adblock: false, direct_ir: false, kill_switch: false, auto_connect: true });
   mockFetch.connectInfo = 'MOCK-ENCRYPTED-INFO';
   const pluginCalls = { connect: [], disconnect: 0, setOptions: [], statusListeners: [] };
   let mockStatus = {
@@ -893,6 +991,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('tunnel: VPN-permission rejection stays disconnected with an honest toast',
     doc5.getElementById('home-title').textContent === 'غیرفعال'
     && doc5.getElementById('toast-message').textContent.includes('اجازهٔ VPN'));
+
+  // 23b. Settings audit (2026-12-09): EVERY tunnel toggle must (1) persist
+  // locally, (2) POST to the panel, AND (3) call Tunnel.setOptions live
+  // with the correct payload — a toggle that only flips a checkbox is
+  // cosmetic, not real.
+  const toggleLive = async (id, jsKey, serverKey, value) => {
+    mockFetch.settingsPosts.length = 0;
+    const el = doc5.getElementById(id);
+    el.checked = value;
+    el.dispatchEvent(new win5.Event('change', { bubbles: true }));
+    await sleep(80);
+    const last = pluginCalls.setOptions[pluginCalls.setOptions.length - 1];
+    const posted = mockFetch.settingsPosts.some((p) => p[serverKey] === value);
+    const storedKey = { adblock: 'meta-vpn-adblock', directIr: 'meta-vpn-direct-ir', killSwitch: 'meta-vpn-killswitch', autoConnect: 'meta-vpn-autoconnect' }[jsKey];
+    return last && last[jsKey] === value && posted
+      && win5.localStorage.getItem(storedKey) === (value ? '1' : '0');
+  };
+  check('tunnel: direct-ir toggle → setOptions + POST + local (real, not cosmetic)',
+    await toggleLive('setting-direct-ir', 'directIr', 'direct_ir', true));
+  check('tunnel: kill-switch toggle → setOptions + POST + local (real, not cosmetic)',
+    await toggleLive('setting-killswitch', 'killSwitch', 'kill_switch', true));
+  check('tunnel: auto-connect toggle → setOptions + POST + local (real, not cosmetic)',
+    await toggleLive('setting-auto-connect', 'autoConnect', 'auto_connect', false));
+  check('tunnel: adblock-off also pushes a false payload live (not just on)',
+    await toggleLive('setting-adblock', 'adblock', 'adblock', false));
   mockFetch.connectInfo = null;
 
   // 24. Unlimited plans — the panel returns is_unlimited + null GB caps;
@@ -949,6 +1072,413 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('plan elements (unlimited): usage bar hidden, profile shows نامحدود',
     doc6.getElementById('profile-usage-bar-track').classList.contains('hidden')
     && doc6.getElementById('profile-usage-text').textContent === 'نامحدود');
+  // 25. Notifications / settings sync / FCM / forced update (2026-12-09).
+  // Fresh JSDOMs so the mocks can be set per case.
+  const freshDom = (capacitor) => {
+    const d = new JSDOM(html, {
+      url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+      runScripts: 'dangerously',
+      beforeParse(w) {
+        w.tailwind = { config: {} };
+        w.fetch = mockFetch;
+        if (capacitor) w.Capacitor = capacitor;
+      },
+    });
+    vm.runInContext(appJs, d.getInternalVMContext());
+    d.window.localStorage.setItem('meta-vpn-token', 'mock-token');
+    d.window.localStorage.setItem('meta-vpn-identity', 'app_test');
+    d.window.document.dispatchEvent(new d.window.Event('DOMContentLoaded'));
+    return d;
+  };
+  // 25a. Settings sync: server wins on a restored session; a toggle
+  // change posts immediately.
+  Object.assign(MOCK_SETTINGS, { adblock: true, direct_ir: false, kill_switch: true, auto_connect: false });
+  mockFetch.settingsPosts.length = 0;
+  const dom7 = freshDom();
+  const win7 = dom7.window; const doc7 = win7.document;
+  await sleep(150);
+  check('settings sync: server values applied to the toggles on login',
+    doc7.getElementById('setting-adblock').checked === true
+    && doc7.getElementById('setting-killswitch').checked === true
+    && doc7.getElementById('setting-direct-ir').checked === false
+    && doc7.getElementById('setting-auto-connect').checked === false);
+  check('settings sync: server values persisted to localStorage',
+    win7.localStorage.getItem('meta-vpn-adblock') === '1'
+    && win7.localStorage.getItem('meta-vpn-killswitch') === '1'
+    && win7.localStorage.getItem('meta-vpn-autoconnect') === '0');
+  const ir7 = doc7.getElementById('setting-direct-ir');
+  ir7.checked = true;
+  ir7.dispatchEvent(new win7.Event('change', { bubbles: true }));
+  await sleep(50);
+  check('settings sync: toggling direct-ir posts to the panel immediately',
+    mockFetch.settingsPosts.some((p) => p.direct_ir === true));
+  check('settings sync: toggle still persists locally',
+    win7.localStorage.getItem('meta-vpn-direct-ir') === '1');
+  // A failed POST keeps the local value and leaves a pending patch for
+  // the next launch: simulate by making the endpoint throw once.
+  const origFetch = mockFetch;
+  // (mockFetch is a function declaration; wrap it via a throwing stub on
+  // window.fetch instead — jsdom's beforeParse already bound it, so use
+  // a fresh dom with a failing settings POST.)
+  const dom7b = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(w) {
+      w.tailwind = { config: {} };
+      w.fetch = (url, opts = {}) => {
+        if (String(url).includes('/api/v2/settings') && (opts.method || 'GET').toUpperCase() === 'POST') {
+          return Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
+        }
+        return origFetch(url, opts);
+      };
+    },
+  });
+  const win7b = dom7b.window; const doc7b = win7b.document;
+  vm.runInContext(appJs, dom7b.getInternalVMContext());
+  win7b.localStorage.setItem('meta-vpn-token', 'mock-token');
+  win7b.localStorage.setItem('meta-vpn-identity', 'app_test');
+  doc7b.dispatchEvent(new win7b.Event('DOMContentLoaded'));
+  await sleep(150);
+  const ad7b = doc7b.getElementById('setting-adblock');
+  ad7b.checked = false;
+  ad7b.dispatchEvent(new win7b.Event('change', { bubbles: true }));
+  await sleep(100);
+  check('settings sync: failed POST keeps the local value',
+    win7b.localStorage.getItem('meta-vpn-adblock') === '0');
+  check('settings sync: failed POST leaves a pending patch for next launch',
+    JSON.parse(win7b.localStorage.getItem('meta-vpn-settings-pending') || '{}').adblock === false);
+  // 25b. Notifications in a fresh session: badge + tap-to-read.
+  MOCK_NOTIFICATIONS.forEach((n) => { n.read = false; });
+  mockFetch.readPosts.length = 0;
+  const dom7c = freshDom();
+  const win7c = dom7c.window; const doc7c = win7c.document;
+  await sleep(150);
+  check('notifications: unread badge shows ۱ after a restored session',
+    !doc7c.getElementById('messages-unread-badge').classList.contains('hidden')
+    && doc7c.getElementById('messages-unread-badge').textContent.trim() === '۱');
+  doc7c.getElementById('messages-row-btn').dispatchEvent(new win7c.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('notifications: inbox renders the server title + body',
+    doc7c.getElementById('messages-list').textContent.includes('به Meta VPN خوش آمدید'));
+  doc7c.querySelector('[data-notification-id="1"]').dispatchEvent(new win7c.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('notifications: tap posts the read receipt',
+    mockFetch.readPosts.includes(1));
+  check('notifications: badge clears after the tap',
+    doc7c.getElementById('messages-unread-badge').classList.contains('hidden'));
+  // 25c. Forced update: min_version_code 2 blocks with no dismiss and
+  // the panel's update link; last_version_code 2 alone is dismissible.
+  Object.assign(MOCK_SPLASH, { min_version_code: '2', force_update_version_code: '1', last_version_code: '2', link_update_app: 'https://example.com/meta.apk' });
+  const dom8 = freshDom();
+  const win8 = dom8.window; const doc8 = win8.document;
+  await sleep(150);
+  check('forced update: blocking screen appears when min_version_code > 1',
+    !doc8.getElementById('update-screen').classList.contains('hidden'));
+  check('forced update: no dismiss button in forced mode',
+    doc8.getElementById('update-dismiss-btn').classList.contains('hidden'));
+  check('forced update: panel update link is shown',
+    doc8.getElementById('update-link').getAttribute('href') === 'https://example.com/meta.apk'
+    && !doc8.getElementById('update-link').classList.contains('hidden'));
+  check('forced update: title says اجباری',
+    doc8.getElementById('update-title').textContent.includes('اجباری'));
+  Object.assign(MOCK_SPLASH, { min_version_code: '1', force_update_version_code: '1', last_version_code: '2', link_update_app: '' });
+  const dom9 = freshDom();
+  const win9 = dom9.window; const doc9 = win9.document;
+  await sleep(150);
+  check('optional update: prompt appears when only last_version_code > 1',
+    !doc9.getElementById('update-screen').classList.contains('hidden'));
+  check('optional update: dismiss button is shown',
+    !doc9.getElementById('update-dismiss-btn').classList.contains('hidden'));
+  check('optional update: no link button when the panel gives no URL',
+    doc9.getElementById('update-link').classList.contains('hidden'));
+  doc9.getElementById('update-dismiss-btn').dispatchEvent(new win9.Event('click', { bubbles: true }));
+  check('optional update: «بعداً» dismisses the prompt',
+    doc9.getElementById('update-screen').classList.contains('hidden'));
+  Object.assign(MOCK_SPLASH, { min_version_code: '1', force_update_version_code: '1', last_version_code: '1', link_update_app: '' });
+  // 25d. FCM: no native plugin in any harness (web preview / jsdom) — the
+  // client must never call /api/v2/fcm-token and never throw.
+  check('FCM: no token posted without a native plugin (web preview no-op)',
+    mockFetch.fcmPosts.length === 0);
+  // With a (mocked) native PushNotifications plugin the registration flow
+  // must request permission, register, and POST the token to the panel.
+  // google-services.json (project meta-9387a) + the 7.0.7 plugin are
+  // installed + cap-synced, so this is the live client path, not a stub.
+  const fcmListeners = {};
+  mockFetch.fcmPosts.length = 0;
+  const domFcm = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(w) {
+      w.tailwind = { config: {} };
+      w.fetch = mockFetch;
+      w.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          MetaVpn: {
+            connect: async () => ({ state: 'connected' }),
+            disconnect: async () => ({ state: 'disconnected' }),
+            getStatus: async () => ({ state: 'disconnected', uplinkTotal: 0, downlinkTotal: 0, uplinkRate: 0, downlinkRate: 0, error: null, remainingGb: null }),
+            setOptions: async () => ({}),
+            addListener: () => ({ remove: () => {} }),
+          },
+          PushNotifications: {
+            requestPermissions: async () => ({ receive: 'granted' }),
+            register: async () => {},
+            addListener: (event, cb) => { fcmListeners[event] = cb; return { remove: () => {} }; },
+          },
+        },
+      };
+    },
+  });
+  const winFcm = domFcm.window; const docFcm = winFcm.document;
+  vm.runInContext(appJs, domFcm.getInternalVMContext());
+  winFcm.localStorage.setItem('meta-vpn-token', 'mock-token');
+  winFcm.localStorage.setItem('meta-vpn-identity', 'app_test');
+  docFcm.dispatchEvent(new winFcm.Event('DOMContentLoaded'));
+  await sleep(150);
+  check('FCM: registration listener subscribed on native (client live)',
+    typeof fcmListeners.registration === 'function');
+  fcmListeners.registration({ value: 'mock-fcm-token-123' });
+  await sleep(100);
+  check('FCM: token posted to the panel after registration',
+    mockFetch.fcmPosts.some((b) => b.token === 'mock-fcm-token-123'));
+  check('FCM: token stored locally so it is not re-posted',
+    winFcm.localStorage.getItem('meta-vpn-fcm-token') === 'mock-fcm-token-123');
+  fcmListeners.registration({ value: 'mock-fcm-token-123' });
+  await sleep(100);
+  check('FCM: same token is not posted twice',
+    mockFetch.fcmPosts.filter((b) => b.token === 'mock-fcm-token-123').length === 1);
+  // Permission denied → no registration, no token post.
+  mockFetch.fcmPosts.length = 0;
+  const domFcmDenied = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(w) {
+      w.tailwind = { config: {} };
+      w.fetch = mockFetch;
+      w.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          PushNotifications: {
+            requestPermissions: async () => ({ receive: 'denied' }),
+            register: async () => { throw new Error('should not be called'); },
+            addListener: () => ({ remove: () => {} }),
+          },
+        },
+      };
+    },
+  });
+  const winFcmDenied = domFcmDenied.window; const docFcmDenied = winFcmDenied.document;
+  vm.runInContext(appJs, domFcmDenied.getInternalVMContext());
+  winFcmDenied.localStorage.setItem('meta-vpn-token', 'mock-token');
+  winFcmDenied.localStorage.setItem('meta-vpn-identity', 'app_test');
+  docFcmDenied.dispatchEvent(new winFcmDenied.Event('DOMContentLoaded'));
+  await sleep(150);
+  check('FCM: denied permission posts no token and never throws',
+    mockFetch.fcmPosts.length === 0);
+  // Push tap / received listeners: tapping a push re-checks /splash so a
+  // forced-update notification opens the app on the update dialog.
+  check('FCM: push tap + received listeners subscribed (update dialog on tap)',
+    typeof fcmListeners.pushNotificationActionPerformed === 'function'
+    && typeof fcmListeners.pushNotificationReceived === 'function');
+  // Denied permission → the inbox shows the honest push note with a retry.
+  docFcmDenied.getElementById('messages-row-btn').dispatchEvent(new winFcmDenied.Event('click', { bubbles: true }));
+  await sleep(250);
+  check('FCM: denied permission shows the honest push note in the inbox',
+    !docFcmDenied.getElementById('messages-push-note').classList.contains('hidden')
+    && docFcmDenied.getElementById('messages-push-note-text').textContent.includes('خاموش'));
+  // 28. Error / empty states (blanket additions 2026-12-09).
+  // Reseller note: hidden when the panel gives a link (dom8), shown
+  // when it gives none (dom9) — never a dead end on the update screen.
+  check('update screen: reseller note hidden when the panel gives a link',
+    doc8.getElementById('update-reseller-note').classList.contains('hidden'));
+  check('update screen: reseller note shown when the panel gives no link',
+    !doc9.getElementById('update-reseller-note').classList.contains('hidden')
+    && doc9.getElementById('update-reseller-note').textContent.includes('نمایندهٔ فروش'));
+  // Inbox: loading + error + push-note elements exist and start hidden;
+  // the push note never shows in the web preview (no native plugin).
+  check('inbox: loading + error + push-note elements exist and start hidden',
+    document.getElementById('messages-loading') !== null
+    && document.getElementById('messages-loading').classList.contains('hidden')
+    && document.getElementById('messages-error') !== null
+    && document.getElementById('messages-error').classList.contains('hidden')
+    && document.getElementById('messages-push-note') !== null
+    && document.getElementById('messages-push-note').classList.contains('hidden'));
+  check('inbox: push note hidden in the web preview (no native plugin)',
+    document.getElementById('messages-push-note').classList.contains('hidden'));
+  check('inbox: error row is a retry button',
+    document.getElementById('messages-error').tagName === 'BUTTON');
+  // Settings-sync failure: the honest toast copy exists at BOTH call
+  // sites (fresh login + restored session) — the sync returns false on
+  // failure and the toast says local settings are used instead.
+  check('settings sync: failure toast wired at both login and restored-session call sites',
+    (appJs.match(/تنظیمات سرور در دسترس نبود/g) || []).length === 2);
+  check('update screen exists and is hidden by default',
+    document.getElementById('update-screen') !== null
+    && document.getElementById('update-screen').classList.contains('hidden'));
+
+  // 26. Settings audit — auto-connect actually fires; devices are real.
+  // Static: no invented demo data left in the Settings HTML.
+  check('settings audit: no invented device names/counts left in index.html',
+    !html.includes('Galaxy') && !html.includes('Redmi') && !html.includes('دیروز ۲۱:۱۵')
+    && !html.includes('۵۸ برنامه') && !html.includes('۲ از ۳ دستگاه مجاز'));
+  // Devices render from the real panel profile (dom7: MOCK_USER 1/1).
+  check('settings audit: devices badge shows the REAL panel counts (۱ از ۱)',
+    doc7.getElementById('settings-devices-badge').textContent.includes('۱ از ۱'));
+  check('settings audit: devices cap shows the REAL max (سقف مجاز: ۱ دستگاه)',
+    doc7.getElementById('settings-devices-cap').textContent.includes('سقف مجاز: ۱ دستگاه'));
+  check('settings audit: this-device card rendered from the real device id',
+    doc7.getElementById('settings-devices-list').textContent.includes('این دستگاه'));
+  check('settings audit: guest state shows —, not fake counts',
+    doc3.getElementById('settings-devices-badge').textContent.trim() === '—');
+  // Auto-connect: a fresh dom with the mock tunnel, was-connected set,
+  // and the server's auto_connect on must reconnect by itself on start.
+  const autoDom = (serverSettings, wasConnected) => {
+    const connectCalls = [];
+    Object.assign(MOCK_SETTINGS, serverSettings);
+    const d = new JSDOM(html, {
+      url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+      runScripts: 'dangerously',
+      beforeParse(w) {
+        w.tailwind = { config: {} };
+        w.fetch = mockFetch;
+        w.Capacitor = {
+          isNativePlatform: () => true,
+          Plugins: {
+            MetaVpn: {
+              connect: async (opts) => { connectCalls.push(opts); return { state: 'connected' }; },
+              disconnect: async () => ({ state: 'disconnected' }),
+              getStatus: async () => ({ state: 'connected', uplinkTotal: 0, downlinkTotal: 0, uplinkRate: 0, downlinkRate: 0, error: null, remainingGb: null }),
+              setOptions: async () => ({}),
+              addListener: () => ({ remove: () => {} }),
+            },
+          },
+        };
+      },
+    });
+    const w = d.window;
+    vm.runInContext(appJs, d.getInternalVMContext());
+    w.localStorage.setItem('meta-vpn-token', 'mock-token');
+    w.localStorage.setItem('meta-vpn-identity', 'app_test');
+    w.localStorage.setItem('meta-vpn-was-connected', wasConnected ? '1' : '0');
+    w.localStorage.setItem('meta-vpn-last-server', '11');
+    d.window.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+    return { dom: d, win: w, doc: w.document, connectCalls };
+  };
+  mockFetch.connectInfo = 'MOCK-ENCRYPTED-INFO';
+  const a10 = autoDom({ adblock: false, direct_ir: true, kill_switch: false, auto_connect: true }, true);
+  await sleep(500);
+  check('auto-connect: reconnects on start when it was connected + server auto_connect is on',
+    a10.connectCalls.length === 1 && a10.connectCalls[0].serverId === '11');
+  check('auto-connect: connect carries the synced tunnel settings (not stale local ones)',
+    a10.connectCalls.length === 1 && a10.connectCalls[0].adblock === false
+    && a10.connectCalls[0].directIr === true && a10.connectCalls[0].killSwitch === false
+    && a10.connectCalls[0].config === 'MOCK-ENCRYPTED-INFO');
+  check('auto-connect: home shows متصل after the automatic reconnect',
+    a10.doc.getElementById('home-title').textContent === 'متصل');
+  const a10b = autoDom({ adblock: false, direct_ir: false, kill_switch: false, auto_connect: false }, true);
+  await sleep(500);
+  check('auto-connect: does NOT reconnect when the server turned auto_connect off',
+    a10b.connectCalls.length === 0
+    && a10b.doc.getElementById('home-title').textContent === 'غیرفعال');
+  const a10c = autoDom({ adblock: false, direct_ir: false, kill_switch: false, auto_connect: true }, false);
+  await sleep(500);
+  check('auto-connect: does NOT reconnect when it was not connected at close',
+    a10c.connectCalls.length === 0
+    && a10c.doc.getElementById('home-title').textContent === 'غیرفعال');
+
+  // 27. Maintenance / change password / device logout / suggested
+  // server / ping removal (2026-12-09).
+  // 27a. Maintenance: splash maintenance_mode on blocks everything with
+  // the panel's message and no bypass; off means normal flow.
+  Object.assign(MOCK_SPLASH, { maintenance_mode: true, maintenance_message: 'تعمیرات برنامه‌ریزی‌شده تا ساعت ۱۲' });
+  const domM = freshDom();
+  const winM = domM.window; const docM = winM.document;
+  await sleep(200);
+  check('maintenance: blocking screen appears on launch when maintenance_mode is on',
+    !docM.getElementById('maintenance-screen').classList.contains('hidden'));
+  check('maintenance: panel message is shown',
+    docM.getElementById('maintenance-message').textContent.includes('تعمیرات برنامه‌ریزی‌شده'));
+  check('maintenance: no dismiss button exists (no bypass)',
+    docM.getElementById('maintenance-dismiss-btn') === null);
+  docM.getElementById('maintenance-retry-btn').dispatchEvent(new winM.Event('click', { bubbles: true }));
+  await sleep(150);
+  check('maintenance: retry while still on keeps the screen up',
+    !docM.getElementById('maintenance-screen').classList.contains('hidden'));
+  Object.assign(MOCK_SPLASH, { maintenance_mode: false, maintenance_message: '' });
+  const domM2 = freshDom();
+  const winM2 = domM2.window; const docM2 = winM2.document;
+  await sleep(200);
+  check('maintenance: screen stays hidden when maintenance_mode is off',
+    docM2.getElementById('maintenance-screen').classList.contains('hidden'));
+  // 27b. Change password: wrong current → Persian error, stays; correct
+  // → success toast + back to profile. (Mock accepts TestMeta-2026!.)
+  mockFetch.changePasswordPosts.length = 0;
+  doc7.getElementById('change-password-row-profile').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  check('change password: profile row opens the change-password screen',
+    doc7.getElementById('screen-change-password').classList.contains('active'));
+  doc7.getElementById('change-password-current').value = 'wrongpass';
+  doc7.getElementById('change-password-new').value = 'NewPass-2026!';
+  doc7.getElementById('change-password-confirm').value = 'NewPass-2026!';
+  doc7.getElementById('change-password-submit').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('change password: wrong current password shows the Persian error',
+    doc7.getElementById('screen-change-password').classList.contains('active')
+    && doc7.getElementById('change-password-error').textContent.includes('رمز عبور فعلی اشتباه است'));
+  doc7.getElementById('change-password-current').value = 'TestMeta-2026!';
+  doc7.getElementById('change-password-submit').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('change password: correct current posts form-encoded and returns to profile',
+    mockFetch.changePasswordPosts.some((b) => b.current_password === 'TestMeta-2026!' && b.password === 'NewPass-2026!')
+    && doc7.getElementById('screen-profile').classList.contains('active')
+    && doc7.getElementById('toast-message').textContent.includes('رمز عبور با موفقیت تغییر کرد'));
+  doc7.getElementById('change-password-row').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  check('change password: settings row opens the same screen',
+    doc7.getElementById('screen-change-password').classList.contains('active'));
+  doc7.getElementById('change-password-back-btn').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  check('change password: back returns to profile',
+    doc7.getElementById('screen-profile').classList.contains('active'));
+  // 27c. Device logout: the "this device" card logs this device out.
+  check('device logout: this-device card has a logout action',
+    doc7.querySelector('[data-device-logout]') !== null);
+  doc7.querySelector('[data-device-logout]').dispatchEvent(new win7.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('device logout: logging out this device returns to the login screen',
+    doc7.getElementById('screen-login').classList.contains('active')
+    && win7.localStorage.getItem('meta-vpn-token') === null);
+  // 27d. Suggested server: the panel's flag picks Amsterdam (not the
+  // hardcoded first server); the splash id overrides the flag.
+  mockFetch.useSuggestedServers = true;
+  Object.assign(MOCK_SPLASH, { suggested_server_id: '' });
+  const domS = freshDom();
+  const winS = domS.window; const docS = winS.document;
+  await sleep(200);
+  check('suggested: flagged server is featured + selected by default',
+    docS.getElementById('featured-card').textContent.includes('آمستردام')
+    && docS.getElementById('home-server-name').textContent.includes('آمستردام'));
+  check('suggested: home chip says پیشنهادی متا for the suggested server',
+    docS.getElementById('home-server-chip').textContent.includes('پیشنهادی متا'));
+  Object.assign(MOCK_SPLASH, { suggested_server_id: '12' });
+  const domS2 = freshDom();
+  const winS2 = domS2.window; const docS2 = winS2.document;
+  await sleep(200);
+  check('suggested: splash suggested_server_id overrides the flag',
+    docS2.getElementById('featured-card').textContent.includes('فرانکفورت ۰۲')
+    && docS2.getElementById('home-server-name').textContent.includes('فرانکفورت ۰۲'));
+  Object.assign(MOCK_SPLASH, { suggested_server_id: '' });
+  mockFetch.useSuggestedServers = false;
+  // 27e. Ping removal: no fake latency anywhere.
+  check('ping removal: no «تست پینگ» label left in the app',
+    !html.includes('تست پینگ') && !appJs.includes('pingBadge'));
+  check('ping removal: featured card shows no تأخیر line',
+    !docS2.getElementById('featured-card').textContent.includes('تأخیر'));
+  check('ping removal: speed chip hidden while disconnected (no «—»)',
+    docS2.getElementById('home-server-ping-wrap').classList.contains('hidden'));
+  check('ping removal: server rows carry no latency text',
+    ![...docS2.querySelectorAll('#country-list [data-server]')].some((r) => r.textContent.includes('ms') || r.textContent.includes('میلی‌ثانیه')));
+  check('ping removal: pinned header shows the REAL count (۱ نود)',
+    docS2.getElementById('pinned-count').textContent.includes('۱ نود'));
+
   mockFetch.connectInfo = null;
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);
