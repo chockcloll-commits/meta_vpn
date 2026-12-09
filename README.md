@@ -112,13 +112,15 @@ npm run build:css
 # 2. Xray-core — build xray.aar from the wrapper in xray-mobile/
 #    (the pinned xray-core version lives in xray-mobile/go.mod)
 cd xray-mobile
-go run golang.org/x/mobile/cmd/gomobile init
-go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
-  -javapkg com.meta.vpn.xray -libname xray \
+go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+export PATH="$PATH:$(go env GOPATH)/bin"
+gomobile init
+gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+  -javapkg com.meta.vpn.xray \
   -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
-  -o ../meta-vpn-app/android/app/libs/xray.aar \
+  -o ../android/app/libs/xray.aar \
   metavpn/xraymobile
-cd ../meta-vpn-app
+cd ..
 
 # 3. Sync web assets + build
 npx cap sync android

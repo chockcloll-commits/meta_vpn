@@ -47,12 +47,12 @@ go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 export PATH="$PATH:$(go env GOPATH)/bin"
 gomobile init
 gomobile bind -target android/arm,android/arm64 -androidapi 23 \
-  -javapkg com.meta.vpn.xray -libname xray \
+  -javapkg com.meta.vpn.xray \
   -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
   -o xray.aar metavpn/xraymobile
 ```
 
-(The `-target android/arm,android/arm64` ships arm64-v8a +
+(Upstream gomobile names the native lib `libgojni.so` in the AAR — there is no `-libname` flag upstream; the sagernet fork added it. The `-target android/arm,android/arm64` ships arm64-v8a +
 armeabi-v7a only — every real phone, one universal APK; x86/x86_64
 emulator code is dropped. `-s -w` strips Go symbols/DWARF from the
 .so. The `-extldflags -Wl,-z,max-page-size=16384` forces 16 KB page
