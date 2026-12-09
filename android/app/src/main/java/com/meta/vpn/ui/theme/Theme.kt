@@ -210,10 +210,23 @@ private fun lightSurfaces(base: Color): Map<String, Color> {
     )
 }
 
+/**
+ * BUG 2 round 2 (2026-12-10): single source of truth for the branded
+ * splash's first-frame background. The Compose splash gradient starts
+ * at primaryContainer, which is this colour in BOTH mint schemes
+ * (light and dark); the Android launch theme reads the same value as
+ * @color/splash_background (res/values/colors.xml). SplashHoldThemeTest
+ * pins the resource value to this constant, so neither side can drift.
+ * (The two "#2DBE8C" literals left below, in deriveCustomAccent /
+ * metaColorScheme, are the CUSTOM-accent fallback pick, not the splash
+ * source — leave them.)
+ */
+val BrandMint: Color = "#2DBE8C".toMetaColor()
+
 private fun mintLightScheme(): ColorScheme = lightColorScheme(
     primary = "#006C4C".toMetaColor(),
     onPrimary = Color.White,
-    primaryContainer = "#2DBE8C".toMetaColor(),
+    primaryContainer = BrandMint,
     onPrimaryContainer = "#004731".toMetaColor(),
     inversePrimary = "#56DDA9".toMetaColor(),
     secondary = "#006C51".toMetaColor(),
@@ -251,7 +264,7 @@ private fun mintLightScheme(): ColorScheme = lightColorScheme(
 private fun mintDarkScheme(): ColorScheme = darkColorScheme(
     primary = "#5FD6AE".toMetaColor(),
     onPrimary = "#0F1715".toMetaColor(),
-    primaryContainer = "#2DBE8C".toMetaColor(),
+    primaryContainer = BrandMint,
     onPrimaryContainer = "#E7F4ED".toMetaColor(),
     inversePrimary = "#006C4C".toMetaColor(),
     secondary = "#5FD6AE".toMetaColor(),

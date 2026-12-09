@@ -1196,4 +1196,58 @@ class AllScreensScreenshotTest {
         composeRule.mainClock.advanceTimeBy(800)
         capture("splash-dark-393", waitIdle = false)
     }
+
+    // -- Branded splash, Bug 2 round 2 (splash2-) ---------------------------
+    // The OS splash must match this first frame exactly (see
+    // SplashHoldThemeTest.launchSplash_matchesBrandedFirstFrame): mint
+    // gradient top BrandMint, bare white M, title, subtitle, dots. These
+    // four capture every size/theme combination the gate reviews.
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun splash2_light_360() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash2-light-360", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun splash2_dark_360() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash2-dark-360", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp")
+    fun splash2_light_393() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash2-light-393", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp")
+    fun splash2_dark_393() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash2-dark-393", waitIdle = false)
+    }
 }
