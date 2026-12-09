@@ -45,11 +45,9 @@ import androidx.navigation.compose.composable
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.AppViewModel
 import com.meta.vpn.ui.MLogo
+import com.meta.vpn.ui.common.APP_VERSION_FA
 import com.meta.vpn.ui.home.HomeToastHandoff
 import com.meta.vpn.ui.navigation.Routes
-
-/** Single version source for the login footer (SPEC §0). */
-const val APP_VERSION_FA = "۱.۰"
 
 /**
  * Login graph extension for the coordinator's NavHost — the NavHost /

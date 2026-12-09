@@ -4,17 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonElement
-import com.meta.vpn.data.ApiException
 import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.PreferencesStore
 import com.meta.vpn.data.ServerCountry
 import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.data.api.AdSlot
-import com.meta.vpn.data.api.MetaApiClient
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
-import com.meta.vpn.tunnel.TunnelException
 import com.meta.vpn.ui.BaseViewModel
+import com.meta.vpn.ui.home.HomeViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -82,12 +80,14 @@ sealed interface ServersEvent {
  * ad slot. Selected server = last server when still listed, else the
  * suggested server. First country expanded by default.
  *
- * Connect (row tap / featured «اتصال» / auto-connect card): select
- * silently (no toast), go Home, disconnect first when connected, then
- * POST /connect → bridge.connect with the panel blob. Ping is measured
- * on select/connect only (SPEC §2.3.3): one probe per server per 60 s,
- * reusing the connect blob when one was just fetched; a failed probe
- * leaves the ping hidden, never a made-up number.
+ * Connect (row tap / featured «اتصال» / auto-connect card): delegated
+ * to the ONE connect path, [HomeViewModel.connectToServer] on the
+ * shared Home instance (select silently, go Home, disconnect first
+ * when connected, then POST /connect → bridge.connect). The
+ * `/connect` blob it reports back is reused for the ping probe — no
+ * second /connect call. Ping is measured on select/connect only
+ * (SPEC §2.3.3): one probe per server per 60 s; a failed probe leaves
+ * the ping hidden, never a made-up number.
  *
  * Starred is local-only (not synced to the panel) and survives a list
  * refresh.
@@ -96,7 +96,7 @@ class ServersViewModel(
     private val repository: MetaRepository,
     private val bridge: TunnelBridge,
     private val prefs: PreferencesStore,
-    private val apiClient: MetaApiClient,
+    private val homeViewModel: HomeViewModel,
 ) : BaseViewModel() {
 
     private val _state = MutableStateFlow(ServersUiState())
@@ -251,6 +251,12 @@ class ServersViewModel(
      * Tap a server → connect immediately and go Home (owner order,
      * SPEC §2.4.3). There is no select-only tap. Selecting is silent:
      * no «سرور … انتخاب شد» toast on this path.
+     *
+     * Delegates to the shared [HomeViewModel.connectToServer] — the
+     * ONE connect path. The `/connect` blob it reports back is reused
+     * for this server's ping probe (no second /connect call); the
+     * in-flight flag clears on any outcome (success or failure) so a
+     * failed tap never leaves the list unresponsive.
      */
     fun connectToServer(id: String) {
         val snapshot = _state.value
@@ -258,57 +264,16 @@ class ServersViewModel(
             emitToast(MSG_NO_SERVER)
             return
         }
-        val leaf = snapshot.leaves.find { it.id == id } ?: return
+        if (snapshot.leaves.none { it.id == id }) return
         if (snapshot.connectingServerId != null) return
         viewModelScope.launch {
             _state.update { it.copy(selectedServerId = id, connectingServerId = id) }
-            prefs.setLastServerId(id)
             _events.emit(ServersEvent.NavigateHome)
-            try {
-                // Switching servers: wait for the old tunnel to go down
-                // first — TunnelBridge.connect() returns immediately
-                // when the service still reports connected.
-                if (bridge.getStatus().isConnected) bridge.disconnect()
-                val info = repository.connect(id)
-                if (info.isNullOrEmpty()) {
-                    emitToast(MSG_NO_SERVER)
-                    return@launch
-                }
-                val toggles = prefs.getToggles()
-                val country = snapshot.countries.find { it.id == leaf.countryId }
-                bridge.connect(
-                    TunnelBridge.ConnectParams(
-                        config = info,
-                        serverName = "${country?.name.orEmpty()} – ${leaf.city}",
-                        serverId = id,
-                        token = apiClient.token.orEmpty(),
-                        adblock = toggles.adblock,
-                        directIr = toggles.directIr,
-                        killSwitch = toggles.killSwitch,
-                        autoConnect = toggles.autoConnect,
-                    ),
-                )
-                prefs.setWasConnected(true)
-                // Reuse the blob just fetched — no second /connect call.
-                measurePing(id, info)
-            } catch (e: TunnelException) {
-                emitToast(connectErrorMessage(e))
-            } catch (e: ApiException) {
-                emitToast(
-                    if (e.code == "network") MSG_NETWORK
-                    else e.message?.takeIf { it.isNotBlank() } ?: MSG_CONNECT_FAILED,
-                )
-            } catch (_: Exception) {
-                emitToast(MSG_CONNECT_FAILED)
-            } finally {
+            homeViewModel.connectToServer(id) { blob ->
+                if (blob != null) measurePing(id, blob)
                 _state.update { it.copy(connectingServerId = null) }
             }
         }
-    }
-
-    private fun connectErrorMessage(e: TunnelException): String = when (e.code) {
-        "vpn_permission_required" -> MSG_VPN_PERMISSION
-        else -> e.message?.takeIf { it.isNotBlank() } ?: MSG_CONNECT_FAILED
     }
 
     // -- ping ------------------------------------------------------------------
@@ -351,13 +316,14 @@ class ServersViewModel(
         const val MSG_NO_SERVER = "سروری برای اتصال در دسترس نیست"
         const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
         const val MSG_LIST_REFRESHED = "لیست سرورها به‌روز شد"
-        const val MSG_VPN_PERMISSION = "برای اتصال، اجازهٔ VPN را در پنجرهٔ سیستم تأیید کنید"
-        const val MSG_CONNECT_FAILED = "اتصال ناموفق بود؛ دوباره تلاش کنید"
         private const val PING_CACHE_MS = 60_000L
     }
 }
 
-class ServersViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+class ServersViewModelFactory(
+    private val container: AppContainer,
+    private val homeViewModel: HomeViewModel,
+) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(ServersViewModel::class.java)) {
@@ -365,7 +331,7 @@ class ServersViewModelFactory(private val container: AppContainer) : ViewModelPr
                 container.repository,
                 container.tunnelBridge,
                 container.preferencesStore,
-                container.apiClient,
+                homeViewModel,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: $modelClass")

@@ -1,6 +1,5 @@
 package com.meta.vpn.ui.settings
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -26,18 +25,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.meta.vpn.ui.MLogo
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -57,9 +49,6 @@ import kotlinx.coroutines.launch
  * No support handle, no bank card, no direct top-up anywhere (owner
  * decisions — removed, and they stay removed).
  */
-
-/** One version constant (SPEC §0): every version label reads it. */
-const val APP_VERSION_FA = "۱.۰"
 
 private val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹".toCharArray()
 
@@ -118,41 +107,6 @@ class ToastState(private val scope: CoroutineScope) {
 }
 
 /**
- * The M mark (48x48 viewBox, same polyline as the web UI:
- * `M11 39V13L24 27L37 13V39` with a dot at (24, 28.5)). Drawn locally
- * here so this branch does not depend on sibling agents' files.
- */
-@Composable
-fun MetaMark(
-    logoSize: Dp,
-    color: Color = MaterialTheme.colorScheme.primaryContainer,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(modifier = modifier.size(logoSize)) {
-        // `size` here is DrawScope.size (the canvas pixel size); the
-        // parameter is `logoSize` so nothing shadows it.
-        val s = size.width / 48f
-        val path = Path().apply {
-            moveTo(11f * s, 39f * s)
-            lineTo(11f * s, 13f * s)
-            lineTo(24f * s, 27f * s)
-            lineTo(37f * s, 13f * s)
-            lineTo(37f * s, 39f * s)
-        }
-        drawPath(
-            path = path,
-            brush = Brush.linearGradient(
-                colors = listOf(color, color.copy(alpha = 0.55f)),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-            ),
-            style = Stroke(width = 6.5f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(color = color, radius = 2.6f * s, center = Offset(24f * s, 28.5f * s))
-    }
-}
-
-/**
  * Fixed 64dp app header (SPEC §2.5/§2.6): M mark + `Meta` + subtitle
  * at the start, a decorative (non-interactive) person avatar at the end.
  */
@@ -165,7 +119,7 @@ fun AppHeader(title: String, subtitle: String, modifier: Modifier = Modifier) {
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MetaMark(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
+        MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
         Column {
             Text(
@@ -228,7 +182,7 @@ fun SubHeader(
         }
         Spacer(Modifier.weight(1f))
         if (showLogo) {
-            MetaMark(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
+            MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(

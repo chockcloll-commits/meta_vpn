@@ -5,9 +5,11 @@ package com.meta.vpn.ui.navigation
  * each; the route names are frozen here so deep links, the FCM tap
  * handling and the bottom nav all agree.
  *
- * Bottom nav tabs: home, servers, messages, profile. Everything else
- * (tour, login, settings, colorPicker, splitTunnel, forcedUpdate,
- * maintenance, splash) is a full-screen destination with no bottom bar.
+ * Bottom nav tabs: home, servers, settings, profile (SPEC §1.2 —
+ * the web UI's four tabs; the messages inbox is a Settings sub-page,
+ * not a tab). Everything else (tour, login, messages, colorPicker,
+ * splitTunnel, forcedUpdate, maintenance, splash) is a full-screen
+ * destination with no bottom bar.
  */
 object Routes {
     const val SPLASH = "splash"
@@ -23,5 +25,5 @@ object Routes {
     const val FORCED_UPDATE = "forcedUpdate"
     const val MAINTENANCE = "maintenance"
 
-    val BOTTOM_NAV = listOf(HOME, SERVERS, MESSAGES, PROFILE)
+    val BOTTOM_NAV = listOf(HOME, SERVERS, SETTINGS, PROFILE)
 }

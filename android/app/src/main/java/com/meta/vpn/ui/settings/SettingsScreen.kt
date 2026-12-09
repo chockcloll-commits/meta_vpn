@@ -65,6 +65,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.AppViewModel
+import com.meta.vpn.ui.common.APP_VERSION_FA
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.profile.changePasswordRoute
 import com.meta.vpn.ui.theme.AccentKey

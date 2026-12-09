@@ -8,6 +8,7 @@ import com.meta.vpn.BuildConfig
 import com.meta.vpn.data.api.SplashSetting
 import com.meta.vpn.ui.AppViewModel
 import com.meta.vpn.ui.BaseViewModel
+import com.meta.vpn.ui.common.APP_VERSION_FA
 import com.meta.vpn.ui.messages.toFaDigits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,9 +25,6 @@ import kotlinx.coroutines.launch
  *
  * Pure functions, unit-tested in UpdatePolicyTest.
  */
-
-/** Display version, Persian digits (SPEC §0: `APP_VERSION = "۱.۰"`). */
-const val APP_VERSION_FA = "۱.۰"
 
 sealed interface UpdatePolicy {
     /** No update / no maintenance — the app runs normally. */

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.meta.vpn.data.ApiException
+import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.AppViewModel
 import com.meta.vpn.ui.BaseViewModel
@@ -29,12 +30,6 @@ import kotlinx.coroutines.launch
  * sync (server wins; failure keeps local settings + an honest toast),
  * notification refresh and FCM registration. Servers refresh /
  * auto-connect / tour run from Home, after navigation.
- *
- * NOTE (scaffold gap, for the merge step): [AppViewModel] has no public
- * `onLogin(profile)` — [AppViewModel.refreshNotifications] is a no-op
- * until its `_loggedIn` is set, so the post-login inbox refresh only
- * takes effect once the coordinator adds that setter. The login itself
- * (token + identity) is fully persisted by [com.meta.vpn.data.MetaRepository.login].
  */
 enum class LoginOutcome {
     HOME,
@@ -101,8 +96,8 @@ class LoginViewModel(
         viewModelScope.launch {
             _ui.update { it.copy(submitting = true, error = null, showForceLogin = false) }
             try {
-                repository.login(username, password, force)
-                runPostAuthSequence()
+                val profile = repository.login(username, password, force)
+                runPostAuthSequence(profile)
             } catch (e: ApiException) {
                 _ui.update {
                     it.copy(
@@ -117,7 +112,7 @@ class LoginViewModel(
         }
     }
 
-    private suspend fun runPostAuthSequence() {
+    private suspend fun runPostAuthSequence(profile: AuthUser?) {
         // Maintenance first, then forced update — both AFTER auth,
         // BEFORE the main UI (SPEC §2.2 / §2.9). Either one stops the
         // flow here with no welcome toast.
@@ -130,6 +125,10 @@ class LoginViewModel(
             _ui.update { it.copy(submitting = false, outcome = LoginOutcome.FORCED_UPDATE) }
             return
         }
+        // Sign-in completes here: session live, profile stored, inbox
+        // refreshed, notification-permission prompt armed (MainActivity
+        // observes `loggedIn`).
+        appViewModel.onLogin(profile)
         // Settings sync: server wins. A failed fetch keeps the local
         // settings and says so honestly (SPEC §1.3 step 5c).
         var settingsFailed = false
@@ -137,11 +136,6 @@ class LoginViewModel(
             repository.fetchSettings()
         } catch (_: Exception) {
             settingsFailed = true
-        }
-        try {
-            appViewModel.refreshNotifications()
-        } catch (_: Exception) {
-            // Inbox stays empty until opened; the Messages screen retries.
         }
         try {
             container.fcmManager.registerTokenIfNeeded()

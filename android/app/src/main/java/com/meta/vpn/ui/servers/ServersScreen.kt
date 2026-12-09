@@ -3,7 +3,6 @@ package com.meta.vpn.ui.servers
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -61,14 +60,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +72,8 @@ import com.meta.vpn.data.ServerCountry
 import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
+import com.meta.vpn.ui.MLogo
+import com.meta.vpn.ui.home.HomeViewModel
 import kotlinx.coroutines.delay
 
 /**
@@ -100,10 +95,13 @@ import kotlinx.coroutines.delay
 @Composable
 fun ServersRoute(
     container: AppContainer,
+    homeViewModel: HomeViewModel,
     onNavigateHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val factory = remember(container) { ServersViewModelFactory(container) }
+    val factory = remember(container, homeViewModel) {
+        ServersViewModelFactory(container, homeViewModel)
+    }
     val viewModel: ServersViewModel = viewModel(factory = factory)
     ServersScreen(viewModel = viewModel, onNavigateHome = onNavigateHome, modifier = modifier)
 }
@@ -187,7 +185,7 @@ private fun ServersHeader(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            MetaMMark(Modifier.size(32.dp))
+            MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
             Column(Modifier.padding(start = 8.dp)) {
                 Text(
                     text = "Meta",
@@ -214,36 +212,6 @@ private fun ServersHeader(modifier: Modifier = Modifier) {
                 modifier = Modifier.size(18.dp),
             )
         }
-    }
-}
-
-/** The M mark (SPEC §2.1): polyline + dot, gradient stroke. */
-@Composable
-private fun MetaMMark(modifier: Modifier = Modifier) {
-    val primary = MaterialTheme.colorScheme.primary
-    Canvas(modifier) {
-        val s = size.minDimension / 48f
-        val path = Path().apply {
-            moveTo(11f * s, 39f * s)
-            lineTo(11f * s, 13f * s)
-            lineTo(24f * s, 27f * s)
-            lineTo(37f * s, 13f * s)
-            lineTo(37f * s, 39f * s)
-        }
-        drawPath(
-            path = path,
-            brush = Brush.linearGradient(
-                colors = listOf(primary, primary.copy(alpha = 0.55f)),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height),
-            ),
-            style = Stroke(width = 6.5f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(
-            color = primary,
-            radius = 2.6f * s,
-            center = Offset(24f * s, 28.5f * s),
-        )
     }
 }
 

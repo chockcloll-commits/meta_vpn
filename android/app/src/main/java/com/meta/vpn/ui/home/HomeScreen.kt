@@ -29,9 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
@@ -69,6 +67,8 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
+import com.meta.vpn.ui.messages.HomeBanner
+import com.meta.vpn.ui.messages.MessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.theme.relativeLuminance
 import kotlinx.coroutines.delay
@@ -78,7 +78,9 @@ import kotlinx.coroutines.delay
  * MainActivity file itself is NOT edited by this screen builder.
  * Pass a shared [homeViewModel] when the Servers screen should route
  * row taps through the same instance's [HomeViewModel.connectToServer];
- * otherwise one is created here.
+ * otherwise one is created here. Pass the shared [messagesViewModel]
+ * so the Home banner reads the same inbox state as the Messages
+ * screen and the dialog overlay.
  */
 fun NavGraphBuilder.homeGraph(
     container: AppContainer,
@@ -86,6 +88,7 @@ fun NavGraphBuilder.homeGraph(
     onNavigateToProfile: () -> Unit,
     onNavigateToSettings: () -> Unit,
     homeViewModel: HomeViewModel? = null,
+    messagesViewModel: MessagesViewModel? = null,
 ) {
     composable(Routes.HOME) {
         HomeScreen(
@@ -94,6 +97,7 @@ fun NavGraphBuilder.homeGraph(
             onNavigateToProfile = onNavigateToProfile,
             onNavigateToSettings = onNavigateToSettings,
             homeViewModel = homeViewModel,
+            messagesViewModel = messagesViewModel,
         )
     }
 }
@@ -105,6 +109,7 @@ fun HomeScreen(
     onNavigateToProfile: () -> Unit,
     onNavigateToSettings: () -> Unit,
     homeViewModel: HomeViewModel? = null,
+    messagesViewModel: MessagesViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: HomeViewModel = homeViewModel
@@ -147,13 +152,14 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
 
                 // 1. Home banner (only when a kind=banner notification is active).
-                ui.banner?.let { banner ->
-                    HomeBannerCard(
-                        banner = banner,
-                        onDismiss = viewModel::dismissBanner,
-                        onOpenLink = { url -> openUrl(context, url) },
-                    )
-                    Spacer(Modifier.height(16.dp))
+                // Owned by the Messages agent (`HomeBanner` over the shared
+                // MessagesViewModel); renders nothing when no banner is active.
+                messagesViewModel?.let { mvm ->
+                    val messagesState by mvm.state.collectAsState()
+                    if (messagesState.currentBanner != null) {
+                        HomeBanner(mvm)
+                        Spacer(Modifier.height(16.dp))
+                    }
                 }
 
                 // 2. Status pill: dot + text + • + timer.
@@ -677,76 +683,6 @@ private fun SelectedServerSection(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeBannerCard(
-    banner: HomeBanner,
-    onDismiss: () -> Unit,
-    onOpenLink: (String) -> Unit,
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
-        ),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = banner.actionUrl != null) {
-                banner.actionUrl?.let(onOpenLink)
-            },
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Campaign,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 10.dp, end = 4.dp),
-            ) {
-                Text(
-                    text = banner.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (banner.body.isNotBlank()) {
-                    Text(
-                        text = banner.body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (banner.actionLabel != null) {
-                    Text(
-                        text = banner.actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    imageVector = Icons.Filled.Close,
-                    contentDescription = "بستن بنر",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
                 )
             }
         }

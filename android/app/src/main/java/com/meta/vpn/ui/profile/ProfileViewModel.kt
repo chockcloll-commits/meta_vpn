@@ -111,7 +111,10 @@ class ProfileViewModel(
             _redeemSubmitting.value = true
             try {
                 val response = repository.redeem(code)
-                response.authUser?.let { _profile.value = it }
+                response.authUser?.let {
+                    _profile.value = it
+                    appViewModel.setProfile(it)
+                }
                 _redeemCode.value = ""
                 toast.show(response.message?.takeIf { it.isNotBlank() } ?: "کد هدیه با موفقیت اعمال شد")
             } catch (e: ApiException) {

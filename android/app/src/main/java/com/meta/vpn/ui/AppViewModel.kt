@@ -170,6 +170,24 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     }
 
     // -- Mutations --------------------------------------------------------------
+    /**
+     * Called once on a successful sign-in (login half of SPEC §1.3
+     * step 5): marks the session live and stores the profile. The
+     * inbox refresh now works ([refreshNotifications] is a no-op until
+     * [_loggedIn] is true), and MainActivity's `LaunchedEffect(loggedIn)`
+     * asks for the Android 13+ notification permission on this flip.
+     */
+    fun onLogin(profile: AuthUser?) {
+        _profile.value = profile
+        _loggedIn.value = true
+        viewModelScope.launch { refreshNotifications() }
+    }
+
+    /** Replaces the stored profile (e.g. after a gift-code redeem). */
+    fun setProfile(profile: AuthUser?) {
+        _profile.value = profile
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefs.setTheme(mode.storageName) }
     }

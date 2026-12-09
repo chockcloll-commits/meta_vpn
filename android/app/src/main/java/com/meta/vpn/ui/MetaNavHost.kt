@@ -1,48 +1,79 @@
 package com.meta.vpn.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.meta.vpn.di.AppContainer
+import com.meta.vpn.ui.color.colorPickerGraph
+import com.meta.vpn.ui.home.HomeViewModel
+import com.meta.vpn.ui.home.HomeViewModelFactory
+import com.meta.vpn.ui.home.homeGraph
+import com.meta.vpn.ui.login.LoginOutcome
+import com.meta.vpn.ui.login.loginGraph
+import com.meta.vpn.ui.messages.DialogOverlayHost
+import com.meta.vpn.ui.messages.messagesGraph
+import com.meta.vpn.ui.messages.rememberMessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
-import com.meta.vpn.ui.screens.ColorPickerPlaceholder
-import com.meta.vpn.ui.screens.ForcedUpdatePlaceholder
-import com.meta.vpn.ui.screens.HomePlaceholder
-import com.meta.vpn.ui.screens.LoginPlaceholder
-import com.meta.vpn.ui.screens.MaintenancePlaceholder
-import com.meta.vpn.ui.screens.MessagesPlaceholder
-import com.meta.vpn.ui.screens.ProfilePlaceholder
-import com.meta.vpn.ui.screens.ServersPlaceholder
-import com.meta.vpn.ui.screens.SettingsPlaceholder
+import com.meta.vpn.ui.profile.profileGraph
 import com.meta.vpn.ui.screens.SplashPlaceholder
-import com.meta.vpn.ui.screens.SplitTunnelPlaceholder
-import com.meta.vpn.ui.screens.TourPlaceholder
+import com.meta.vpn.ui.servers.serversGraph
+import com.meta.vpn.ui.settings.settingsGraph
+import com.meta.vpn.ui.splittunnel.splitTunnelGraph
+import com.meta.vpn.ui.tour.LocalTourAnchors
+import com.meta.vpn.ui.tour.TourAnchorState
+import com.meta.vpn.ui.tour.TourOverlayHost
+import com.meta.vpn.ui.tour.rememberTourViewModel
+import com.meta.vpn.ui.tour.tourGraph
+import com.meta.vpn.ui.update.rememberUpdateViewModel
+import com.meta.vpn.ui.update.updateGraph
 
 /**
- * App NavHost skeleton. All routes compile and run with placeholder
- * screens; screen builders fill them in one route at a time.
+ * App NavHost: all Compose screens wired (merge of the four screen
+ * branches into the scaffold).
+ *
+ * Bottom nav tabs (SPEC §1.2, web UI): HOME, SERVERS, SETTINGS,
+ * PROFILE. The messages inbox is a Settings sub-page (its row shows
+ * the unread badge), not a tab.
+ *
+ * Shared ViewModels, created ONCE at NavHost scope and passed to every
+ * graph entry + overlay that needs them — a second instance would
+ * split the state in two:
+ * - ONE [HomeViewModel]: Home + Servers (server taps connect through
+ *   `HomeViewModel.connectToServer`).
+ * - ONE MessagesViewModel: inbox route + [DialogOverlayHost] + the
+ *   Home banner (`com.meta.vpn.ui.messages.HomeBanner`).
+ * - ONE TourViewModel: tour route + [TourOverlayHost].
+ * - ONE UpdateViewModel: forced-update + maintenance routes.
+ *
+ * Overlays live ABOVE the NavHost in the same root [Box] (dialog gate
+ * per SPEC §2.7.2: never over the inbox / forced-update / maintenance,
+ * never while the tour is active; tour anchors need [LocalTourAnchors]
+ * above the NavHost so the reported bounds line up).
  *
  * Splash routing (after startup completes):
  *   maintenance → tour (first run) → login → forced update → home.
@@ -57,7 +88,7 @@ private data class BottomNavItem(
 private val BOTTOM_NAV_ITEMS = listOf(
     BottomNavItem(Routes.HOME, "خانه", Icons.Filled.Home),
     BottomNavItem(Routes.SERVERS, "سرورها", Icons.Filled.Storage),
-    BottomNavItem(Routes.MESSAGES, "پیام‌ها", Icons.Filled.Mail),
+    BottomNavItem(Routes.SETTINGS, "تنظیمات", Icons.Filled.Settings),
     BottomNavItem(Routes.PROFILE, "پروفایل", Icons.Filled.Person),
 )
 
@@ -68,86 +99,111 @@ fun MetaNavHost(
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
+    // -- Shared instances (NavHost scope, created once) ----------------------
+    val homeViewModel: HomeViewModel = viewModel(factory = HomeViewModelFactory(container))
+    val messagesViewModel = rememberMessagesViewModel(container)
+    val tourViewModel = rememberTourViewModel(container)
+    val updateViewModel = rememberUpdateViewModel(appViewModel)
+    val tourAnchors = remember { TourAnchorState() }
+
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in Routes.BOTTOM_NAV
-    val unreadCount by appViewModel.unreadCount.collectAsState()
+    val loggedIn by appViewModel.loggedIn.collectAsState()
+    val tourState by tourViewModel.state.collectAsState()
+    val tourActive = tourState.stepIndex >= 0
 
-    Scaffold(
-        modifier = modifier,
-        bottomBar = {
-            if (showBottomBar) {
-                NavigationBar {
-                    for (item in BOTTOM_NAV_ITEMS) {
-                        val selected = currentRoute == item.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                if (item.route == Routes.MESSAGES && unreadCount > 0) {
-                                    BadgedBox(badge = { Badge { Text(unreadCount.toString()) } }) {
+    /** Top-level tab navigation: single-top, state saved/restored. */
+    fun navigateTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    CompositionLocalProvider(LocalTourAnchors provides tourAnchors) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                modifier = modifier,
+                bottomBar = {
+                    if (showBottomBar) {
+                        NavigationBar {
+                            for (item in BOTTOM_NAV_ITEMS) {
+                                val selected = currentRoute == item.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(item.route) },
+                                    icon = {
                                         Icon(item.icon, contentDescription = item.label)
-                                    }
-                                } else {
-                                    Icon(item.icon, contentDescription = item.label)
-                                }
-                            },
-                            label = { Text(item.label) },
-                        )
+                                    },
+                                    label = { Text(item.label) },
+                                )
+                            }
+                        }
                     }
+                },
+            ) { innerPadding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.SPLASH,
+                    modifier = Modifier.padding(innerPadding),
+                ) {
+                    composable(Routes.SPLASH) {
+                        SplashRoute(appViewModel, navController)
+                    }
+                    tourGraph(navController, tourViewModel, appViewModel)
+                    loginGraph(
+                        container = container,
+                        appViewModel = appViewModel,
+                        onLoginSuccess = { outcome ->
+                            val destination = when (outcome) {
+                                LoginOutcome.HOME -> Routes.HOME
+                                LoginOutcome.FORCED_UPDATE -> Routes.FORCED_UPDATE
+                                LoginOutcome.MAINTENANCE -> Routes.MAINTENANCE
+                            }
+                            navController.navigate(destination) {
+                                popUpTo(Routes.LOGIN) { inclusive = true }
+                            }
+                        },
+                    )
+                    homeGraph(
+                        container = container,
+                        onNavigateToServers = { navigateTab(Routes.SERVERS) },
+                        onNavigateToProfile = { navigateTab(Routes.PROFILE) },
+                        onNavigateToSettings = { navigateTab(Routes.SETTINGS) },
+                        homeViewModel = homeViewModel,
+                        messagesViewModel = messagesViewModel,
+                    )
+                    serversGraph(
+                        container = container,
+                        homeViewModel = homeViewModel,
+                        onNavigateHome = { navigateTab(Routes.HOME) },
+                    )
+                    settingsGraph(appViewModel, container, navController)
+                    profileGraph(appViewModel, container, navController)
+                    colorPickerGraph(appViewModel, container, navController)
+                    splitTunnelGraph(appViewModel, container, navController)
+                    messagesGraph(navController, messagesViewModel, appViewModel)
+                    updateGraph(navController, updateViewModel)
                 }
             }
-        },
-    ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Routes.SPLASH,
-            modifier = Modifier.padding(innerPadding),
-        ) {
-            composable(Routes.SPLASH) {
-                SplashRoute(appViewModel, navController)
-            }
-            composable(Routes.TOUR) {
-                TourPlaceholder(onFinish = {
-                    appViewModel.setTourDone()
-                    navController.navigate(Routes.LOGIN) {
-                        popUpTo(Routes.TOUR) { inclusive = true }
-                    }
-                })
-            }
-            composable(Routes.LOGIN) {
-                LoginPlaceholder(onLoggedIn = {
-                    // Scaffold-only: the real login screen validates the
-                    // session, then routes to forcedUpdate when the panel
-                    // requires it, else home.
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(Routes.LOGIN) { inclusive = true }
-                    }
-                })
-            }
-            composable(Routes.HOME) { HomePlaceholder() }
-            composable(Routes.SERVERS) { ServersPlaceholder() }
-            composable(Routes.MESSAGES) { MessagesPlaceholder() }
-            composable(Routes.PROFILE) { ProfilePlaceholder() }
-            composable(Routes.SETTINGS) { SettingsPlaceholder() }
-            composable(Routes.COLOR_PICKER) { ColorPickerPlaceholder() }
-            composable(Routes.SPLIT_TUNNEL) { SplitTunnelPlaceholder() }
-            composable(Routes.FORCED_UPDATE) {
-                val splash by appViewModel.splash.collectAsState()
-                ForcedUpdatePlaceholder(updateUrl = splash?.linkUpdateApp ?: splash?.updateUrl)
-            }
-            composable(Routes.MAINTENANCE) {
-                val splash by appViewModel.splash.collectAsState()
-                MaintenancePlaceholder(message = splash?.maintenanceMessage)
-            }
+            // -- Overlays above the NavHost, same root Box --------------------
+            DialogOverlayHost(
+                viewModel = messagesViewModel,
+                canShow = currentRoute !in setOf(
+                    Routes.MESSAGES,
+                    Routes.FORCED_UPDATE,
+                    Routes.MAINTENANCE,
+                ) && !tourActive,
+            )
+            TourOverlayHost(
+                navController = navController,
+                viewModel = tourViewModel,
+                loggedIn = loggedIn,
+            )
         }
     }
 }

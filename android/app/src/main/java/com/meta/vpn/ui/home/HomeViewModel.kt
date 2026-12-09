@@ -9,7 +9,6 @@ import com.meta.vpn.data.ApiException
 import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.data.api.AdSlot
-import com.meta.vpn.data.api.NotificationItem
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.tunnel.TunnelException
@@ -49,14 +48,6 @@ data class SelectedServer(
     val displayName: String get() = serverDisplayName(countryName, label)
 }
 
-data class HomeBanner(
-    val id: String,
-    val title: String,
-    val body: String,
-    val actionLabel: String?,
-    val actionUrl: String?,
-)
-
 data class HomeUiState(
     val connection: HomeConnectionState = HomeConnectionState.DISCONNECTED,
     /** Precomputed `HH:MM:SS` (Persian digits) — no formatting in composition. */
@@ -65,7 +56,6 @@ data class HomeUiState(
     val chipText: String? = null,
     val selectedServer: SelectedServer? = null,
     val serversLoading: Boolean = true,
-    val banner: HomeBanner? = null,
     val adSlot: AdSlot? = null,
     internal val pingByServer: Map<String, Long> = emptyMap(),
     internal val downBytesPerSec: Long = 0,
@@ -116,7 +106,6 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     private var countries: List<com.meta.vpn.data.ServerCountry> = emptyList()
     private var suggestedId: String? = null
     private var lastConfig: String? = null
-    private var notifications: List<NotificationItem> = emptyList()
     private val pingAt = mutableMapOf<String, Long>()
     private var timerJob: Job? = null
     private var autoConnectTried = false
@@ -128,10 +117,13 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
             // 1. Real tunnel state FIRST (bug-5 rule) — before any
             //    assumption about being disconnected.
             adoptBridgeState(bridge.getStatus(), restored = true)
-            // 2. Server list, then 3. auto-connect (once), 4. banner/ads.
+            // 2. Server list, then 3. auto-connect (once), 4. house ad slot.
+            // The Home banner is owned by the Messages agent's
+            // `com.meta.vpn.ui.messages.HomeBanner` (shared MessagesViewModel),
+            // not by this ViewModel.
             loadServers()
             maybeAutoConnect()
-            refreshBannerAndAds()
+            refreshAdSlot()
         }
     }
 
@@ -250,8 +242,13 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
      * Server tap (Servers row / featured `اتصال` / auto-connect card):
      * select silently (no `سرور … انتخاب شد` toast), measure its ping,
      * and connect — disconnecting first if already connected.
+     *
+     * This is the ONE connect path: the Servers screen delegates here.
+     * [onConnectResult] receives the fetched `/connect` blob on success
+     * (so the caller can reuse it for a ping probe with no second
+     * `/connect` call) or null on any failure.
      */
-    fun connectToServer(serverId: String) {
+    fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)? = null) {
         viewModelScope.launch {
             selectServer(serverId)
             if (_ui.value.connection == HomeConnectionState.CONNECTED) {
@@ -266,24 +263,26 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                     // Best effort — proceed to connect anyway.
                 }
             }
-            connectToSelected()
+            val blob = connectToSelected()
+            onConnectResult?.invoke(blob)
         }
     }
 
-    private suspend fun connectToSelected() {
+    /** Connects to the selected server; returns the `/connect` blob on success, null otherwise. */
+    private suspend fun connectToSelected(): String? {
         val selected = _ui.value.selectedServer
         if (selected == null || leaves.isEmpty()) {
             showToast("سروری برای اتصال در دسترس نیست")
-            return
+            return null
         }
-        if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
+        if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return null
         _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
         try {
             val info = repository.connect(selected.id)
             if (info.isNullOrBlank()) {
                 setDisconnectedUi()
                 showToast("سروری برای اتصال در دسترس نیست")
-                return
+                return null
             }
             lastConfig = info
             prefs.setLastServerId(selected.id)
@@ -305,6 +304,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
             // Measure the connected server's latency with the same blob —
             // no second /connect call.
             measurePing(selected.id, configOverride = info)
+            return info
         } catch (e: ApiException) {
             setDisconnectedUi()
             showToast(
@@ -315,12 +315,15 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                         ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
                 },
             )
+            return null
         } catch (e: TunnelException) {
             setDisconnectedUi()
             showToast(connectErrorMessage(e.code, e.message))
+            return null
         } catch (_: Exception) {
             setDisconnectedUi()
             showToast("اتصال ناموفق بود؛ دوباره تلاش کنید")
+            return null
         }
     }
 
@@ -459,15 +462,9 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
         }
     }
 
-    // -- Banner + house ad slot (SPEC §2.7.3–§2.7.4) ------------------------------
+    // -- House ad slot (SPEC §2.7.4) ---------------------------------------------
 
-    private suspend fun refreshBannerAndAds() {
-        try {
-            notifications = repository.fetchNotifications().items
-        } catch (_: Exception) {
-            // Banner/ad stay hidden; the inbox retries on open.
-        }
-        pickBanner()
+    private suspend fun refreshAdSlot() {
         try {
             val slot = repository.fetchAds()["home"]
             _ui.update {
@@ -481,42 +478,6 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
             }
         } catch (_: Exception) {
             // Ad slot stays hidden.
-        }
-    }
-
-    private fun pickBanner() {
-        val item = notifications.firstOrNull {
-            it.kind == "banner" && it.read != true
-        }
-        _ui.update {
-            it.copy(
-                banner = item?.let { n ->
-                    HomeBanner(
-                        id = idString(n.id).orEmpty(),
-                        title = n.title?.takeIf { t -> t.isNotBlank() } ?: "پیام سرور",
-                        body = n.body.orEmpty(),
-                        actionLabel = n.actionLabel?.takeIf { l -> l.isNotBlank() },
-                        actionUrl = n.actionUrl?.takeIf { u -> u.isNotBlank() },
-                    )
-                },
-            )
-        }
-    }
-
-    /** Dismiss (×): mark read server-side + hide; the next unread banner takes its place. */
-    fun dismissBanner() {
-        val banner = _ui.value.banner ?: return
-        _ui.update { it.copy(banner = null) }
-        viewModelScope.launch {
-            try {
-                if (banner.id.isNotBlank()) repository.markNotificationRead(banner.id)
-            } catch (_: Exception) {
-                // Optimistic dismiss stands; the inbox re-syncs on open.
-            }
-            notifications = notifications.map {
-                if (idString(it.id) == banner.id) it.copy(read = true) else it
-            }
-            pickBanner()
         }
     }
 

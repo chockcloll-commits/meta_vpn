@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.meta.vpn.ui.common.APP_VERSION_FA
 
 /**
  * Licenses screen (SPEC §2.10): 4 static cards. Reached from
