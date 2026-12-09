@@ -883,7 +883,7 @@ class AllScreensScreenshotTest {
     fun colorpicker_light() {
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
-                ColorPickerScreen(initialHex = "#3b82f6", onCancel = {}, onConfirm = {})
+                ColorPickerScreen(initialHex = "#3b82f6", dark = false, onCancel = {}, onConfirm = {})
             }
         }
         capture("colorpicker-light")
@@ -893,10 +893,58 @@ class AllScreensScreenshotTest {
     fun colorpicker_dark() {
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
-                ColorPickerScreen(initialHex = "#2dbe8c", onCancel = {}, onConfirm = {})
+                ColorPickerScreen(initialHex = "#2dbe8c", dark = true, onCancel = {}, onConfirm = {})
             }
         }
         capture("colorpicker-dark")
+    }
+
+    // Bug 4 visual gate: picker in light + dark at 360px and 393px
+    // widths, each with a distinct hue so the thumb positions (the
+    // RTL mirror bug) are checkable by eye.
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun colorpicker_light_360() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#3b82f6", dark = false, onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-light-360")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun colorpicker_dark_360() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#2dbe8c", dark = true, onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-dark-360")
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp")
+    fun colorpicker_light_393() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#f97316", dark = false, onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-light-393")
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp")
+    fun colorpicker_dark_393() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#8b5cf6", dark = true, onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-dark-393")
     }
 
     // -- Split tunnel ------------------------------------------------------
