@@ -767,7 +767,7 @@ public class ConfigTranslatorTest {
     }
 
     @Test
-    public void proxyEndpointFromXrayJson() {
+    public void proxyEndpointFromXrayJson() throws Exception {
         String xray = new JSONObject()
                 .put("outbounds", new JSONArray()
                         .put(new JSONObject()
