@@ -1,5 +1,6 @@
 package com.meta.vpn.ui.servers
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -109,9 +110,25 @@ class ServersViewModel(
     private val pingAt = mutableMapOf<String, Long>()
     private val pingInFlight = mutableSetOf<String>()
 
+    /**
+     * Screenshot-test freeze (visual gate, 2026-12-09): once a test
+     * installs a state via [setScreenshotState], the network-driven
+     * load and the bridge-status collector stop overwriting it.
+     * Test-only — production never sets it.
+     */
+    private var screenshotFrozen = false
+
+    /** Install a screenshot state (populated list / empty / error) and freeze network updates. */
+    @VisibleForTesting
+    fun setScreenshotState(state: ServersUiState) {
+        screenshotFrozen = true
+        _state.value = state
+    }
+
     init {
         viewModelScope.launch {
             bridge.status.collect { status ->
+                if (screenshotFrozen) return@collect
                 _state.update {
                     if (it.isConnected == status.isConnected) it
                     else it.copy(isConnected = status.isConnected)
@@ -130,6 +147,7 @@ class ServersViewModel(
 
     private fun load(initial: Boolean, userInitiated: Boolean = false) {
         viewModelScope.launch {
+            if (screenshotFrozen) return@launch
             if (initial) {
                 _state.update { it.copy(isLoading = true, loadError = false) }
             } else {
@@ -164,32 +182,36 @@ class ServersViewModel(
                         list.leaves.any { it.id == lastServer } -> lastServer
                     else -> list.suggestedId
                 }
-                _state.update {
-                    it.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        loadError = false,
-                        countries = list.countries,
-                        leaves = list.leaves,
-                        suggestedId = list.suggestedId,
-                        selectedServerId = selected,
-                        expandedIds = expanded,
-                        adSlot = ad,
-                    )
+                if (!screenshotFrozen) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            loadError = false,
+                            countries = list.countries,
+                            leaves = list.leaves,
+                            suggestedId = list.suggestedId,
+                            selectedServerId = selected,
+                            expandedIds = expanded,
+                            adSlot = ad,
+                        )
+                    }
+                    if (userInitiated) emitToast(MSG_LIST_REFRESHED)
+                    // Measure the selected server's real ping (select path).
+                    selected?.let { measurePing(it) }
                 }
-                if (userInitiated) emitToast(MSG_LIST_REFRESHED)
-                // Measure the selected server's real ping (select path).
-                selected?.let { measurePing(it) }
             } catch (_: Exception) {
-                val hadData = _state.value.leaves.isNotEmpty()
-                _state.update {
-                    it.copy(isLoading = false, isRefreshing = false, loadError = !hadData)
+                if (!screenshotFrozen) {
+                    val hadData = _state.value.leaves.isNotEmpty()
+                    _state.update {
+                        it.copy(isLoading = false, isRefreshing = false, loadError = !hadData)
+                    }
+                    // With stale data, keep showing it + the honest toast
+                    // (same pattern as the Messages screen). With no data
+                    // the error state below carries the same message, so no
+                    // toast is needed there.
+                    if (hadData) emitToast(MSG_NETWORK)
                 }
-                // With stale data, keep showing it + the honest toast
-                // (same pattern as the Messages screen). With no data
-                // the error state below carries the same message, so no
-                // toast is needed there.
-                if (hadData) emitToast(MSG_NETWORK)
             }
         }
     }

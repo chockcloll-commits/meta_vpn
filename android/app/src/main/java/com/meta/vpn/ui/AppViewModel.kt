@@ -214,6 +214,12 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
         _profile.value = profile
     }
 
+    /** Test-only: install an unread badge count for screenshot tests. */
+    @androidx.annotation.VisibleForTesting
+    fun setTestUnreadCount(count: Int) {
+        _unreadCount.value = count
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefs.setTheme(mode.storageName) }
     }

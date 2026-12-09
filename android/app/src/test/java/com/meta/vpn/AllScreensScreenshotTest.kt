@@ -1,0 +1,1015 @@
+package com.meta.vpn
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.navigation.compose.rememberNavController
+import androidx.test.core.app.ApplicationProvider
+import com.google.gson.JsonPrimitive
+import com.meta.vpn.data.NotificationsResult
+import com.meta.vpn.data.ServerCountry
+import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.api.AuthUser
+import com.meta.vpn.data.api.NotificationItem
+import com.meta.vpn.data.api.SplashSetting
+import com.meta.vpn.di.AppContainer
+import com.meta.vpn.push.FcmManager
+import com.meta.vpn.tunnel.TunnelBridge
+import com.meta.vpn.ui.AppViewModel
+import com.meta.vpn.ui.MetaNavHost
+import com.meta.vpn.ui.color.ColorPickerScreen
+import com.meta.vpn.ui.home.HomeConnectionState
+import com.meta.vpn.ui.home.HomeScreen
+import com.meta.vpn.ui.home.HomeUiState
+import com.meta.vpn.ui.home.HomeViewModel
+import com.meta.vpn.ui.home.SelectedServer
+import com.meta.vpn.ui.home.formatPing
+import com.meta.vpn.ui.home.formatSpeedPair
+import com.meta.vpn.ui.messages.DialogMessageDialog
+import com.meta.vpn.ui.messages.HomeBannerCard
+import com.meta.vpn.ui.messages.InboxItem
+import com.meta.vpn.ui.messages.MessagesDataSource
+import com.meta.vpn.ui.messages.MessagesScreen
+import com.meta.vpn.ui.messages.MessagesViewModel
+import com.meta.vpn.ui.messages.NotificationKind
+import com.meta.vpn.ui.messages.PushStatus
+import com.meta.vpn.ui.navigation.Routes
+import com.meta.vpn.ui.profile.ChangePasswordScreen
+import com.meta.vpn.ui.profile.ChangePasswordViewModel
+import com.meta.vpn.ui.profile.ProfileScreen
+import com.meta.vpn.ui.profile.ProfileViewModel
+import com.meta.vpn.ui.servers.ServersScreen
+import com.meta.vpn.ui.servers.ServersUiState
+import com.meta.vpn.ui.servers.ServersViewModel
+import com.meta.vpn.ui.settings.LicensesScreen
+import com.meta.vpn.ui.settings.SettingsScreen
+import com.meta.vpn.ui.settings.SettingsViewModel
+import com.meta.vpn.ui.splittunnel.SplitTunnelScreen
+import com.meta.vpn.ui.splittunnel.SplitTunnelViewModel
+import com.meta.vpn.ui.theme.AccentKey
+import com.meta.vpn.ui.theme.MetaTheme
+import com.meta.vpn.ui.theme.ThemeMode
+import com.meta.vpn.ui.tour.TourOverlay
+import com.meta.vpn.ui.update.ForcedUpdateScreen
+import com.meta.vpn.ui.update.MaintenanceScreen
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Full-screen visual gate (2026-12-09): EVERY Compose screen rendered
+ * to PNG and reviewed by eye — the owner rejected build 2bd227e as
+ * ugly/broken/slow and ordered «کامپوز رو درست کن با چک تصویری», so no
+ * build ships until these screenshots are reviewed.
+ *
+ * States are installed through the ViewModels' screenshot seams
+ * ([HomeViewModel.setScreenshotState], [ServersViewModel.setScreenshotState],
+ * [SplitTunnelViewModel.setScreenshotApps]) or a fake
+ * [MessagesDataSource] — never through the network (the panel is
+ * unreachable in Robolectric; waiting on its timeouts would make the
+ * suite slow and flaky). Logged-in Profile/Settings shots seed the
+ * profile through [AppViewModel.onLogin] before the screen ViewModels
+ * are built, exactly like a real sign-in does.
+ *
+ * PNGs land in `~/workspace/goals/meta-vpn-android-app/hidden_files/
+ * compose-ui/screenshots/` locally, `android/app/build/test-screenshots/`
+ * on CI (uploaded as the `meta-vpn-screenshots` artifact).
+ *
+ * Animated screens (connected / connecting Home) never go idle — they
+ * capture with `waitIdle = false` (see [ScreenshotKit]).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
+class AllScreensScreenshotTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private fun container(): AppContainer =
+        AppContainer(ApplicationProvider.getApplicationContext())
+
+    private fun capture(name: String, waitIdle: Boolean = true) =
+        ScreenshotKit.capture(composeRule, name, waitIdle = waitIdle)
+
+    // -- Seed data ---------------------------------------------------------
+
+    private fun countries() = listOf(
+        ServerCountry(id = "de", name = "آلمان", flag = "🇩🇪", region = "europe", serverCount = 3),
+        ServerCountry(id = "nl", name = "هلند", flag = "🇳🇱", region = "europe", serverCount = 2),
+        ServerCountry(id = "tr", name = "ترکیه", flag = "🇹🇷", region = "asia", serverCount = 1),
+    )
+
+    private fun leaves() = listOf(
+        ServerLeaf(id = "599", countryId = "de", city = "laada-ipfind", suggested = true, pinned = true),
+        ServerLeaf(id = "600", countryId = "de", city = "node-2"),
+        ServerLeaf(id = "601", countryId = "de", city = "node-3"),
+        ServerLeaf(id = "602", countryId = "nl", city = "ams-1"),
+        ServerLeaf(id = "603", countryId = "nl", city = "ams-2"),
+        ServerLeaf(id = "604", countryId = "tr", city = "ist-1"),
+    )
+
+    private fun populatedServers() = ServersUiState(
+        isLoading = false,
+        loadError = false,
+        countries = countries(),
+        leaves = leaves(),
+        suggestedId = "599",
+        selectedServerId = "599",
+        starredIds = setOf("600"),
+        expandedIds = setOf("de"),
+        pings = mapOf("599" to 42L, "602" to 87L),
+    )
+
+    private fun selectedServer() = SelectedServer(
+        id = "599",
+        countryName = "آلمان",
+        flag = "🇩🇪",
+        label = "laada-ipfind",
+        isSuggested = true,
+    )
+
+    private fun meteredProfile() = AuthUser(
+        username = "app_test",
+        planType = "ماهانه",
+        remainingGb = 12.5,
+        totalQuotaGb = 30.0,
+        usedGb = 17.5,
+        isUnlimited = false,
+        remainingDays = 7.0,
+        activeDevices = 2,
+        maxDevices = 3,
+    )
+
+    private fun unlimitedProfile() = AuthUser(
+        username = "app_test",
+        planType = "نامحدود",
+        remainingGb = null,
+        totalQuotaGb = null,
+        usedGb = 5.0,
+        isUnlimited = true,
+        remainingDays = 30.0,
+        activeDevices = 1,
+        maxDevices = 2,
+    )
+
+    private class FakeMessages(
+        var result: NotificationsResult = NotificationsResult(emptyList(), 0),
+        var fetchError: Exception? = null,
+        var pushStatus: PushStatus = PushStatus.OK,
+    ) : MessagesDataSource {
+        override val fcmEvents: SharedFlow<FcmManager.FcmEvent> =
+            MutableSharedFlow(extraBufferCapacity = 8)
+
+        override suspend fun fetchNotifications(): NotificationsResult {
+            fetchError?.let { throw it }
+            return result
+        }
+
+        override suspend fun markRead(id: String) = Unit
+        override suspend fun fetchSplash(): SplashSetting = SplashSetting()
+        override suspend fun evaluatePushStatus(): PushStatus = pushStatus
+    }
+
+    private fun notificationItem(id: Int, kind: String, read: Boolean = false) =
+        NotificationItem(
+            id = JsonPrimitive(id),
+            title = "پیام $id",
+            body = "متن پیام شماره $id برای بررسی نمایش در صندوق پیام‌ها.",
+            kind = kind,
+            createdAt = "2026-12-09 00:22:49",
+            read = read,
+            buttonText = "باشه",
+            buttonAction = "dismiss",
+            actionUrl = "",
+            actionLabel = "مشاهده",
+        )
+
+    private fun inboxItems() = NotificationsResult(
+        items = listOf(
+            notificationItem(1, "info"),
+            notificationItem(2, "dialog"),
+            notificationItem(3, "banner"),
+            notificationItem(4, "info", read = true),
+        ),
+        unreadCount = 3,
+    )
+
+    private fun dialogItem() = InboxItem(
+        id = "2",
+        title = "پیام سرور",
+        body = "نسخهٔ جدیدی از Meta VPN منتشر شده است؛ برای بهترین تجربه، برنامه را به‌روز کنید.",
+        kind = NotificationKind.DIALOG,
+        buttonText = "باشه",
+        buttonAction = "dismiss",
+        actionUrl = "",
+        actionLabel = "",
+        dateText = "۲۰۲۶-۱۲-۰۹ ۰۰:۲۲",
+        read = false,
+    )
+
+    private fun bannerItem() = InboxItem(
+        id = "3",
+        title = "پیشنهاد ویژه",
+        body = "سرورهای جدید آلمان اضافه شد؛ سرعت بیشتر، پایداری بهتر.",
+        kind = NotificationKind.BANNER,
+        buttonText = "",
+        buttonAction = "dismiss",
+        actionUrl = "",
+        actionLabel = "مشاهده",
+        dateText = "۲۰۲۶-۱۲-۰۹ ۰۰:۲۲",
+        read = false,
+    )
+
+    // -- Home: connected / connecting / disconnected-with-server ---------
+
+    @Test
+    fun home_connected_light() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.CONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۵:۲۳",
+            chip = formatSpeedPair(37_500L, 8_400L),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-connected-light", waitIdle = false)
+    }
+
+    @Test
+    fun home_connected_dark() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.CONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۵:۲۳",
+            chip = formatSpeedPair(37_500L, 8_400L),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-connected-dark", waitIdle = false)
+    }
+
+    @Test
+    fun home_connecting_light() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.CONNECTING,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            chip = null,
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-connecting-light", waitIdle = false)
+    }
+
+    @Test
+    fun home_disconnected_server_light() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            chip = formatPing(42L),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-server-light")
+    }
+
+    @Test
+    fun home_disconnected_server_dark() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            chip = formatPing(42L),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-server-dark")
+    }
+
+    @Test
+    fun home_banner_light() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        homeVm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            chip = formatPing(42L),
+        )
+        val messagesVm = MessagesViewModel(FakeMessages(result = inboxItems()))
+        runBlocking { messagesVm.refresh() }
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = homeVm,
+                    messagesViewModel = messagesVm,
+                )
+            }
+        }
+        // Pulsing suggested dot is an infinite animation — no waitForIdle.
+        capture("home-banner-light", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun home_connected_360() {
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.CONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۵:۲۳",
+            chip = formatSpeedPair(37_500L, 8_400L),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-connected-360", waitIdle = false)
+    }
+
+    // -- Servers -----------------------------------------------------------
+
+    @Test
+    fun servers_populated_light() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(populatedServers())
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-light")
+    }
+
+    @Test
+    fun servers_populated_dark() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(populatedServers())
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun servers_populated_360() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(populatedServers())
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-360")
+    }
+
+    @Test
+    fun servers_empty_light() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(ServersUiState(isLoading = false, loadError = false))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-empty-light")
+    }
+
+    @Test
+    fun servers_error_light() {
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(ServersUiState(isLoading = false, loadError = true))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-error-light")
+    }
+
+    // -- Settings ----------------------------------------------------------
+
+    @Test
+    fun settings_light() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        val vm = SettingsViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SettingsScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("settings-light")
+    }
+
+    @Test
+    fun settings_dark() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        val vm = SettingsViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                SettingsScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("settings-dark")
+    }
+
+    @Test
+    fun settings_loggedin_light() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        appViewModel.onLogin(meteredProfile())
+        appViewModel.setTestUnreadCount(3)
+        val vm = SettingsViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SettingsScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("settings-loggedin-light")
+    }
+
+    @Test
+    fun settings_blue_light() {
+        // Non-mint accent at full strength: no mint green may remain
+        // anywhere (the 2026-12-09 «سبز میمونه توش» fix).
+        val c = container()
+        runBlocking { c.preferencesStore.setAccent("blue") }
+        val appViewModel = AppViewModel(c)
+        val vm = SettingsViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.BLUE) {
+                SettingsScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("settings-blue-light")
+    }
+
+    @Test
+    fun settings_custom_light() {
+        // Custom colour («رنگ دلخواه») at full preset strength.
+        val c = container()
+        runBlocking {
+            c.preferencesStore.setCustomColor("#f97316")
+            c.preferencesStore.setAccent("custom")
+        }
+        val appViewModel = AppViewModel(c)
+        val vm = SettingsViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.CUSTOM, customColor = "#f97316") {
+                SettingsScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("settings-custom-light")
+    }
+
+    // -- Profile -----------------------------------------------------------
+
+    @Test
+    fun profile_loggedout_light() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        val vm = ProfileViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ProfileScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("profile-loggedout-light")
+    }
+
+    @Test
+    fun profile_loggedout_dark() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        val vm = ProfileViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ProfileScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("profile-loggedout-dark")
+    }
+
+    @Test
+    fun profile_metered_light() {
+        val c = container()
+        runBlocking { c.preferencesStore.setIdentity("app_test") }
+        val appViewModel = AppViewModel(c)
+        appViewModel.onLogin(meteredProfile())
+        val vm = ProfileViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ProfileScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("profile-metered-light")
+    }
+
+    @Test
+    fun profile_unlimited_dark() {
+        val c = container()
+        runBlocking { c.preferencesStore.setIdentity("app_test") }
+        val appViewModel = AppViewModel(c)
+        appViewModel.onLogin(unlimitedProfile())
+        val vm = ProfileViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ProfileScreen(viewModel = vm, navController = navController)
+            }
+        }
+        capture("profile-unlimited-dark")
+    }
+
+    // -- Messages / dialog / banner ----------------------------------------
+
+    @Test
+    fun messages_populated_light() {
+        val c = container()
+        val vm = MessagesViewModel(FakeMessages(result = inboxItems()))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                MessagesScreen(viewModel = vm, onBack = {}, onNavigateHome = {})
+            }
+        }
+        capture("messages-light")
+    }
+
+    @Test
+    fun messages_populated_dark() {
+        val c = container()
+        val vm = MessagesViewModel(FakeMessages(result = inboxItems()))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                MessagesScreen(viewModel = vm, onBack = {}, onNavigateHome = {})
+            }
+        }
+        capture("messages-dark")
+    }
+
+    @Test
+    fun messages_empty_light() {
+        val c = container()
+        val vm = MessagesViewModel(FakeMessages())
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                MessagesScreen(viewModel = vm, onBack = {}, onNavigateHome = {})
+            }
+        }
+        capture("messages-empty-light")
+    }
+
+    @Test
+    fun messages_error_light() {
+        val c = container()
+        val vm = MessagesViewModel(FakeMessages(fetchError = RuntimeException("down")))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                MessagesScreen(viewModel = vm, onBack = {}, onNavigateHome = {})
+            }
+        }
+        capture("messages-error-light")
+    }
+
+    @Test
+    fun dialog_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                DialogMessageDialog(
+                    item = dialogItem(),
+                    showResellerNote = false,
+                    onDismiss = {},
+                    onAction = {},
+                )
+            }
+        }
+        capture("dialog-light")
+    }
+
+    @Test
+    fun dialog_reseller_light() {
+        // `update` action with no panel link: no action button, the
+        // reseller note shows instead (never a dead link).
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                DialogMessageDialog(
+                    item = dialogItem().copy(buttonAction = "update", buttonText = ""),
+                    showResellerNote = true,
+                    onDismiss = {},
+                    onAction = {},
+                )
+            }
+        }
+        capture("dialog-reseller-light")
+    }
+
+    @Test
+    fun dialog_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                DialogMessageDialog(
+                    item = dialogItem(),
+                    showResellerNote = false,
+                    onDismiss = {},
+                    onAction = {},
+                )
+            }
+        }
+        capture("dialog-dark")
+    }
+
+    @Test
+    fun banner_card_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    HomeBannerCard(
+                        item = bannerItem(),
+                        onDismiss = {},
+                        onBodyClick = {},
+                    )
+                }
+            }
+        }
+        capture("banner-card-light")
+    }
+
+    // -- Tour --------------------------------------------------------------
+
+    @Test
+    fun tour_step0_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(stepIndex = 0, targetBounds = null, onNext = {}, onSkip = {})
+            }
+        }
+        capture("tour-step0-light")
+    }
+
+    @Test
+    fun tour_step0_ring_light() {
+        // With a reported target (power button): the highlight ring
+        // must draw around it. NOTE (found by this gate): no screen
+        // ever reports an anchor, so in the real app the ring NEVER
+        // appears — see the fix that attaches tourAnchor() to the
+        // power button / first pinned row / theme control.
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(
+                    stepIndex = 0,
+                    targetBounds = Rect(105f, 350f, 305f, 550f),
+                    onNext = {},
+                    onSkip = {},
+                )
+            }
+        }
+        capture("tour-step0-ring-light")
+    }
+
+    @Test
+    fun tour_step2_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                TourOverlay(stepIndex = 2, targetBounds = null, onNext = {}, onSkip = {})
+            }
+        }
+        capture("tour-step2-dark")
+    }
+
+    // -- Colour picker -----------------------------------------------------
+
+    @Test
+    fun colorpicker_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#3b82f6", onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-light")
+    }
+
+    @Test
+    fun colorpicker_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ColorPickerScreen(initialHex = "#2dbe8c", onCancel = {}, onConfirm = {})
+            }
+        }
+        capture("colorpicker-dark")
+    }
+
+    // -- Split tunnel ------------------------------------------------------
+
+    @Test
+    fun splittunnel_populated_light() {
+        val c = container()
+        val vm = SplitTunnelViewModel(c)
+        vm.setScreenshotApps(
+            listOf(
+                TunnelBridge.InstalledApp("com.bale.ai", "بله"),
+                TunnelBridge.InstalledApp("com.bank.mellat", "بانک ملت"),
+                TunnelBridge.InstalledApp("com.google.android.youtube", "یوتیوب"),
+            ),
+            setOf("com.bale.ai"),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplitTunnelScreen(viewModel = vm, onBack = {})
+            }
+        }
+        capture("splittunnel-light")
+    }
+
+    @Test
+    fun splittunnel_empty_light() {
+        val c = container()
+        val vm = SplitTunnelViewModel(c)
+        vm.setScreenshotApps(emptyList(), emptySet())
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplitTunnelScreen(viewModel = vm, onBack = {})
+            }
+        }
+        capture("splittunnel-empty-light")
+    }
+
+    // -- Forced update / maintenance ---------------------------------------
+
+    @Test
+    fun update_forced_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ForcedUpdateScreen(
+                    forced = true,
+                    minVersion = 2,
+                    link = "https://meta.socialito.shop/meta.apk",
+                    onDownloadClick = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        capture("update-forced-light")
+    }
+
+    @Test
+    fun update_forced_nolink_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ForcedUpdateScreen(
+                    forced = true,
+                    minVersion = 2,
+                    link = null,
+                    onDownloadClick = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        capture("update-forced-nolink-light")
+    }
+
+    @Test
+    fun update_optional_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ForcedUpdateScreen(
+                    forced = false,
+                    minVersion = null,
+                    link = "https://meta.socialito.shop/meta.apk",
+                    onDownloadClick = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        capture("update-optional-light")
+    }
+
+    @Test
+    fun update_forced_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                ForcedUpdateScreen(
+                    forced = true,
+                    minVersion = 2,
+                    link = "https://meta.socialito.shop/meta.apk",
+                    onDownloadClick = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        capture("update-forced-dark")
+    }
+
+    @Test
+    fun maintenance_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                MaintenanceScreen(
+                    message = "سرور متا موقتاً در دست تعمیر است؛ لطفاً کمی بعد دوباره تلاش کنید.",
+                    retrying = false,
+                    onRetry = {},
+                )
+            }
+        }
+        capture("maintenance-light")
+    }
+
+    @Test
+    fun maintenance_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                MaintenanceScreen(
+                    message = null,
+                    retrying = false,
+                    onRetry = {},
+                )
+            }
+        }
+        capture("maintenance-dark")
+    }
+
+    // -- Sub-screens ---------------------------------------------------------
+
+    @Test
+    fun changepassword_light() {
+        val c = container()
+        val vm = ChangePasswordViewModel(c.repository)
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ChangePasswordScreen(viewModel = vm, onBack = {}, onSuccess = {})
+            }
+        }
+        capture("changepassword-light")
+    }
+
+    @Test
+    fun licenses_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                LicensesScreen(onBack = {})
+            }
+        }
+        capture("licenses-light")
+    }
+
+    // -- Bottom nav (real NavHost) ------------------------------------------
+
+    @Test
+    fun navhost_bottomnav_light() {
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        var navController: androidx.navigation.NavHostController? = null
+        composeRule.setContent {
+            val nc = rememberNavController()
+            navController = nc
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                MetaNavHost(appViewModel = appViewModel, container = c, navController = nc)
+            }
+        }
+        // Startup runs parallel network calls that all fail offline;
+        // wait for it to settle (splash routing runs on this flip).
+        composeRule.waitUntil(timeoutMillis = 10_000) { navController != null }
+        composeRule.waitUntil(timeoutMillis = 60_000) { appViewModel.startupDone.value }
+        val nc = navController ?: error("no navController")
+        // The splash routes a logged-out user to TOUR/LOGIN; force HOME.
+        // The splash LaunchedEffect fires once, so a second navigate
+        // after it settles sticks.
+        composeRule.runOnUiThread { nc.navigate(Routes.HOME) }
+        Thread.sleep(2_000)
+        composeRule.runOnUiThread {
+            if (nc.currentDestination?.route != Routes.HOME) nc.navigate(Routes.HOME)
+        }
+        Thread.sleep(1_500)
+        capture("navhost-home-light", waitIdle = false)
+        composeRule.runOnUiThread { nc.navigate(Routes.SETTINGS) }
+        Thread.sleep(1_500)
+        capture("navhost-settings-light", waitIdle = false)
+    }
+}

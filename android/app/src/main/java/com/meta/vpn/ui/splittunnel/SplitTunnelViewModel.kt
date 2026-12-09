@@ -1,5 +1,6 @@
 package com.meta.vpn.ui.splittunnel
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -46,20 +47,40 @@ class SplitTunnelViewModel(
 
     val toast = ToastState(viewModelScope)
 
+    /**
+     * Screenshot-test freeze (visual gate, 2026-12-09): once a test
+     * installs an app list via [setScreenshotApps], the PackageManager
+     * load stops overwriting it. Test-only.
+     */
+    private var screenshotFrozen = false
+
+    /** Install a screenshot app list (with a selection) and freeze the real load. */
+    @VisibleForTesting
+    fun setScreenshotApps(apps: List<TunnelBridge.InstalledApp>, selected: Set<String>) {
+        screenshotFrozen = true
+        _selected.value = selected
+        _appsState.value = UiState.Success(apps)
+    }
+
     init {
         load()
     }
 
     fun load() {
         viewModelScope.launch {
+            if (screenshotFrozen) return@launch
             _appsState.value = UiState.Loading
-            _appsState.value = try {
+            val result: UiState<List<TunnelBridge.InstalledApp>> = try {
                 val apps = bridge.getInstalledApps()
-                _selected.value = parsePackageList(prefs.splitBypassJson.first()).toSet()
+                val sel = parsePackageList(prefs.splitBypassJson.first()).toSet()
+                if (!screenshotFrozen) _selected.value = sel
                 UiState.Success(apps)
             } catch (_: Exception) {
                 UiState.Error(Exception("apps_failed"))
             }
+            // A freeze that landed mid-load must not overwrite the
+            // seeded state with this stale result.
+            if (!screenshotFrozen) _appsState.value = result
         }
     }
 

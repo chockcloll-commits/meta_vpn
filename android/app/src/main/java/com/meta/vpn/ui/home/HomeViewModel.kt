@@ -1,5 +1,6 @@
 package com.meta.vpn.ui.home
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -129,6 +130,31 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     private var autoConnectTried = false
     private var connectedSeconds: Long = 0
 
+    /**
+     * Screenshot-test freeze (visual gate, 2026-12-09): once a test
+     * installs a state via [setScreenshotState], the network-driven
+     * updates below (server fetch, ad slot, bridge status, 1 s timer)
+     * are discarded instead of overwriting the installed state. The
+     * freeze is test-only — production never sets it, so behaviour is
+     * unchanged outside screenshot tests.
+     */
+    private var screenshotFrozen = false
+
+    /**
+     * Install a screenshot state (connected / connecting /
+     * disconnected-with-server) and freeze network updates. The 1 s
+     * timer is stopped so a seeded `timer` text stays put for the
+     * capture instead of ticking away from it.
+     */
+    @VisibleForTesting
+    fun setScreenshotState(ui: HomeUiState, timer: String? = null, chip: String? = null) {
+        screenshotFrozen = true
+        stopTimer()
+        _ui.value = ui
+        timer?.let { _timerText.value = it }
+        chip?.let { _chipText.value = chip }
+    }
+
     init {
         viewModelScope.launch { collectBridgeStatus() }
         viewModelScope.launch {
@@ -158,6 +184,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
      * methods and this stays idempotent for them.
      */
     private fun adoptBridgeState(status: TunnelBridge.VpnStatus, restored: Boolean) {
+        if (screenshotFrozen) return
         // Live speed (1 s tick): update the chip ONLY when the raw
         // rates changed, and never touch _ui — the tick must not
         // recompose the whole Home screen. _chipText dedupes equal
@@ -214,6 +241,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     }
 
     private fun startTimer() {
+        if (screenshotFrozen) return
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
             while (true) {
@@ -377,6 +405,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     // -- Servers --------------------------------------------------------------
 
     private suspend fun loadServers() {
+        if (screenshotFrozen) return
         _ui.update { it.copy(serversLoading = true) }
         try {
             val splashSuggested = try {
@@ -393,14 +422,18 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                 ?: leaves.find { it.id == list.suggestedId }
                 ?: leaves.firstOrNull()
             val selected = target?.let { toSelectedServer(it) }
-            _ui.update {
-                it.copy(serversLoading = false, selectedServer = selected)
+            if (!screenshotFrozen) {
+                _ui.update {
+                    it.copy(serversLoading = false, selectedServer = selected)
+                }
+                refreshChipText()
+                selected?.let { measurePing(it.id) }
             }
-            refreshChipText()
-            selected?.let { measurePing(it.id) }
         } catch (_: Exception) {
-            _ui.update { it.copy(serversLoading = false) }
-            showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+            if (!screenshotFrozen) {
+                _ui.update { it.copy(serversLoading = false) }
+                showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+            }
         }
     }
 
@@ -424,6 +457,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     }
 
     private suspend fun maybeAutoConnect() {
+        if (screenshotFrozen) return
         if (autoConnectTried) return
         autoConnectTried = true
         if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
@@ -479,16 +513,19 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     // -- House ad slot (SPEC §2.7.4) ---------------------------------------------
 
     private suspend fun refreshAdSlot() {
+        if (screenshotFrozen) return
         try {
             val slot = repository.fetchAds()["home"]
-            _ui.update {
-                it.copy(
-                    adSlot = slot?.takeIf {
-                        it.enabled == true &&
-                            (!it.title.isNullOrBlank() || !it.text.isNullOrBlank() ||
-                                !it.image.isNullOrBlank())
-                    },
-                )
+            if (!screenshotFrozen) {
+                _ui.update {
+                    it.copy(
+                        adSlot = slot?.takeIf {
+                            it.enabled == true &&
+                                (!it.title.isNullOrBlank() || !it.text.isNullOrBlank() ||
+                                    !it.image.isNullOrBlank())
+                        },
+                    )
+                }
             }
         } catch (_: Exception) {
             // Ad slot stays hidden.

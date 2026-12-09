@@ -1,6 +1,5 @@
 package com.meta.vpn
 
-import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -18,8 +17,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
-import java.io.FileOutputStream
 
 /**
  * Real rendered screenshots of the fixed Login + Home screens
@@ -56,37 +53,8 @@ class LoginHomeScreenshotTest {
     private fun container(): AppContainer =
         AppContainer(ApplicationProvider.getApplicationContext())
 
-    private fun outDir(): File {
-        val goal = File(
-            "/home/hatch/workspace/goals/meta-vpn-android-app/" +
-                "hidden_files/compose-ui/screenshots",
-        )
-        return if (goal.exists() || goal.mkdirs()) goal
-        else File("build/test-screenshots").also { it.mkdirs() }
-    }
-
-    private fun capture(name: String) {
-        composeRule.waitForIdle()
-        // Pump a few frames so layout is settled under Robolectric.
-        repeat(3) { composeRule.mainClock.advanceTimeByFrame() }
-        composeRule.waitForIdle()
-        // NOTE: do NOT use onRoot().captureToImage() here — its
-        // forceRedraw waits for a Choreographer frame that never fires
-        // under Robolectric (ComposeTimeoutException after 2000 ms).
-        // Drawing the decor view synchronously into a Canvas renders
-        // the same composed hierarchy without needing a frame.
-        val decorView = composeRule.activity.window.decorView
-        val w = decorView.width
-        val h = decorView.height
-        require(w > 0 && h > 0) { "Decor view not laid out: ${w}x${h}" }
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        decorView.draw(android.graphics.Canvas(bitmap))
-        val file = File(outDir(), "$name.png")
-        FileOutputStream(file).use { out: FileOutputStream ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        }
-        println("SCREENSHOT $name -> ${file.absolutePath} (${bitmap.width}x${bitmap.height})")
-    }
+    private fun capture(name: String, waitIdle: Boolean = true) =
+        ScreenshotKit.capture(composeRule, name, waitIdle = waitIdle)
 
     @Test
     fun login_light() {
@@ -112,6 +80,37 @@ class LoginHomeScreenshotTest {
         }
         Thread.sleep(1000)
         capture("login-dark")
+    }
+
+    @Test
+    fun login_error_light() {
+        // Client-side validation only — no network: empty username
+        // submit shows «نام کاربری را وارد کنید» under the button.
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                LoginScreen(container = c, appViewModel = appViewModel, onLoginSuccess = {})
+            }
+        }
+        Thread.sleep(800)
+        composeRule.onNodeWithText("ورود").performClick()
+        capture("login-error-light")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun login_light_360() {
+        // Narrow phone: the fields + button must not clip or overflow.
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                LoginScreen(container = c, appViewModel = appViewModel, onLoginSuccess = {})
+            }
+        }
+        Thread.sleep(1000)
+        capture("login-light-360")
     }
 
     @Test

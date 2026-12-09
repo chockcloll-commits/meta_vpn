@@ -356,6 +356,49 @@ jobs:
         # 4 protocols (vless/vmess/trojan/shadowsocks), routing rules.
         run: cd android && unset ANDROID_SDK_ROOT && ./gradlew testDebugUnitTest --stacktrace
 
+      - name: Upload Compose screenshots (visual gate)
+        # The screenshot tests (LoginHomeScreenshotTest,
+        # AllScreensScreenshotTest, LoginFieldProbeTest) render every
+        # screen to PNG under android/app/build/test-screenshots/ (the
+        # tests write there whenever CI=true). Always upload — even on
+        # test failure — so a red run still yields its screenshots for
+        # review. No build ships until these PNGs are eyeballed
+        # (owner order 2026-12-09: fix Compose WITH visual checks).
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-vpn-screenshots
+          path: android/app/build/test-screenshots/*.png
+          if-no-files-found: warn
+
+      - name: Mirror screenshots to ci-screenshots branch
+        # Second channel for the same PNGs: the review VM cannot run
+        # Gradle locally and has no token to download Actions
+        # artifacts, so the run force-pushes the screenshots to the
+        # `ci-screenshots` branch (latest run only) where they can be
+        # fetched with the repo's deploy key and reviewed. Never fails
+        # the build (the artifact upload above is the canonical copy).
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHOTS="android/app/build/test-screenshots"
+          if ! ls "$SHOTS"/*.png >/dev/null 2>&1; then
+            echo "No screenshots to mirror."
+            exit 0
+          fi
+          rm -rf /tmp/ci-shots && mkdir -p /tmp/ci-shots
+          cp "$SHOTS"/*.png /tmp/ci-shots/
+          cd /tmp/ci-shots
+          git init -b ci-screenshots -q
+          git config user.name "Muse"
+          git config user.email "muse@meta.ai"
+          git add .
+          git commit -qm "screenshots for ${{ github.sha }} (run ${{ github.run_id }})"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" ci-screenshots
+          echo "Mirrored $(ls *.png | wc -l) screenshots to ci-screenshots."
+
       - name: Build debug APK
         # The runner preinstalls an Android SDK at /usr/local/lib/android/sdk
         # and sets ANDROID_SDK_ROOT to it, while our SDK install step sets
