@@ -46,6 +46,7 @@ import com.meta.vpn.ui.profile.ChangePasswordScreen
 import com.meta.vpn.ui.profile.ChangePasswordViewModel
 import com.meta.vpn.ui.profile.ProfileScreen
 import com.meta.vpn.ui.profile.ProfileViewModel
+import com.meta.vpn.ui.screens.SplashPlaceholder
 import com.meta.vpn.ui.servers.ServersScreen
 import com.meta.vpn.ui.servers.ServersUiState
 import com.meta.vpn.ui.servers.ServersViewModel
@@ -1139,5 +1140,60 @@ class AllScreensScreenshotTest {
         composeRule.runOnUiThread { nc.navigate(Routes.SETTINGS) }
         composeRule.mainClock.advanceTimeBy(2_000)
         capture("navhost-settings-light", waitIdle = false)
+    }
+
+    // -- Branded splash (Bug 2 visual gate) ---------------------------------
+    // The splash route itself was never rendered by any screenshot test
+    // (the NavHost tests navigate past it by design), so Bug 2's fix —
+    // the branded splash actually showing — had unit-test proof only.
+    // These capture SplashPlaceholder directly: mint gradient, glowing
+    // M, two expanding rings, title, subtitle, three bouncing dots.
+    // Infinite animations → waitIdle = false; advance the clock so the
+    // rings/dots are mid-flight in the capture.
+
+    @Test
+    fun splash_light() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash-light", waitIdle = false)
+    }
+
+    @Test
+    fun splash_dark() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash-dark", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun splash_light_360() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash-light-360", waitIdle = false)
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp")
+    fun splash_dark_393() {
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
+                SplashPlaceholder()
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(800)
+        capture("splash-dark-393", waitIdle = false)
     }
 }
