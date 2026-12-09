@@ -586,6 +586,16 @@ fun MetaTheme(
             val window = (view.context as Activity).window
             window.statusBarColor = colorScheme.surface.toArgb()
             window.navigationBarColor = colorScheme.surface.toArgb()
+            // GREEN-BAND FIX (2026-12-09): the launch theme's window
+            // background is mint (#2dbe8c) for the system splash. The
+            // window keeps that background for the activity's whole
+            // life, so any region Compose leaves unpainted would show
+            // mint on every screen. Repaint it to the theme surface
+            // here, on every theme change, so a show-through can only
+            // ever be surface-coloured — never mint.
+            window.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(colorScheme.surface.toArgb()),
+            )
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
             WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
         }

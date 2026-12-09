@@ -23,10 +23,27 @@
     </style>
 
 
+    <!-- Launch theme (SplashScreen API).
+         GREEN-BAND FIX (2026-12-09, build 2bd227e): this theme used to
+         set `android:background=@drawable/splash` — a full-screen mint
+         image with a giant white "M" (CI regenerates it that way; the
+         committed file is a stale white placeholder). `android:background`
+         in an activity theme is the default background of the window's
+         content view, so any region Compose does not paint opaquely
+         (notably the status-bar strip above the Scaffold's inset
+         content) showed a slice of that mint+M image on the login
+         screen — the "green band" with the truncated title/logo. The
+         SplashScreen API never used `android:background`: the system
+         splash reads `windowSplashScreenBackground` /
+         `windowSplashScreenAnimatedIcon` below, so the drawable is
+         dropped from the theme entirely. `windowBackground` stays mint
+         ONLY for the system splash itself; MetaTheme repaints the
+         window background to the theme surface on first composition,
+         so nothing mint can leak through afterwards. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
-        <!-- Launch splash is mint, so the bars start mint for a seamless
-             launch; the plugin repaints them once the WebView is up. -->
+        <item name="windowSplashScreenBackground">#2dbe8c</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenIconBackgroundColor">#2dbe8c</item>
         <item name="android:statusBarColor">#2dbe8c</item>
         <item name="android:navigationBarColor">#2dbe8c</item>
         <item name="android:windowBackground">#2dbe8c</item>

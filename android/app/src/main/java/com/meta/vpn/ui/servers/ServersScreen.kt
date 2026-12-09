@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -179,11 +180,15 @@ fun ServersScreen(
  */
 @Composable
 private fun ServersHeader(modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier.height(64.dp).padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
+    // www: fixed 64dp header; the servers header carries a soft shadow
+    // (Home's carries a hairline border) — a hairline border is the
+    // Compose equivalent in both cases.
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
             Column(Modifier.padding(start = 8.dp)) {
@@ -212,6 +217,13 @@ private fun ServersHeader(modifier: Modifier = Modifier) {
                 modifier = Modifier.size(18.dp),
             )
         }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        )
     }
 }
 
@@ -267,7 +279,8 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
             item(key = "pinned-empty", contentType = "empty-line") {
                 Text(
                     text = "سرور سنجاق‌شده‌ای با این فیلتر نیست",
-                    style = MaterialTheme.typography.bodyMedium,
+                    // www: 12sp.
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -300,7 +313,8 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
                 )
                 Text(
                     text = "جهت مشاهده نودها لمس کنید",
-                    style = MaterialTheme.typography.labelSmall,
+                    // www: 11sp.
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                 )
@@ -433,11 +447,16 @@ private fun RegionChipsRow(
             RegionChip(label = label, selected = region == key, onClick = { onRegion(key) })
         }
         // Refreshes the list (SPEC §2.4.2) — it does NOT ping servers.
+        // www: bordered chip, primary semibold 12sp text.
         Surface(
             onClick = onRefresh,
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             contentColor = MaterialTheme.colorScheme.primary,
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            ),
             modifier = Modifier,
         ) {
             Row(
@@ -447,7 +466,9 @@ private fun RegionChipsRow(
                 Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Text(
                     text = "به‌روزرسانی لیست",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
@@ -457,19 +478,29 @@ private fun RegionChipsRow(
 
 @Composable
 private fun RegionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    // www .mv-chip-active: SOLID primary bg + onPrimary text + primary
+    // border. The old primaryContainer tint looked washed out next to it.
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.surfaceContainerLowest
         },
         contentColor = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurface
         },
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
+        ),
     ) {
         Text(
             text = label,
@@ -519,8 +550,11 @@ private fun AutoConnectCard(onClick: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
+                        // www: 14sp semibold (the old bodyMedium was regular weight).
                         text = "اتصال خودکار",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
@@ -547,7 +581,10 @@ private fun AutoConnectCard(onClick: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "اتصال فوری",
-                    style = MaterialTheme.typography.labelMedium,
+                    // www: 12sp bold.
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    ),
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Icon(
@@ -655,7 +692,11 @@ private fun FeaturedCard(
                     }
                     Text(
                         text = "${country.flag} ${country.name} - ${featuredTitleCity(suggested.city)}",
-                        style = MaterialTheme.typography.titleMedium,
+                        // www: 15sp bold (the old 17sp titleMedium was too big).
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -708,14 +749,19 @@ private fun SectionHeader(
             icon()
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
+                // www: 13sp semibold.
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(start = 6.dp),
             )
         }
         Text(
             text = end,
-            style = MaterialTheme.typography.labelSmall,
+            // www: 11sp.
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -738,7 +784,9 @@ private fun ServerRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (isSelected) colors.primaryContainer.copy(alpha = 0.18f) else colors.surfaceContainerLowest,
+        // www: selected row is #eaf7f0 (light) / #172421 (dark) — the
+        // surfaceContainerLow token — with a 40% primary border.
+        color = if (isSelected) colors.surfaceContainerLow else colors.surfaceContainerLowest,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
             if (isSelected) colors.primary.copy(alpha = 0.4f) else colors.outlineVariant.copy(alpha = 0.5f),
@@ -768,7 +816,10 @@ private fun ServerRow(
                 ) {
                     Text(
                         text = leaf.city,
-                        style = MaterialTheme.typography.bodyMedium,
+                        // www: 14sp semibold.
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -778,7 +829,8 @@ private fun ServerRow(
                     // (SPEC §9.4), so nothing else is shown here.
                     Text(
                         text = country?.name.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
+                        // www: 11sp.
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -789,7 +841,11 @@ private fun ServerRow(
                 if (isSelected && isConnected) {
                     Text(
                         text = "متصل",
-                        style = MaterialTheme.typography.labelSmall,
+                        // www: 11sp semibold.
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
                         color = colors.primary,
                         modifier = Modifier.padding(end = 8.dp),
                     )
@@ -797,14 +853,18 @@ private fun ServerRow(
                 if (pingMs != null) {
                     // Measured ping only — never a fake number. LTR
                     // isolate so «۴۲ms» orders correctly in RTL text.
+                    // www: 11sp semibold.
                     Text(
                         text = "\u2066${faNum(pingMs)}ms\u2069",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                 }
-                IconButton(onClick = onStarClick, modifier = Modifier.size(24.dp)) {
+                IconButton(onClick = onStarClick, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Filled.Star,
                         contentDescription = if (starred) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها",
@@ -837,11 +897,21 @@ private fun CountryGroupCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surfaceContainerLowest,
+        // www: country cards carry a hairline border.
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            colors.outlineVariant.copy(alpha = 0.5f),
+        ),
     ) {
         Column {
+            // FUNCTIONAL FIX: the whole header row toggles the group
+            // (www: the header is one big button; SPEC §2.4.7). The old
+            // code only toggled on the 24dp chevron — most taps on the
+            // header did nothing.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(onClick = onToggle)
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -860,25 +930,27 @@ private fun CountryGroupCard(
                 ) {
                     Text(
                         text = group.country.name,
-                        style = MaterialTheme.typography.bodyMedium,
+                        // www: 14sp semibold.
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
                         color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${faNum(group.totalCount)} سرور",
-                        style = MaterialTheme.typography.labelSmall,
+                        // www: 11sp.
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = colors.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onToggle, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.ExpandMore,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp).rotate(chevronRotation),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp).rotate(chevronRotation),
+                )
             }
             if (open) {
                 Column(
