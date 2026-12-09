@@ -7,9 +7,10 @@ package com.meta.vpn.ui.navigation
  *
  * Bottom nav tabs: home, servers, settings, profile (SPEC §1.2 —
  * the web UI's four tabs; the messages inbox is a Settings sub-page,
- * not a tab). Everything else (tour, login, messages, colorPicker,
- * splitTunnel, forcedUpdate, maintenance, splash) is a full-screen
- * destination with no bottom bar.
+ * not a tab). Everything else (tour, login, messages, splitTunnel,
+ * forcedUpdate, maintenance, splash) is a full-screen destination
+ * with no bottom bar; colorPicker is a bottom-sheet dialog over
+ * Settings (SPEC §2.5.1), not a full screen.
  */
 object Routes {
     const val SPLASH = "splash"
