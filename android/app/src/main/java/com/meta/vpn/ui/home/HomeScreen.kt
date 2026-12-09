@@ -51,11 +51,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -162,10 +160,12 @@ fun HomeScreen(
                     }
                 }
 
-                // 2. Status pill: dot + text + • + timer.
+                // 2. Status pill: dot + text + • + timer. The timer is
+                // collected INSIDE StatusPill (its own StateFlow) so the
+                // 1 s tick recomposes the pill only, never this screen.
                 StatusPill(
                     connection = ui.connection,
-                    timerText = ui.timerText,
+                    timerText = viewModel.timerText,
                 )
                 Spacer(Modifier.height(16.dp))
 
@@ -196,11 +196,13 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(24.dp))
 
-                // 5. Selected-server section.
+                // 5. Selected-server section. The speed/ping chip is
+                // collected INSIDE the section (its own StateFlow) so the
+                // 1 s bridge tick recomposes the chip only, never this screen.
                 SelectedServerSection(
                     selectedServer = ui.selectedServer,
                     serversLoading = ui.serversLoading,
-                    chipText = ui.chipText,
+                    chipText = viewModel.chipText,
                     onCardClick = onNavigateToServers,
                 )
 
@@ -333,8 +335,11 @@ private fun HomeHeader(
 @Composable
 private fun StatusPill(
     connection: HomeConnectionState,
-    timerText: String,
+    timerText: kotlinx.coroutines.flow.StateFlow<String>,
 ) {
+    // Collected here (not in HomeScreen) so the 1 s timer tick
+    // recomposes this pill only.
+    val timer by timerText.collectAsState()
     val dotColor = when (connection) {
         HomeConnectionState.DISCONNECTED -> Color(0xFF6C7A72)
         HomeConnectionState.CONNECTING -> Color(0xFFD99B26)
@@ -374,7 +379,7 @@ private fun StatusPill(
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = timerText,
+            text = timer,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp),
@@ -394,14 +399,19 @@ private fun PowerButton(
     val accent = scheme.primaryContainer
     val amber = Color(0xFFD99B26)
 
-    val discBrush: Brush? = when (connection) {
-        HomeConnectionState.DISCONNECTED -> null
-        HomeConnectionState.CONNECTING -> Brush.linearGradient(
-            listOf(amber, Color(0xFFB97F14)),
-        )
-        HomeConnectionState.CONNECTED -> Brush.linearGradient(
-            listOf(accent, accent),
-        )
+    // Remembered per (connection, accent): allocating a Brush on every
+    // recomposition is wasteful, and this composable used to re-run on
+    // every 1 s speed tick.
+    val discBrush: Brush? = remember(connection, accent) {
+        when (connection) {
+            HomeConnectionState.DISCONNECTED -> null
+            HomeConnectionState.CONNECTING -> Brush.linearGradient(
+                listOf(amber, Color(0xFFB97F14)),
+            )
+            HomeConnectionState.CONNECTED -> Brush.linearGradient(
+                listOf(accent, accent),
+            )
+        }
     }
     val iconColor = when (connection) {
         HomeConnectionState.DISCONNECTED -> Color(0xFF6C7A72)
@@ -495,7 +505,18 @@ private fun PowerButton(
     }
 }
 
-/** 3 bordered circles rippling outward (2.4 s staggered) — no blur, no shadow animation. */
+/**
+ * 3 bordered circles rippling outward (2.4 s staggered) — no blur, no shadow animation.
+ *
+ * Perf (2026-12-09): this used to be 3 Boxes × 2 infinite animateFloat
+ * values (6 animated values) driving graphicsLayer scale + alpha, i.e.
+ * 6 layout passes + 3 layer re-rasterizations per frame, forever, while
+ * connected. It is now ONE animated progress float driving a single
+ * Canvas that strokes the 3 circles — same sizes (192/240/288dp),
+ * same 800 ms stagger, same 2.4 s cycle, same 0.68→0 alpha, same
+ * 1dp stroke (scaled with the ring, as the old border was). No visual
+ * change, ~6× fewer per-frame animation values and no graphicsLayers.
+ */
 @Composable
 private fun RippleRings(color: Color, animate: Boolean) {
     if (!animate) {
@@ -509,34 +530,33 @@ private fun RippleRings(color: Color, animate: Boolean) {
         return
     }
     val transition = rememberInfiniteTransition(label = "power-rings")
-    val ringSizes = listOf(192f, 240f, 288f)
-    for ((index, ringSize) in ringSizes.withIndex()) {
-        val startScale = ringSize / 288f
-        val scale by transition.animateFloat(
-            initialValue = startScale,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                tween(2400, delayMillis = index * 800, easing = LinearEasing),
-                RepeatMode.Restart,
-            ),
-            label = "ring-scale-$index",
-        )
-        val alpha by transition.animateFloat(
-            initialValue = 0.68f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(
-                tween(2400, delayMillis = index * 800, easing = LinearEasing),
-                RepeatMode.Restart,
-            ),
-            label = "ring-alpha-$index",
-        )
-        Box(
-            modifier = Modifier
-                .size(288.dp)
-                .graphicsLayer(scaleX = scale, scaleY = scale)
-                .alpha(alpha)
-                .border(1.dp, color, CircleShape),
-        )
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(2400, easing = LinearEasing),
+            RepeatMode.Restart,
+        ),
+        label = "ring-progress",
+    )
+    Canvas(modifier = Modifier.size(288.dp)) {
+        val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+        val maxRadius = size.width / 2f
+        val oneDpPx = 1.dp.toPx()
+        // Ring i starts at (192 + 48i)dp and grows to 288dp; the
+        // staggered phase is the old delayMillis = index * 800
+        // (pure helpers in HomeFormat.kt, unit-tested).
+        for (index in 0..2) {
+            val phase = rippleRingPhase(progress, index)
+            val scale = rippleRingScale(phase, index)
+            drawCircle(
+                color = color,
+                radius = maxRadius * scale,
+                center = center,
+                alpha = 0.68f * (1f - phase),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = oneDpPx * scale),
+            )
+        }
     }
 }
 
@@ -544,9 +564,12 @@ private fun RippleRings(color: Color, animate: Boolean) {
 private fun SelectedServerSection(
     selectedServer: SelectedServer?,
     serversLoading: Boolean,
-    chipText: String?,
+    chipText: kotlinx.coroutines.flow.StateFlow<String?>,
     onCardClick: () -> Unit,
 ) {
+    // Collected here (not in HomeScreen) so the 1 s bridge tick
+    // recomposes this section's chip only.
+    val chip by chipText.collectAsState()
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -662,14 +685,14 @@ private fun SelectedServerSection(
                 // Speed/ping chip (shrink-0, max ~45% of the card width).
                 // Shown ONLY: live speed while connected, measured ping
                 // while disconnected — never a fake number.
-                if (chipText != null) {
+                if (chip != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         shape = CircleShape,
                         modifier = Modifier.widthIn(max = 160.dp),
                     ) {
                         Text(
-                            text = chipText,
+                            text = chip,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

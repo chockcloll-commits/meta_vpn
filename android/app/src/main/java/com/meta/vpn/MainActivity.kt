@@ -34,10 +34,12 @@ import kotlinx.coroutines.launch
  * system bars are painted by MetaTheme instead.
  *
  * Splash: the launch theme (AppTheme.NoActionBarLaunch, mint) shows
- * until the Compose splash route takes over; the system splash is kept
- * on screen ~2 s so the launch never flashes white, then the NavHost
- * splash route runs startup and routes onward (~3 s total, same as
- * the old behaviour).
+ * until startup finishes (or a 5 s failsafe cap), then the NavHost
+ * splash route takes over while any remaining work runs. There is no
+ * fixed splash time any more: the old build held the system splash a
+ * fixed ~2 s on top of a ~1.2 s in-app floor and serial network calls,
+ * i.e. ~4–6 s of splash before the app was interactive (perf,
+ * 2026-12-09).
  */
 class MainActivity : ComponentActivity() {
 
@@ -77,11 +79,20 @@ class MainActivity : ComponentActivity() {
             val accent by appViewModel.accent.collectAsState()
             val customColor by appViewModel.customColor.collectAsState()
             val loggedIn by appViewModel.loggedIn.collectAsState()
+            val startupDone by appViewModel.startupDone.collectAsState()
 
-            // Release the system splash shortly after first composition;
-            // the NavHost splash route carries the branded splash after.
+            // Release the system splash as soon as startup finishes —
+            // it used to sit on screen a fixed 2 s on top of the
+            // ~1.2 s in-app splash floor and the serial network calls,
+            // so cold start was ~4–6 s of splash before anything was
+            // interactive (perf, 2026-12-09). The NavHost splash route
+            // carries the branded splash after this; the 5 s cap is a
+            // failsafe so a hung startup can never pin the splash.
+            LaunchedEffect(startupDone) {
+                if (startupDone) keepSplash = false
+            }
             LaunchedEffect(Unit) {
-                delay(SYSTEM_SPLASH_MS)
+                delay(SYSTEM_SPLASH_MAX_MS)
                 keepSplash = false
             }
 
@@ -117,6 +128,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val SYSTEM_SPLASH_MS = 2_000L
+        /** Failsafe cap for the system splash — never a fixed display time. */
+        private const val SYSTEM_SPLASH_MAX_MS = 5_000L
     }
 }

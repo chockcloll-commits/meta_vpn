@@ -50,16 +50,9 @@ data class SelectedServer(
 
 data class HomeUiState(
     val connection: HomeConnectionState = HomeConnectionState.DISCONNECTED,
-    /** Precomputed `HH:MM:SS` (Persian digits) — no formatting in composition. */
-    val timerText: String = formatTimer(0),
-    /** Precomputed chip text: live speed pair while connected, ping while disconnected, else null. */
-    val chipText: String? = null,
     val selectedServer: SelectedServer? = null,
     val serversLoading: Boolean = true,
     val adSlot: AdSlot? = null,
-    internal val pingByServer: Map<String, Long> = emptyMap(),
-    internal val downBytesPerSec: Long = 0,
-    internal val upBytesPerSec: Long = 0,
 )
 
 /**
@@ -97,6 +90,31 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
 
     private val _ui = MutableStateFlow(HomeUiState())
     val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
+
+    /**
+     * Hot 1 s state, split OUT of [ui] on purpose (perf, 2026-12-09):
+     * the bridge ticks every second while connected and the timer ticks
+     * every second, and every [ui] emission used to recompose the WHOLE
+     * Home screen (header, power button + rings, server card — 2–3
+     * full recompositions/sec while connected). These two flows are
+     * collected only by the pill / chip that render them, so a tick
+     * recomposes two Text nodes and nothing else. StateFlow dedupes
+     * equal values, so a tick whose formatted text did not change
+     * emits nothing at all.
+     */
+    /** Precomputed `HH:MM:SS` (Persian digits) — no formatting in composition. */
+    private val _timerText = MutableStateFlow(formatTimer(0))
+    val timerText: StateFlow<String> = _timerText.asStateFlow()
+
+    /** Precomputed chip text: live speed pair while connected, ping while disconnected, else null. */
+    private val _chipText = MutableStateFlow<String?>(null)
+    val chipText: StateFlow<String?> = _chipText.asStateFlow()
+
+    /** Last rates seen on the 1 s bridge tick (plain fields — never state). */
+    private var lastDownBytesPerSec: Long = 0
+    private var lastUpBytesPerSec: Long = 0
+    /** Measured ping per server id (ms) — plain map, never state. */
+    private val pingByServer = mutableMapOf<String, Long>()
 
     /** One toast at a time; the screen shows it for 2200 ms (SPEC §0). */
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -140,15 +158,19 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
      * methods and this stays idempotent for them.
      */
     private fun adoptBridgeState(status: TunnelBridge.VpnStatus, restored: Boolean) {
-        // Live speed (1 s tick) — precomputed strings, state update only.
+        // Live speed (1 s tick): update the chip ONLY when the raw
+        // rates changed, and never touch _ui — the tick must not
+        // recompose the whole Home screen. _chipText dedupes equal
+        // formatted strings, so a tick with unchanged display text
+        // emits nothing at all.
         if (status.isConnected) {
-            _ui.update {
-                it.copy(
-                    downBytesPerSec = status.downlinkRate,
-                    upBytesPerSec = status.uplinkRate,
-                )
+            if (status.downlinkRate != lastDownBytesPerSec ||
+                status.uplinkRate != lastUpBytesPerSec
+            ) {
+                lastDownBytesPerSec = status.downlinkRate
+                lastUpBytesPerSec = status.uplinkRate
+                refreshChipText()
             }
-            refreshChipText()
         }
         when {
             status.isConnected -> {
@@ -167,13 +189,11 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                     viewModelScope.launch { prefs.setWasConnected(false) }
                     stopTimer()
                     connectedSeconds = 0
+                    lastDownBytesPerSec = 0
+                    lastUpBytesPerSec = 0
+                    _timerText.value = formatTimer(0)
                     _ui.update {
-                        it.copy(
-                            connection = HomeConnectionState.DISCONNECTED,
-                            timerText = formatTimer(0),
-                            downBytesPerSec = 0,
-                            upBytesPerSec = 0,
-                        )
+                        it.copy(connection = HomeConnectionState.DISCONNECTED)
                     }
                     refreshChipText()
                     showToast(status.error?.takeIf { it.isNotBlank() } ?: "اتصال قطع شد")
@@ -184,12 +204,8 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
 
     private fun setConnected(restored: Boolean) {
         connectedSeconds = 0
-        _ui.update {
-            it.copy(
-                connection = HomeConnectionState.CONNECTED,
-                timerText = formatTimer(0),
-            )
-        }
+        _timerText.value = formatTimer(0)
+        _ui.update { it.copy(connection = HomeConnectionState.CONNECTED) }
         refreshChipText()
         startTimer()
         if (!restored) {
@@ -204,7 +220,9 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                 delay(1000)
                 if (_ui.value.connection != HomeConnectionState.CONNECTED) break
                 connectedSeconds += 1
-                _ui.update { it.copy(timerText = formatTimer(connectedSeconds)) }
+                // Timer-only flow: the tick recomposes the pill's Text,
+                // never the screen.
+                _timerText.value = formatTimer(connectedSeconds)
             }
         }
     }
@@ -219,12 +237,14 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
         val state = _ui.value
         val chip = when (state.connection) {
             HomeConnectionState.CONNECTED ->
-                formatSpeedPair(state.downBytesPerSec, state.upBytesPerSec)
+                formatSpeedPair(lastDownBytesPerSec, lastUpBytesPerSec)
             HomeConnectionState.DISCONNECTED ->
-                state.selectedServer?.let { state.pingByServer[it.id] }?.let(::formatPing)
+                state.selectedServer?.let { pingByServer[it.id] }?.let(::formatPing)
             HomeConnectionState.CONNECTING -> null
         }
-        if (chip != state.chipText) _ui.update { it.copy(chipText = chip) }
+        // StateFlow assignment dedupes equal strings — no emission
+        // when the displayed chip did not change.
+        _chipText.value = chip
     }
 
     // -- Power button / connect / disconnect --------------------------------
@@ -347,14 +367,10 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     private fun setDisconnectedUi() {
         stopTimer()
         connectedSeconds = 0
-        _ui.update {
-            it.copy(
-                connection = HomeConnectionState.DISCONNECTED,
-                timerText = formatTimer(0),
-                downBytesPerSec = 0,
-                upBytesPerSec = 0,
-            )
-        }
+        lastDownBytesPerSec = 0
+        lastUpBytesPerSec = 0
+        _timerText.value = formatTimer(0)
+        _ui.update { it.copy(connection = HomeConnectionState.DISCONNECTED) }
         refreshChipText()
     }
 
@@ -452,9 +468,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
                         return@launch
                     }
                 val result = bridge.ping(config)
-                _ui.update {
-                    it.copy(pingByServer = it.pingByServer + (serverId to result.ms))
-                }
+                pingByServer[serverId] = result.ms
                 refreshChipText()
             } catch (_: Exception) {
                 pingAt.remove(serverId)
