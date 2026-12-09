@@ -324,13 +324,13 @@ class MetaRepository(
             pushSettings(patch)
             prefs.setSettingsPending(null)
         } catch (_: Exception) {
-            val pending = firstOrNull(prefs.settingsPending) ?: "{}"
+            val pending = prefs.settingsPending.firstOrNull() ?: "{}"
             prefs.setSettingsPending(mergePendingJson(pending, patch))
         }
     }
 
     private suspend fun pushPendingSettings() {
-        val pending = firstOrNull(prefs.settingsPending) ?: return
+        val pending = prefs.settingsPending.firstOrNull() ?: return
         if (pending.isBlank() || pending == "{}") return
         try {
             val map = parseSimpleJsonObject(pending)

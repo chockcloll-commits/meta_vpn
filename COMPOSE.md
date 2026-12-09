@@ -114,6 +114,17 @@ Vazirmatn // FontFamily (variable font)
 - Shapes: cards 12dp, controls 10dp, chips pill. Typography:
   Vazirmatn with +12% line heights for Persian. Layout is always RTL.
 - System bars follow the theme (replaces `SystemBarsPlugin`).
+- Material3 1.3.0 (BOM 2024.09.0) has NO `primaryFixed` family on
+  `ColorScheme` — do NOT pass fixed colors to it (verified against
+  the 1.3.0 and 1.3.1 jars; they arrived in a later material3).
+  `AccentTokens` still carries the derived fixed values, so a future
+  material3 bump can wire them in; until then they are unused data.
+- Navigation 2.8.0: `findStartDestination` is a member extension
+  function on `NavGraph.Companion` — import it as
+  `androidx.navigation.NavGraph.Companion.findStartDestination` and
+  call it as `graph.findStartDestination()` (a function, not a
+  property; the old `androidx.navigation.findStartDestination`
+  import does not exist in 2.8.0).
 
 ## Nav routes (`ui/navigation/Routes.kt`)
 

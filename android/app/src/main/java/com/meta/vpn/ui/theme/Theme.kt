@@ -172,7 +172,7 @@ fun adjustForContrast(fg: Color, bg: Color, min: Double, toward: Color): Color {
 // ---------------------------------------------------------------------------
 
 /** The accent-controlled subset of a scheme (what the CSS blocks override). */
-private data class AccentTokens(
+data class AccentTokens(
     val primary: Color,
     val primaryContainer: Color,
     val onPrimaryContainer: Color,
@@ -246,18 +246,6 @@ private fun mintLightScheme(): ColorScheme = lightColorScheme(
     surfaceContainer = "#E4F1EA".toMetaColor(),
     surfaceContainerHigh = "#DFEBE5".toMetaColor(),
     surfaceContainerHighest = "#D9E5DF".toMetaColor(),
-    primaryFixed = "#75FAC4".toMetaColor(),
-    primaryFixedDim = "#56DDA9".toMetaColor(),
-    onPrimaryFixed = "#002115".toMetaColor(),
-    onPrimaryFixedVariant = "#005139".toMetaColor(),
-    secondaryFixed = "#82F8CE".toMetaColor(),
-    secondaryFixedDim = "#64DBB3".toMetaColor(),
-    onSecondaryFixed = "#002117".toMetaColor(),
-    onSecondaryFixedVariant = "#00513D".toMetaColor(),
-    tertiaryFixed = "#FFDEAE".toMetaColor(),
-    tertiaryFixedDim = "#FDBA45".toMetaColor(),
-    onTertiaryFixed = "#281900".toMetaColor(),
-    onTertiaryFixedVariant = "#604100".toMetaColor(),
 )
 
 private fun mintDarkScheme(): ColorScheme = darkColorScheme(
@@ -296,20 +284,6 @@ private fun mintDarkScheme(): ColorScheme = darkColorScheme(
     surfaceContainer = "#1D2F2A".toMetaColor(),
     surfaceContainerHigh = "#223731".toMetaColor(),
     surfaceContainerHighest = "#28382F".toMetaColor(),
-    // Fixed colors stay the light values in dark mode (same as the web
-    // tokens, which define no dark fixed overrides for mint).
-    primaryFixed = "#75FAC4".toMetaColor(),
-    primaryFixedDim = "#56DDA9".toMetaColor(),
-    onPrimaryFixed = "#002115".toMetaColor(),
-    onPrimaryFixedVariant = "#005139".toMetaColor(),
-    secondaryFixed = "#82F8CE".toMetaColor(),
-    secondaryFixedDim = "#64DBB3".toMetaColor(),
-    onSecondaryFixed = "#002117".toMetaColor(),
-    onSecondaryFixedVariant = "#00513D".toMetaColor(),
-    tertiaryFixed = "#FFDEAE".toMetaColor(),
-    tertiaryFixedDim = "#FDBA45".toMetaColor(),
-    onTertiaryFixed = "#281900".toMetaColor(),
-    onTertiaryFixedVariant = "#604100".toMetaColor(),
 )
 
 // Preset palettes, copied from the :root[data-accent] / .dark blocks in
@@ -531,9 +505,6 @@ fun metaColorScheme(accent: AccentKey, customHex: String, dark: Boolean): ColorS
         onSecondaryContainer = tokens.onSecondaryContainer,
         surfaceTint = tokens.surfaceTint,
         inversePrimary = tokens.inversePrimary,
-        primaryFixed = tokens.primaryFixed,
-        primaryFixedDim = tokens.primaryFixedDim,
-        onPrimaryFixedVariant = tokens.onPrimaryFixedVariant,
         background = surfaces.getValue("background"),
         surface = surfaces.getValue("surface"),
         surfaceDim = surfaces.getValue("surfaceDim"),

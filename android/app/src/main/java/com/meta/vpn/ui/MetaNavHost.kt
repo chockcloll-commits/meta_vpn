@@ -24,7 +24,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.findStartDestination
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.screens.ColorPickerPlaceholder
@@ -84,7 +84,7 @@ fun MetaNavHost(
                             selected = selected,
                             onClick = {
                                 navController.navigate(item.route) {
-                                    popUpTo(navController.graph.findStartDestination.id) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
                                         saveState = true
                                     }
                                     launchSingleTop = true

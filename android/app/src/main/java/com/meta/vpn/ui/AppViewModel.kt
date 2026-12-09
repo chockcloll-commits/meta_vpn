@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonElement
 import com.meta.vpn.BuildConfig
-import com.meta.vpn.data.AuthUser
+import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.TunnelToggles
 import com.meta.vpn.data.api.SplashSetting
