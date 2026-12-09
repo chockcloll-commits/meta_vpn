@@ -175,13 +175,17 @@ fun LoginScreen(
                             keyboardType = KeyboardType.Text,
                             imeAction = ImeAction.Next,
                         ),
-                        // www: 48dp tall, 12dp radius, white (light) /
-                        // faint-white (dark) fill, hairline border.
+                        // Visual gate 2026-12-09: NO fixed height here.
+                        // A 48dp M3 OutlinedTextField clips its text
+                        // horizontally in RTL («نام کاربری» → «نام کارب…»;
+                        // probe login-field-probe.png: 48dp clips, 56dp
+                        // renders whole — same as the change-password
+                        // fields, which never set a height). M3 default
+                        // 56dp, 12dp radius, white (light) / faint-white
+                        // (dark) fill, hairline border.
                         shape = RoundedCornerShape(12.dp),
                         colors = loginFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
@@ -226,9 +230,9 @@ fun LoginScreen(
                         ),
                         shape = RoundedCornerShape(12.dp),
                         colors = loginFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
+                        // No fixed height — see the username field above
+                        // (48dp clips RTL text in M3 fields).
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(

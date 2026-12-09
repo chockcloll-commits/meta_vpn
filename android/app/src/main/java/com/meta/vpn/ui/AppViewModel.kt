@@ -126,8 +126,14 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
             }
             val splash = async { refreshSplash(force = true) }
             val user = session.await()
-            _profile.value = user
-            _loggedIn.value = user != null
+            // Screenshot seam: a test-installed session survives
+            // startup (see setScreenshotSession) — without this,
+            // a test that seeds via onLogin() gets its session
+            // wiped here when the (unreachable) restore returns null.
+            if (!screenshotSessionLocked) {
+                _profile.value = user
+                _loggedIn.value = user != null
+            }
             splash.await()
         }
         // 3. Logged-in follow-ups, concurrently (each best-effort).
@@ -218,6 +224,23 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     @androidx.annotation.VisibleForTesting
     fun setTestUnreadCount(count: Int) {
         _unreadCount.value = count
+    }
+
+    // Screenshot-test seam (visual gate 2026-12-09): install a
+    // logged-in session that startup() must not clobber. In Robolectric
+    // the panel is unreachable and startup()'s splash fetch hangs, so a
+    // test that seeds via onLogin() before startup settles gets its
+    // session wiped when startup() assigns `_profile = null` /
+    // `_loggedIn = false`. With the lock set, startup() leaves the
+    // seeded session alone. Never called in production.
+    @androidx.annotation.VisibleForTesting
+    private var screenshotSessionLocked = false
+
+    @androidx.annotation.VisibleForTesting
+    fun setScreenshotSession(profile: AuthUser?) {
+        screenshotSessionLocked = true
+        _profile.value = profile
+        _loggedIn.value = true
     }
 
     fun setThemeMode(mode: ThemeMode) {

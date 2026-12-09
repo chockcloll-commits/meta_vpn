@@ -2,6 +2,8 @@ package com.meta.vpn
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.AppViewModel

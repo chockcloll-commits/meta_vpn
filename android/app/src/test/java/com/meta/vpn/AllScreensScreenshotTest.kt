@@ -6,6 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonPrimitive
@@ -317,6 +322,37 @@ class AllScreensScreenshotTest {
     }
 
     @Test
+    fun home_empty_light() {
+        // Honest empty state (no servers at all): the plain Home
+        // tests cannot show it — the panel fetch hangs in Robolectric
+        // on this VM, so they capture the loading spinner instead.
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = null,
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            chip = null,
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                )
+            }
+        }
+        capture("home-empty-light")
+    }
+
+    @Test
     fun home_disconnected_server_light() {
         val c = container()
         val vm = HomeViewModel(c)
@@ -539,7 +575,7 @@ class AllScreensScreenshotTest {
     fun settings_loggedin_light() {
         val c = container()
         val appViewModel = AppViewModel(c)
-        appViewModel.onLogin(meteredProfile())
+        appViewModel.setScreenshotSession(meteredProfile())
         appViewModel.setTestUnreadCount(3)
         val vm = SettingsViewModel(c, appViewModel)
         composeRule.setContent {
@@ -549,6 +585,16 @@ class AllScreensScreenshotTest {
             }
         }
         capture("settings-loggedin-light")
+        // The inbox row («پیام‌های روز» + unread badge «۳») lives in
+        // section 4, below the fold — swipe up first: a LazyColumn
+        // only composes visible items, so performScrollTo() on the
+        // not-yet-composed row throws "could not find any node".
+        repeat(3) {
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.mainClock.advanceTimeBy(500)
+        }
+        composeRule.onNodeWithText("پیام‌های روز").performScrollTo()
+        capture("settings-loggedin-bottom-light")
     }
 
     @Test
@@ -622,7 +668,7 @@ class AllScreensScreenshotTest {
         val c = container()
         runBlocking { c.preferencesStore.setIdentity("app_test") }
         val appViewModel = AppViewModel(c)
-        appViewModel.onLogin(meteredProfile())
+        appViewModel.setScreenshotSession(meteredProfile())
         val vm = ProfileViewModel(c, appViewModel)
         composeRule.setContent {
             val navController = rememberNavController()
@@ -638,7 +684,7 @@ class AllScreensScreenshotTest {
         val c = container()
         runBlocking { c.preferencesStore.setIdentity("app_test") }
         val appViewModel = AppViewModel(c)
-        appViewModel.onLogin(unlimitedProfile())
+        appViewModel.setScreenshotSession(unlimitedProfile())
         val vm = ProfileViewModel(c, appViewModel)
         composeRule.setContent {
             val navController = rememberNavController()
@@ -993,23 +1039,30 @@ class AllScreensScreenshotTest {
                 MetaNavHost(appViewModel = appViewModel, container = c, navController = nc)
             }
         }
-        // Startup runs parallel network calls that all fail offline;
-        // wait for it to settle (splash routing runs on this flip).
+        // Do NOT wait for startupDone: AppViewModel.startup() awaits
+        // the panel splash fetch, which hangs in Robolectric on this
+        // VM (direct egress is blackholed; DNS/connect never settles
+        // inside the 60 s wait — the same reason the plain Home shots
+        // capture the loading state). The splash LaunchedEffect waits
+        // on the same flag, so it can never override our navigation
+        // during this test; navigating directly is the honest shot.
         composeRule.waitUntil(timeoutMillis = 10_000) { navController != null }
-        composeRule.waitUntil(timeoutMillis = 60_000) { appViewModel.startupDone.value }
         val nc = navController ?: error("no navController")
-        // The splash routes a logged-out user to TOUR/LOGIN; force HOME.
-        // The splash LaunchedEffect fires once, so a second navigate
-        // after it settles sticks.
+        // Force HOME (the splash would route a logged-out user to
+        // TOUR/LOGIN once startup finishes on a real device).
+        // Advance the COMPOSE clock (not Thread.sleep): the NavHost
+        // enter/exit fade runs on the test clock, so wall-clock sleeps
+        // leave the transition stuck at its start and the capture
+        // shows the splash cross-fading over the destination.
         composeRule.runOnUiThread { nc.navigate(Routes.HOME) }
-        Thread.sleep(2_000)
+        composeRule.mainClock.advanceTimeBy(2_000)
         composeRule.runOnUiThread {
             if (nc.currentDestination?.route != Routes.HOME) nc.navigate(Routes.HOME)
         }
-        Thread.sleep(1_500)
+        composeRule.mainClock.advanceTimeBy(1_500)
         capture("navhost-home-light", waitIdle = false)
         composeRule.runOnUiThread { nc.navigate(Routes.SETTINGS) }
-        Thread.sleep(1_500)
+        composeRule.mainClock.advanceTimeBy(2_000)
         capture("navhost-settings-light", waitIdle = false)
     }
 }

@@ -241,7 +241,12 @@ fun ProfileScreen(
                                     text = planText(profile, loggedIn),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    // Visual gate 2026-12-09: maxLines=1
+                                    // clipped the plan to «…۷ روز ما…» —
+                                    // the full «ماهانه — ۱۲.۵ گیگابایت،
+                                    // ۷ روز مانده» never fit beside the
+                                    // button. Wrap to 2 lines instead.
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )

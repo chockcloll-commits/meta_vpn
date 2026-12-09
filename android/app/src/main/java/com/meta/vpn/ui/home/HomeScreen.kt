@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -824,8 +825,12 @@ private fun SelectedServerSection(
                 // while disconnected — never a fake number. www style:
                 // primary-tinted bg + border, speed icon, 12sp semibold
                 // primary text.
-                if (chip != null) {
-                    val isSpeed = chip.contains("B/s")
+                // `chip` is a delegated property (collectAsState) so it
+                // cannot be smart-cast after the null check — capture it
+                // in a local val first (perf merge 3e56d26 broke this).
+                val chipValue = chip
+                if (chipValue != null) {
+                    val isSpeed = chipValue.contains("B/s")
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(8.dp),
@@ -849,7 +854,7 @@ private fun SelectedServerSection(
                                 Spacer(Modifier.size(6.dp))
                             }
                             Text(
-                                text = chip,
+                                text = chipValue,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
