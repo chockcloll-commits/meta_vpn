@@ -99,9 +99,12 @@ jobs:
           GOTOOLCHAIN: local
           CGO_ENABLED: "1"
         run: |
-          # gomobile is a tool dependency in go.mod (golang.org/x/mobile),
-          # so `go run` resolves it from the module — no `go install`
-          # of a pinned gomobile version is needed.
+          # gomobile + gobind are tool dependencies in go.mod
+          # (golang.org/x/mobile). Install BOTH binaries: `gomobile
+          # bind` execs `gobind` from PATH (bind.go LookPath) and fails
+          # with "gobind was not found" if only `go run gomobile` is
+          # used — `go run` never puts gobind on PATH. `go install`
+          # with no @version uses the go.mod pins.
           # -target android/arm,android/arm64: arm64-v8a + armeabi-v7a
           # only — every real phone; x86/x86_64 (emulator/PC) are not
           # shipped. ONE universal APK, no ABI splits.
@@ -113,8 +116,10 @@ jobs:
           # the 16 KB alignment gate (target SDK 35 / Android 15
           # requires >= 16 KB on every LOAD segment). This forces 16 KB
           # on both shipped ABIs.
-          go run golang.org/x/mobile/cmd/gomobile init
-          go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+          go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          gomobile bind -target android/arm,android/arm64 -androidapi 23 \
             -javapkg com.meta.vpn.xray -libname xray \
             -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
             -o "$GITHUB_WORKSPACE/xray.aar" \

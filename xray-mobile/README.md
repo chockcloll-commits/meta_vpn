@@ -36,12 +36,17 @@ carry the Xray-core attribution.
 
 ## Build (CI)
 
-`golang.org/x/mobile` is a tool dependency of this module, so CI
-runs gomobile without installing it separately:
+`golang.org/x/mobile` is a tool dependency of this module. CI
+installs both tools first — `gomobile bind` execs `gobind` from PATH
+and fails with "gobind was not found" if only `go run gomobile` is
+used:
 
 ```
 cd xray-mobile
-go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+export PATH="$PATH:$(go env GOPATH)/bin"
+gomobile init
+gomobile bind -target android/arm,android/arm64 -androidapi 23 \
   -javapkg com.meta.vpn.xray -libname xray \
   -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
   -o xray.aar metavpn/xraymobile
