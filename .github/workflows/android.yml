@@ -359,10 +359,21 @@ jobs:
         # apksigner verify exits non-zero on an unsigned APK — that is the
         # expected outcome here. A signed APK at this point would mean the
         # build picked up a keystore from somewhere, which must fail loudly.
+        # NOTE: Gradle names an UNSIGNED release output
+        # app-release-unsigned.apk (app-release.apk is the signed name),
+        # so check that file — and check it EXISTS first: apksigner also
+        # fails on a missing file, which previously made this step pass
+        # while the upload step then failed with "no files found" (run #22).
         if: ${{ inputs.build_release }}
         run: |
+          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: unsigned release APK not found at $APK"
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          if "$APKSIGNER" verify android/app/build/outputs/apk/release/app-release.apk 2>/dev/null; then
+          if "$APKSIGNER" verify "$APK" 2>/dev/null; then
             echo "ERROR: release APK is signed — this build must stay unsigned (signed locally afterwards)."
             exit 1
           fi
@@ -373,7 +384,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: meta-vpn-release-apk-unsigned
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
       - name: Notify Telegram (build result + APK)
@@ -397,7 +408,7 @@ jobs:
           STATUS="${{ job.status }}"
           if [ "${{ inputs.build_release }}" = "true" ]; then
             KIND="release (unsigned)"
-            APK="android/app/build/outputs/apk/release/app-release.apk"
+            APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
           else
             KIND="debug"
             APK="android/app/build/outputs/apk/debug/app-debug.apk"
