@@ -69,6 +69,9 @@ const MOCK_NOTIFICATIONS = [{
   type: 'info', created_at: '2026-12-08 12:00:00', read: false,
 }];
 const MOCK_SPLASH = { min_version_code: '1', force_update_version_code: '1', last_version_code: '1', link_update_app: '' };
+/* 2026-12-09 — house ad slots (dialog/banner/ads batch). Stateful like
+   MOCK_NOTIFICATIONS; null = hidden. Sections reset it first. */
+const MOCK_ADS = { home: null, servers: null };
 function mockFetch(url, opts = {}) {
   const method = (opts.method || 'GET').toUpperCase();
   const u = String(url);
@@ -145,6 +148,15 @@ function mockFetch(url, opts = {}) {
   if (path === '/api/v2/splash' && method === 'GET') {
     return Promise.resolve(resp(200, { status: 200, setting: { ...MOCK_SPLASH } }));
   }
+  if (path === '/api/v2/ads' && method === 'GET') {
+    mockFetch.adsCalls.push(1);
+    return Promise.resolve(resp(200, {
+      slots: {
+        home: MOCK_ADS.home ? { ...MOCK_ADS.home } : null,
+        servers: MOCK_ADS.servers ? { ...MOCK_ADS.servers } : null,
+      },
+    }));
+  }
   if (path === '/api/v2/fcm-token' && method === 'POST') {
     mockFetch.fcmPosts.push(body);
     return Promise.resolve(resp(200, { ok: true }));
@@ -181,6 +193,7 @@ function mockFetch(url, opts = {}) {
 mockFetch.settingsPosts = [];
 mockFetch.readPosts = [];
 mockFetch.fcmPosts = [];
+mockFetch.adsCalls = [];
 mockFetch.changePasswordPosts = [];
 /* Suggested-server variant of the mock list: Amsterdam is the panel's
    suggestion (flag), Frankfurt is not. Section 27 switches the /servers
@@ -1478,6 +1491,237 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ![...docS2.querySelectorAll('#country-list [data-server]')].some((r) => r.textContent.includes('ms') || r.textContent.includes('میلی‌ثانیه')));
   check('ping removal: pinned header shows the REAL count (۱ نود)',
     docS2.getElementById('pinned-count').textContent.includes('۱ نود'));
+
+  // 29. Dialog / banner notifications + house ads (2026-12-09).
+  // Two unread dialogs (newest first), one unread banner, one info item.
+  const SAVED_NOTIFICATIONS = MOCK_NOTIFICATIONS.map((n) => ({ ...n }));
+  MOCK_NOTIFICATIONS.length = 0;
+  MOCK_NOTIFICATIONS.push(
+    { id: 4, title: 'دیالوگ تازه', body: 'متن دیالوگ تازه', type: 'info', kind: 'dialog', button_text: 'فهمیدم', button_action: 'dismiss', action_url: '', action_label: '', created_at: '2026-12-09 05:00:00', read: false },
+    { id: 3, title: 'دیالوگ لینک‌دار', body: 'متن دیالوگ لینک‌دار', type: 'info', kind: 'dialog', button_text: 'مشاهده', button_action: 'link', action_url: 'https://example.com/offer', action_label: '', created_at: '2026-12-09 04:00:00', read: false },
+    { id: 2, title: 'بنر خانه', body: 'متن بنر خانه', type: 'info', kind: 'banner', button_text: '', button_action: 'dismiss', action_url: 'https://example.com/banner', action_label: 'مشاهده بنر', created_at: '2026-12-09 03:00:00', read: false },
+    { id: 1, title: 'پیام ساده', body: 'متن پیام ساده', type: 'info', kind: 'info', button_text: '', button_action: 'dismiss', action_url: '', action_label: '', created_at: '2026-12-08 12:00:00', read: false },
+  );
+  mockFetch.readPosts.length = 0;
+  mockFetch.adsCalls.length = 0;
+  MOCK_ADS.home = { enabled: true, title: 'آگهی خانه', text: 'متن آگهی خانه', image: '', link: 'https://example.com/ad-home' };
+  MOCK_ADS.servers = { enabled: true, title: 'آگهی سرورها', text: 'متن آگهی سرورها', image: 'https://example.com/broken.png', link: 'https://example.com/ad-servers' };
+  const dom29 = freshDom();
+  const win29 = dom29.window; const doc29 = win29.document;
+  const opened29 = [];
+  win29.open = (url) => { opened29.push(url); return null; };
+  await sleep(200);
+  check('dialog: newest unread dialog auto-shows on login/sync',
+    !doc29.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29.getElementById('dialog-message-title').textContent === 'دیالوگ تازه');
+  check('dialog: action button shows the panel button_text',
+    doc29.getElementById('dialog-message-action').textContent === 'فهمیدم');
+  check('banner: newest unread banner shows on Home',
+    !doc29.getElementById('home-banner').classList.contains('hidden')
+    && doc29.getElementById('home-banner-title').textContent === 'بنر خانه'
+    && doc29.getElementById('home-banner-action').textContent === 'مشاهده بنر');
+  check('ads: home slot renders when set (GET /api/v2/ads called on login)',
+    mockFetch.adsCalls.length > 0
+    && !doc29.getElementById('ad-slot-home').classList.contains('hidden')
+    && doc29.getElementById('ad-slot-home').textContent.includes('آگهی خانه'));
+  check('ads: servers slot renders when set',
+    !doc29.getElementById('ad-slot-servers').classList.contains('hidden')
+    && doc29.getElementById('ad-slot-servers').textContent.includes('آگهی سرورها'));
+  // Banner tap opens the link WITHOUT marking read; dismiss marks read.
+  doc29.getElementById('home-banner-body').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  check('banner: tapping the body opens action_url',
+    opened29.includes('https://example.com/banner'));
+  check('banner: tapping the body does NOT mark it read',
+    !mockFetch.readPosts.includes(2));
+  doc29.getElementById('home-banner-dismiss').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('banner: dismiss marks it read server-side',
+    mockFetch.readPosts.includes(2));
+  check('banner: dismiss hides it (no unread banner left)',
+    doc29.getElementById('home-banner').classList.contains('hidden'));
+  // Dismissing the first dialog shows the next queued one; its link
+  // action opens the URL and marks it read.
+  doc29.getElementById('dialog-message-dismiss').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('dialog: dismiss marks it read server-side',
+    mockFetch.readPosts.includes(4));
+  check('dialog: the next queued dialog shows after dismiss (one at a time)',
+    !doc29.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29.getElementById('dialog-message-title').textContent === 'دیالوگ لینک‌دار');
+  doc29.getElementById('dialog-message-action').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('dialog: link action opens action_url',
+    opened29.includes('https://example.com/offer'));
+  check('dialog: link action marks it read and closes',
+    mockFetch.readPosts.includes(3)
+    && doc29.getElementById('dialog-message-screen').classList.contains('hidden'));
+  // Inbox: kind badges + action labels; tapping a banner item shows it
+  // on Home; tapping a dialog item re-opens it.
+  doc29.getElementById('messages-row-btn').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(150);
+  const inbox29 = doc29.getElementById('messages-list').textContent;
+  check('inbox: kind badges render per item (پیام / دیالوگ / بنر)',
+    inbox29.includes('دیالوگ') && inbox29.includes('بنر') && inbox29.includes('پیام'));
+  check('inbox: dialog button text + banner action label render',
+    inbox29.includes('فهمیدم') && inbox29.includes('مشاهده بنر'));
+  doc29.querySelector('[data-notification-id="2"]').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('inbox: tapping a banner item shows it on Home',
+    doc29.getElementById('screen-home').classList.contains('active')
+    && !doc29.getElementById('home-banner').classList.contains('hidden')
+    && doc29.getElementById('home-banner-title').textContent === 'بنر خانه');
+  doc29.getElementById('home-banner-dismiss').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  doc29.getElementById('messages-row-btn').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(150);
+  doc29.querySelector('[data-notification-id="4"]').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('inbox: tapping a dialog item re-opens that dialog',
+    !doc29.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29.getElementById('dialog-message-title').textContent === 'دیالوگ تازه');
+  doc29.getElementById('dialog-message-dismiss').dispatchEvent(new win29.Event('click', { bubbles: true }));
+  await sleep(100);
+  // Ads: null slots stay hidden with zero height; a broken image hides
+  // itself but keeps the text; tapping an ad opens its link.
+  MOCK_ADS.home = null;
+  MOCK_ADS.servers = null;
+  const dom29b = freshDom();
+  const win29b = dom29b.window; const doc29b = win29b.document;
+  await sleep(200);
+  check('ads: null slots stay hidden (no empty box)',
+    doc29b.getElementById('ad-slot-home').classList.contains('hidden')
+    && doc29b.getElementById('ad-slot-home').innerHTML === ''
+    && doc29b.getElementById('ad-slot-servers').classList.contains('hidden')
+    && doc29b.getElementById('ad-slot-servers').innerHTML === '');
+  MOCK_ADS.home = { enabled: true, title: 'آگهی خانه', text: 'متن آگهی خانه', image: '', link: 'https://example.com/ad-home' };
+  MOCK_ADS.servers = { enabled: true, title: 'آگهی سرورها', text: 'متن آگهی سرورها', image: 'https://example.com/broken.png', link: 'https://example.com/ad-servers' };
+  const dom29c = freshDom();
+  const win29c = dom29c.window; const doc29c = win29c.document;
+  const opened29c = [];
+  win29c.open = (url) => { opened29c.push(url); return null; };
+  await sleep(200);
+  const adImg = doc29c.querySelector('#ad-slot-servers img');
+  check('ads: image renders when the slot has one', adImg !== null);
+  adImg.dispatchEvent(new win29c.Event('error'));
+  check('ads: broken image hides itself, text stays',
+    adImg.style.display === 'none'
+    && doc29c.getElementById('ad-slot-servers').textContent.includes('آگهی سرورها'));
+  doc29c.querySelector('#ad-slot-home [data-ad-link]').dispatchEvent(new win29c.Event('click', { bubbles: true }));
+  check('ads: tapping an ad opens its link',
+    opened29c.includes('https://example.com/ad-home'));
+  // Entering the Servers screen refreshes the ad slots.
+  const adsBefore = mockFetch.adsCalls.length;
+  doc29c.querySelector('[data-nav="servers"]').dispatchEvent(new win29c.Event('click', { bubbles: true, cancelable: true }));
+  await sleep(100);
+  check('ads: entering Servers refreshes GET /api/v2/ads',
+    mockFetch.adsCalls.length > adsBefore);
+  // Dialog with an «update» action and NO panel link shows the reseller
+  // note (like the forced-update screen) instead of a dead button.
+  MOCK_NOTIFICATIONS.length = 0;
+  MOCK_NOTIFICATIONS.push(
+    { id: 5, title: 'آپدیت جدید', body: 'نسخهٔ جدید منتشر شد', type: 'info', kind: 'dialog', button_text: 'به‌روزرسانی', button_action: 'update', action_url: '', action_label: '', created_at: '2026-12-09 05:30:00', read: false },
+  );
+  mockFetch.readPosts.length = 0;
+  Object.assign(MOCK_SPLASH, { link_update_app: '' });
+  const dom29d = freshDom();
+  const win29d = dom29d.window; const doc29d = win29d.document;
+  await sleep(200);
+  check('dialog: update action auto-shows like any dialog',
+    !doc29d.getElementById('dialog-message-screen').classList.contains('hidden'));
+  doc29d.getElementById('dialog-message-action').dispatchEvent(new win29d.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('dialog: update with no panel link shows the reseller note (no dead button)',
+    !doc29d.getElementById('dialog-message-reseller-note').classList.contains('hidden')
+    && doc29d.getElementById('dialog-message-action').classList.contains('hidden')
+    && !doc29d.getElementById('dialog-message-screen').classList.contains('hidden'));
+  // ...and with a panel link, the same action opens it and marks read.
+  Object.assign(MOCK_SPLASH, { link_update_app: 'https://example.com/meta.apk' });
+  const dom29e = freshDom();
+  const win29e = dom29e.window; const doc29e = win29e.document;
+  const opened29e = [];
+  win29e.open = (url) => { opened29e.push(url); return null; };
+  await sleep(200);
+  doc29e.getElementById('dialog-message-action').dispatchEvent(new win29e.Event('click', { bubbles: true }));
+  await sleep(100);
+  check('dialog: update with a panel link opens it and marks read',
+    opened29e.includes('https://example.com/meta.apk')
+    && mockFetch.readPosts.includes(5)
+    && doc29e.getElementById('dialog-message-screen').classList.contains('hidden'));
+  Object.assign(MOCK_SPLASH, { link_update_app: '' });
+  // FCM hooks: a received push refreshes the inbox AND shows the pending
+  // dialog; a performed (tapped) push does the same.
+  MOCK_NOTIFICATIONS.length = 0;
+  MOCK_NOTIFICATIONS.push(
+    { id: 6, title: 'دیالوگ پوش', body: 'رسیده با پوش', type: 'info', kind: 'dialog', button_text: 'باشه', button_action: 'dismiss', action_url: '', action_label: '', created_at: '2026-12-09 05:40:00', read: false },
+  );
+  mockFetch.readPosts.length = 0;
+  const fcm29Listeners = {};
+  const dom29f = new JSDOM(html, {
+    url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+    runScripts: 'dangerously',
+    beforeParse(w) {
+      w.tailwind = { config: {} };
+      w.fetch = mockFetch;
+      w.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: {
+          MetaVpn: {
+            connect: async () => ({ state: 'connected' }),
+            disconnect: async () => ({ state: 'disconnected' }),
+            getStatus: async () => ({ state: 'disconnected', uplinkTotal: 0, downlinkTotal: 0, uplinkRate: 0, downlinkRate: 0, error: null, remainingGb: null }),
+            setOptions: async () => ({}),
+            addListener: () => ({ remove: () => {} }),
+          },
+          PushNotifications: {
+            requestPermissions: async () => ({ receive: 'granted' }),
+            register: async () => {},
+            addListener: (event, cb) => { fcm29Listeners[event] = cb; return { remove: () => {} }; },
+          },
+        },
+      };
+    },
+  });
+  const win29f = dom29f.window; const doc29f = win29f.document;
+  vm.runInContext(appJs, dom29f.getInternalVMContext());
+  win29f.localStorage.setItem('meta-vpn-token', 'mock-token');
+  win29f.localStorage.setItem('meta-vpn-identity', 'app_test');
+  doc29f.dispatchEvent(new win29f.Event('DOMContentLoaded'));
+  await sleep(200);
+  check('FCM: pushNotificationReceived listener is subscribed',
+    typeof fcm29Listeners.pushNotificationReceived === 'function');
+  check('FCM: pushNotificationActionPerformed listener is subscribed',
+    typeof fcm29Listeners.pushNotificationActionPerformed === 'function');
+  // The login-time dialog (id 6) auto-showed on the restored session;
+  // dismiss it first so the push path is tested one-at-a-time.
+  check('FCM: login-time dialog auto-shows on the restored session',
+    !doc29f.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29f.getElementById('dialog-message-title').textContent === 'دیالوگ پوش');
+  doc29f.getElementById('dialog-message-dismiss').dispatchEvent(new win29f.Event('click', { bubbles: true }));
+  await sleep(100);
+  // A dialog that arrived AFTER login must appear when the push lands.
+  MOCK_NOTIFICATIONS.push(
+    { id: 7, title: 'دیالوگ پوش دوم', body: 'رسیده بعد از لاگین', type: 'info', kind: 'dialog', button_text: 'باشه', button_action: 'dismiss', action_url: '', action_label: '', created_at: '2026-12-09 05:41:00', read: false },
+  );
+  fcm29Listeners.pushNotificationReceived({});
+  await sleep(150);
+  check('FCM: received push refreshes the inbox and shows the pending dialog',
+    !doc29f.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29f.getElementById('dialog-message-title').textContent === 'دیالوگ پوش دوم');
+  doc29f.getElementById('dialog-message-dismiss').dispatchEvent(new win29f.Event('click', { bubbles: true }));
+  await sleep(100);
+  MOCK_NOTIFICATIONS.push(
+    { id: 8, title: 'دیالوگ پوش سوم', body: 'رسیده با تپ روی پوش', type: 'info', kind: 'dialog', button_text: 'باشه', button_action: 'dismiss', action_url: '', action_label: '', created_at: '2026-12-09 05:42:00', read: false },
+  );
+  fcm29Listeners.pushNotificationActionPerformed({});
+  await sleep(150);
+  check('FCM: performed (tapped) push refreshes the inbox and shows the next pending dialog',
+    !doc29f.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc29f.getElementById('dialog-message-title').textContent === 'دیالوگ پوش سوم');
+  // Restore the shared mocks for anything after this section.
+  MOCK_NOTIFICATIONS.length = 0;
+  SAVED_NOTIFICATIONS.forEach((n) => MOCK_NOTIFICATIONS.push({ ...n }));
+  MOCK_ADS.home = null;
+  MOCK_ADS.servers = null;
 
   mockFetch.connectInfo = null;
 

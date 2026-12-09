@@ -230,6 +230,13 @@ async function apiFetchNotifications() {
 async function apiMarkNotificationRead(id) {
   return api.request(`/api/v2/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
 }
+/* House ad slots — GET /api/v2/ads → { slots: { home: {...}|null,
+   servers: {...}|null } }. A slot is { enabled, title, text, image,
+   link } or null (disabled/empty → hidden, never an empty box). */
+async function apiFetchAds() {
+  const data = await api.request('/api/v2/ads', { method: 'GET' });
+  return (data && data.slots) || {};
+}
 async function apiPostFcmToken(token) {
   return api.request('/api/v2/fcm-token', {
     method: 'POST',
@@ -382,10 +389,16 @@ const FcmPush = {
         p.addListener('registration', (tok) => { if (tok && tok.value) this._sendToken(tok.value); });
         p.addListener('registrationError', () => { this.status = 'failed'; });
         p.addListener('pushNotificationReceived', () => {
+          // A received push refreshes the inbox — and refreshNotifications
+          // now also shows a pending dialog / home banner, so a pushed
+          // dialog or banner appears without reopening the app.
           refreshNotifications().catch(() => { /* inbox stays as-is */ });
           checkForcedUpdate(true).catch(() => { /* no update pending */ });
         });
         p.addListener('pushNotificationActionPerformed', () => {
+          // Tapping a push: refresh the inbox (which shows any pending
+          // dialog / banner) and re-check /splash (forced update).
+          refreshNotifications().catch(() => { /* inbox stays as-is */ });
           checkForcedUpdate(true).catch(() => { /* no update pending */ });
         });
       }
@@ -703,6 +716,9 @@ const state = {
   suggestedServerId: '',     // panel's suggested server (flag or splash id)
   notifications: [],        // real notifications from GET /api/v2/notifications
   unreadCount: 0,           // server-side unread count (badge source)
+  ads: { home: null, servers: null }, // house ad slots from GET /api/v2/ads
+  bannerOverrideId: null,   // banner id pinned by an inbox tap (shown even if read)
+  homeBannerId: null,       // banner id currently rendered on Home, or null
   lastConfig: null,          // encrypted config from /connect (handed to the native tunnel)
   liveSpeed: { down: 0, up: 0 }, // bytes/s from the native tunnel status stream
   connectedSeconds: 0,
@@ -1205,6 +1221,12 @@ function showScreen(name) {
   const active = document.querySelector('.screen.active');
   if (active) active.scrollTop = 0;
   window.scrollTo(0, 0);
+  // House ads refresh when entering Home / Servers (server-driven slots,
+  // hidden when empty); the home banner re-renders on entering Home.
+  if (name === 'home' || name === 'servers') {
+    refreshAds().catch(() => { /* ads stay as-is */ });
+    if (name === 'home') renderHomeBanner();
+  }
 }
 
 /* ---------- first-run guided tour (WISH 30) ---------- */
@@ -1743,6 +1765,7 @@ async function loginSuccess(identity, profile) {
   // Refresh live data now that we have a token.
   refreshServers().then(() => maybeAutoConnect()).catch(() => { /* toast comes from the caller */ });
   refreshNotifications().catch(() => { /* inbox stays empty until opened */ });
+  refreshAds().catch(() => { /* ad slots stay hidden until the panel answers */ });
   FcmPush.register().catch(() => { /* no push on web; inbox polling still works */ });
   // WISH 30 — the tour runs once, right after the first successful login.
   if (!isTourDone()) startTour();
@@ -1755,6 +1778,12 @@ async function logout() {
   state.profile = null;
   state.notifications = [];
   state.unreadCount = 0;
+  state.ads = { home: null, servers: null };
+  state.bannerOverrideId = null;
+  state.homeBannerId = null;
+  hideDialogMessage();
+  renderAdSlots();
+  renderHomeBanner();
   FcmPush.reset();
   try {
     localStorage.removeItem('meta-vpn-identity');
@@ -1836,6 +1865,13 @@ async function refreshNotifications() {
       title: (n.title || '').trim() || 'پیام سرور',
       body: n.body || '',
       type: n.type || 'info',
+      // Dialog/banner/ads batch (2026-12-09): kind + the four action
+      // fields travel with every item; unknown kinds fall back to info.
+      kind: ['info', 'dialog', 'banner'].includes(n.kind) ? n.kind : 'info',
+      button_text: typeof n.button_text === 'string' ? n.button_text : '',
+      button_action: typeof n.button_action === 'string' ? n.button_action : 'dismiss',
+      action_url: typeof n.action_url === 'string' ? n.action_url : '',
+      action_label: typeof n.action_label === 'string' ? n.action_label : '',
       date: formatNotificationDate(n.created_at),
       read: !!n.read,
     }));
@@ -1843,6 +1879,8 @@ async function refreshNotifications() {
       ? unreadCount
       : state.notifications.filter((n) => !n.read).length;
     renderMessages();
+    renderHomeBanner();
+    checkPendingDialog();
     return true;
   } catch (e) {
     return false;
@@ -1901,17 +1939,30 @@ function renderMessages() {
     return;
   }
   empty.classList.add('hidden');
-  list.innerHTML = msgs.map((m) => `
-    <article data-notification-id="${escapeHtml(m.id)}" class="bg-surface-container-lowest rounded-2xl border border-outline-variant/60 shadow-sm p-3.5 flex flex-col gap-1.5 cursor-pointer active:scale-[0.99] transition-transform">
+  list.innerHTML = msgs.map((m) => {
+    // Kind badge (پیام / دیالوگ / بنر) + the dialog button text or the
+    // banner action label when the panel sent one — so a dialog/banner
+    // is recognisable in the inbox before it is opened.
+    const kindLabel = NOTIFICATION_KIND_LABELS[m.kind] || 'پیام';
+    const actionLabel = m.kind === 'dialog'
+      ? (m.button_text || '').trim()
+      : (m.kind === 'banner' ? (m.action_label || '').trim() : '');
+    return `
+    <article data-notification-id="${escapeHtml(m.id)}" data-notification-kind="${escapeHtml(m.kind)}" class="bg-surface-container-lowest rounded-2xl border border-outline-variant/60 shadow-sm p-3.5 flex flex-col gap-1.5 cursor-pointer active:scale-[0.99] transition-transform">
       <div class="flex items-center justify-between gap-2">
         <span class="flex items-center gap-2 min-w-0">
           ${m.read ? '' : '<span class="mv-unread-dot w-2 h-2 rounded-full bg-[var(--mv-primary-container)] shrink-0" aria-label="خوانده نشده"></span>'}
           <span class="font-semibold text-[14px] text-on-surface truncate">${escapeHtml(m.title || 'پیام سرور')}</span>
         </span>
-        ${m.date ? `<span class="font-label-sm text-[11px] text-on-surface-variant shrink-0" dir="ltr">${escapeHtml(m.date)}</span>` : ''}
+        <span class="flex items-center gap-2 shrink-0">
+          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--mv-primary-container)]/15 text-[var(--mv-primary)]">${escapeHtml(kindLabel)}</span>
+          ${m.date ? `<span class="font-label-sm text-[11px] text-on-surface-variant" dir="ltr">${escapeHtml(m.date)}</span>` : ''}
+        </span>
       </div>
       <p class="text-[13px] leading-6 text-on-surface-variant">${escapeHtml(m.body || '')}</p>
-    </article>`).join('');
+      ${actionLabel ? `<span class="text-[12px] font-bold text-[var(--mv-primary)]">${escapeHtml(actionLabel)}</span>` : ''}
+    </article>`;
+  }).join('');
 }
 
 /* Loading + failure states: the loading row shows while the inbox
@@ -1938,6 +1989,193 @@ async function openMessages() {
       if (error) error.classList.remove('hidden');
     }
   }
+}
+
+/* ---------- dialog / banner notifications + house ads (2026-12-09) ----------
+   GET /api/v2/notifications items carry kind ('info'|'dialog'|'banner')
+   plus button_text / button_action ('dismiss'|'update'|'link') /
+   action_url / action_label. Marking one read (POST .../:id/read) IS
+   dismissing it. Dialogs auto-show one at a time (newest unread first);
+   banners render on Home; ad slots come from GET /api/v2/ads and are
+   hidden (zero height) whenever the slot is null/disabled. */
+const NOTIFICATION_KIND_LABELS = { info: 'پیام', dialog: 'دیالوگ', banner: 'بنر' };
+let activeDialogId = null; // id currently shown in #dialog-message-screen, or null
+
+function newestUnreadDialog() {
+  return (state.notifications || []).find((n) => n.kind === 'dialog' && !n.read) || null;
+}
+function newestUnreadBanner() {
+  return (state.notifications || []).find((n) => n.kind === 'banner' && !n.read) || null;
+}
+function showDialogMessage(item) {
+  if (!item) return;
+  const screen = document.getElementById('dialog-message-screen');
+  if (!screen) return;
+  const title = document.getElementById('dialog-message-title');
+  const body = document.getElementById('dialog-message-body');
+  const action = document.getElementById('dialog-message-action');
+  const resellerNote = document.getElementById('dialog-message-reseller-note');
+  if (title) title.textContent = item.title || 'پیام سرور';
+  if (body) body.textContent = item.body || '';
+  if (action) {
+    action.textContent = (item.button_text || '').trim() || 'باشه';
+    action.classList.remove('hidden');
+    action.classList.add('flex');
+  }
+  if (resellerNote) resellerNote.classList.add('hidden');
+  activeDialogId = item.id;
+  screen.classList.remove('hidden');
+  screen.classList.add('flex');
+}
+function hideDialogMessage() {
+  const screen = document.getElementById('dialog-message-screen');
+  if (!screen) return;
+  screen.classList.add('hidden');
+  screen.classList.remove('flex');
+  activeDialogId = null;
+}
+/* Auto-show the newest unread dialog, one at a time. Never stacks two
+   dialogs, never shows an already-read one, never pops over the
+   forced-update / maintenance screens or over the inbox itself (the
+   user is already looking at the list there — tapping the item opens
+   it instead). Called after every inbox refresh (login/sync/FCM). */
+function checkPendingDialog() {
+  if (activeDialogId != null) return;
+  if (state.screen === 'messages') return;
+  const update = document.getElementById('update-screen');
+  const maint = document.getElementById('maintenance-screen');
+  if (update && !update.classList.contains('hidden')) return;
+  if (maint && !maint.classList.contains('hidden')) return;
+  const next = newestUnreadDialog();
+  if (next) showDialogMessage(next);
+}
+/* Dismiss (× / «بستن») marks the dialog read server-side and closes it;
+   if more unread dialogs wait, the next one shows. */
+async function dismissDialogMessage() {
+  const id = activeDialogId;
+  hideDialogMessage();
+  if (id != null) await markNotificationRead(id);
+  checkPendingDialog();
+}
+/* The dialog's action button. 'dismiss' closes + marks read; 'update'
+   opens the panel's link_update_app (splash) — with no link the button
+   hides and the reseller note shows instead, keeping the dialog open;
+   'link' opens action_url. Acting on it marks the dialog read. */
+async function handleDialogAction() {
+  const item = (state.notifications || []).find((n) => String(n.id) === String(activeDialogId));
+  if (!item) { hideDialogMessage(); return; }
+  const action = String(item.button_action || 'dismiss').trim().toLowerCase();
+  if (action === 'update') {
+    let link = '';
+    try {
+      const setting = await fetchSplashSetting();
+      link = typeof setting.link_update_app === 'string' ? setting.link_update_app.trim() : '';
+    } catch (e) { /* no link: reseller note below */ }
+    if (link) {
+      window.open(link, '_blank');
+      await dismissDialogMessage();
+    } else {
+      const btn = document.getElementById('dialog-message-action');
+      const note = document.getElementById('dialog-message-reseller-note');
+      if (btn) { btn.classList.add('hidden'); btn.classList.remove('flex'); }
+      if (note) note.classList.remove('hidden');
+    }
+    return;
+  }
+  if (action === 'link') {
+    if (item.action_url) window.open(item.action_url, '_blank');
+    await dismissDialogMessage();
+    return;
+  }
+  await dismissDialogMessage();
+}
+
+/* ---------- home banner (newest unread kind=banner) ---------- */
+function renderHomeBanner() {
+  const el = document.getElementById('home-banner');
+  if (!el) return;
+  // An inbox tap pins that banner (shown even after the tap marked it
+  // read); otherwise the newest unread banner wins.
+  let item = null;
+  if (state.bannerOverrideId != null) {
+    item = (state.notifications || []).find((n) => String(n.id) === String(state.bannerOverrideId)) || null;
+  }
+  if (!item) {
+    state.bannerOverrideId = null;
+    item = newestUnreadBanner();
+  }
+  if (!item) {
+    state.homeBannerId = null;
+    el.classList.add('hidden');
+    return;
+  }
+  state.homeBannerId = item.id;
+  const title = document.getElementById('home-banner-title');
+  const text = document.getElementById('home-banner-text');
+  const action = document.getElementById('home-banner-action');
+  if (title) title.textContent = item.title || 'پیام سرور';
+  if (text) text.textContent = item.body || '';
+  if (action) {
+    const label = (item.action_label || '').trim();
+    action.textContent = label;
+    action.classList.toggle('hidden', !label);
+  }
+  el.classList.remove('hidden');
+}
+/* Dismiss × marks the banner read server-side and hides it (the next
+   unread banner, if any, takes its place). */
+async function dismissHomeBanner() {
+  const id = state.homeBannerId;
+  state.bannerOverrideId = null;
+  state.homeBannerId = null;
+  if (id != null) await markNotificationRead(id);
+  renderHomeBanner();
+}
+/* Tapping the banner body / action label opens action_url when set —
+   and does NOT mark the banner read (only dismiss does), so it shows
+   again on the next sync while still unread. */
+function openHomeBannerLink() {
+  const item = (state.notifications || []).find((n) => String(n.id) === String(state.homeBannerId));
+  if (item && item.action_url) window.open(item.action_url, '_blank');
+}
+
+/* ---------- house ad slots (GET /api/v2/ads, no third-party SDK) ---------- */
+async function refreshAds() {
+  if (!state.loggedIn || !api.token) return false;
+  try {
+    const slots = await apiFetchAds();
+    state.ads = { home: slots.home || null, servers: slots.servers || null };
+    renderAdSlots();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function renderAdSlot(el, slot) {
+  if (!el) return;
+  // A slot renders ONLY when it is a non-null, enabled object with
+  // something to show; otherwise the container stays hidden with zero
+  // height — never an empty box, no layout shift.
+  const valid = slot && typeof slot === 'object' && slot.enabled !== false
+    && (((slot.title || '').trim()) || ((slot.text || '').trim()) || slot.image);
+  if (!valid) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  const link = typeof slot.link === 'string' ? slot.link.trim() : '';
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <button type="button" data-ad-link="${escapeHtml(link)}" aria-label="تبلیغات" class="w-full text-right bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-3 shadow-sm active:scale-[0.99] transition-transform flex flex-col gap-1.5">
+      <span class="text-[10px] font-semibold text-on-surface-variant/70">تبلیغات</span>
+      ${slot.image ? `<img src="${escapeHtml(slot.image)}" alt="" class="w-full rounded-xl object-cover max-h-32" onerror="this.style.display='none'">` : ''}
+      ${slot.title ? `<span class="font-semibold text-[14px] text-on-surface">${escapeHtml(slot.title)}</span>` : ''}
+      ${slot.text ? `<span class="text-[12px] leading-6 text-on-surface-variant">${escapeHtml(slot.text)}</span>` : ''}
+    </button>`;
+}
+function renderAdSlots() {
+  renderAdSlot(document.getElementById('ad-slot-home'), state.ads && state.ads.home);
+  renderAdSlot(document.getElementById('ad-slot-servers'), state.ads && state.ads.servers);
 }
 
 /* ---------- licenses screen (GPL-3.0 attribution, static content) ---------- */
@@ -2220,7 +2458,20 @@ function init() {
   if (messagesList) {
     messagesList.addEventListener('click', (ev) => {
       const item = ev.target.closest('[data-notification-id]');
-      if (item) markNotificationRead(item.dataset.notificationId);
+      if (!item) return;
+      const id = item.dataset.notificationId;
+      const notif = (state.notifications || []).find((n) => String(n.id) === String(id));
+      // Tapping still marks read (existing optimistic behaviour) — and
+      // a dialog / banner tap also opens it where it lives.
+      markNotificationRead(id);
+      if (!notif) return;
+      if (notif.kind === 'dialog') {
+        showDialogMessage(notif);
+      } else if (notif.kind === 'banner') {
+        state.bannerOverrideId = notif.id;
+        showScreen('home');
+        renderHomeBanner();
+      }
     });
   }
   renderMessages();
@@ -2229,6 +2480,33 @@ function init() {
   // (the button is hidden when the update is forced).
   const updateDismiss = document.getElementById('update-dismiss-btn');
   if (updateDismiss) updateDismiss.addEventListener('click', hideUpdateScreen);
+
+  // Dialog message (kind=dialog): «بستن» / × dismiss (marks read +
+  // shows the next queued dialog); the action button follows
+  // button_action (dismiss / update / link).
+  const dlgDismiss = document.getElementById('dialog-message-dismiss');
+  if (dlgDismiss) dlgDismiss.addEventListener('click', () => { dismissDialogMessage().catch(() => { /* stays open */ }); });
+  const dlgClose = document.getElementById('dialog-message-close');
+  if (dlgClose) dlgClose.addEventListener('click', () => { dismissDialogMessage().catch(() => { /* stays open */ }); });
+  const dlgAction = document.getElementById('dialog-message-action');
+  if (dlgAction) dlgAction.addEventListener('click', () => { handleDialogAction().catch(() => { /* stays open */ }); });
+
+  // Home banner (kind=banner): × dismisses (marks read); tapping the
+  // body / action label opens action_url WITHOUT marking read.
+  const bannerDismiss = document.getElementById('home-banner-dismiss');
+  if (bannerDismiss) bannerDismiss.addEventListener('click', (ev) => { ev.stopPropagation(); dismissHomeBanner().catch(() => { /* stays */ }); });
+  const bannerBody = document.getElementById('home-banner-body');
+  if (bannerBody) bannerBody.addEventListener('click', openHomeBannerLink);
+
+  // House ad slots: tapping a rendered ad opens its link (when set).
+  // The listener sits on the container, so re-renders keep working.
+  ['ad-slot-home', 'ad-slot-servers'].forEach((slotId) => {
+    const slot = document.getElementById(slotId);
+    if (slot) slot.addEventListener('click', (ev) => {
+      const target = ev.target.closest ? ev.target.closest('[data-ad-link]') : null;
+      if (target && target.dataset.adLink) window.open(target.dataset.adLink, '_blank');
+    });
+  });
 
   // Maintenance screen: «تلاش دوباره» re-checks the panel (forced fresh
   // fetch, not the cache); if maintenance is still on, the screen stays.
@@ -2459,6 +2737,7 @@ function init() {
             if (!settingsSynced) showToast('تنظیمات سرور در دسترس نبود؛ تنظیمات ذخیره‌شده روی دستگاه استفاده شد');
             refreshServers().then(() => maybeAutoConnect()).catch(() => { /* empty list until the panel answers */ });
             refreshNotifications().catch(() => { /* inbox stays empty until opened */ });
+            refreshAds().catch(() => { /* ad slots stay hidden until the panel answers */ });
             FcmPush.register().catch(() => { /* no push on web; inbox polling still works */ });
           });
         });

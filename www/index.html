@@ -155,6 +155,24 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
 
   <main class="flex-1 flex flex-col relative w-full pb-28 px-5 bg-surface dark:bg-surface-dim pt-20 justify-between max-w-md mx-auto">
     <div class="flex flex-col w-full items-center justify-between flex-1 py-4">
+      <!-- Home banner (2026-12-09, dialog/banner/ads batch): the newest
+           unread kind=banner notification, rendered by renderHomeBanner.
+           Hidden (zero height, no layout shift) when none exists. -->
+      <div id="home-banner" class="hidden w-full">
+        <div class="w-full bg-[var(--mv-primary-container)]/15 border border-[var(--mv-primary)]/25 rounded-2xl p-3.5 flex items-start gap-3 text-right shadow-sm">
+          <span class="w-9 h-9 rounded-xl bg-[var(--mv-primary-container)]/25 text-[var(--mv-primary)] flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[20px]">campaign</span>
+          </span>
+          <button id="home-banner-body" type="button" class="flex-1 min-w-0 text-right">
+            <span id="home-banner-title" class="block font-semibold text-[14px] text-on-surface"></span>
+            <span id="home-banner-text" class="block text-[12px] leading-6 text-on-surface-variant mt-0.5"></span>
+            <span id="home-banner-action" class="hidden mt-1 text-[12px] font-bold text-[var(--mv-primary)]"></span>
+          </button>
+          <button id="home-banner-dismiss" type="button" aria-label="بستن بنر" class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all shrink-0">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+      </div>
       <div class="flex flex-col items-center gap-3 pt-2">
         <div id="home-pill" class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white dark:bg-white/[0.04] border border-[#bbcac0]/50 dark:border-white/[0.08] shadow-sm dark:shadow-none backdrop-blur-md">
           <span id="home-pill-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
@@ -217,6 +235,10 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           </span>
         </button>
       </div>
+      <!-- House ad slot (2026-12-09): GET /api/v2/ads → slots.home.
+           Rendered by renderAdSlots; stays hidden (zero height) when the
+           slot is null/disabled — never an empty box. -->
+      <div id="ad-slot-home" class="hidden w-full"></div>
     </div>
   </main>
 </section>
@@ -280,6 +302,10 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
           <span class="material-symbols-outlined text-[18px]">arrow_back</span>
         </span>
       </button>
+
+      <!-- House ad slot (2026-12-09): GET /api/v2/ads → slots.servers.
+           Rendered by renderAdSlots; hidden (zero height) when null. -->
+      <div id="ad-slot-servers" class="hidden w-full"></div>
 
       <!-- Featured server -->
       <div id="featured-card" class="bg-surface-container-lowest border border-outline-variant/60 rounded-2xl p-3.5 shadow-sm"></div>
@@ -970,6 +996,28 @@ html, body, .font-display-lg, .font-headline-lg, .font-headline-lg-mobile, .font
   <h2 class="font-headline-md text-[20px] font-bold text-on-surface">در دست تعمیر</h2>
   <p id="maintenance-message" class="font-body-md text-[14px] leading-7 text-on-surface-variant max-w-xs">سرور متا موقتاً در دست تعمیر است؛ لطفاً کمی بعد دوباره تلاش کنید.</p>
   <button id="maintenance-retry-btn" type="button" class="w-full max-w-xs h-12 rounded-xl bg-primary text-on-primary font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.99] transition-all">تلاش دوباره</button>
+</div>
+
+<!-- Dialog message (2026-12-09, dialog/banner/ads batch): a kind=dialog
+     notification rendered as a modal — same z/pattern as #update-screen.
+     Auto-shown one at a time by checkPendingDialog (newest unread
+     dialog first); dismissed via «بستن»/× or the action button, both of
+     which mark the notification read server-side. -->
+<div id="dialog-message-screen" class="hidden fixed inset-0 z-[110] bg-surface dark:bg-surface-dim flex-col items-center justify-center gap-4 px-6 text-center" role="dialog" aria-modal="true" aria-label="پیام سرور">
+  <button id="dialog-message-close" type="button" aria-label="بستن" class="absolute top-4 left-4 w-10 h-10 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all">
+    <span class="material-symbols-outlined text-[22px]">close</span>
+  </button>
+  <span class="w-20 h-20 rounded-full bg-primary-container/20 text-primary flex items-center justify-center shrink-0">
+    <span class="material-symbols-outlined text-[40px]">chat</span>
+  </span>
+  <h2 id="dialog-message-title" class="font-headline-md text-[20px] font-bold text-on-surface"></h2>
+  <p id="dialog-message-body" class="font-body-md text-[14px] leading-7 text-on-surface-variant max-w-xs"></p>
+  <button id="dialog-message-action" type="button" class="w-full max-w-xs h-12 rounded-xl bg-primary text-on-primary font-bold text-[15px] flex items-center justify-center gap-2 active:scale-[0.99] transition-all">باشه</button>
+  <!-- No update link set on the panel (resellers distribute the app):
+       when a dialog's action is «update» with no link, the button hides
+       and this note tells the user where to get the new version instead. -->
+  <p id="dialog-message-reseller-note" class="hidden font-body-md text-[13px] leading-6 text-on-surface-variant max-w-xs">نسخهٔ جدید را از نمایندهٔ فروش خود دریافت کنید.</p>
+  <button id="dialog-message-dismiss" type="button" class="px-5 py-2.5 rounded-xl font-label-md text-[13px] font-semibold text-on-surface-variant active:scale-95 transition-transform">بستن</button>
 </div>
 
 <script src="app.js"></script>
