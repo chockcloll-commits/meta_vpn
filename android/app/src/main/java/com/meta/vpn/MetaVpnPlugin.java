@@ -277,8 +277,8 @@ public class MetaVpnPlugin extends Plugin {
                     o.put("label", label != null ? label.toString() : app.packageName);
                     out.add(o);
                 }
-                out.sort((a, b) -> a.getString("label", "")
-                        .compareToIgnoreCase(b.getString("label", "")));
+                out.sort((a, b) -> a.optString("label", "")
+                        .compareToIgnoreCase(b.optString("label", "")));
                 JSObject result = new JSObject();
                 result.put("apps", new org.json.JSONArray(out));
                 call.resolve(result);
