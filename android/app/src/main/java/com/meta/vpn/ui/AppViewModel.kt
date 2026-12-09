@@ -138,6 +138,16 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
         }
         // 3. Logged-in follow-ups, concurrently (each best-effort).
         if (_loggedIn.value) {
+            // Bug 3 — servers prefetch (2026-12-09): warm the servers
+            // cache in parallel while startup finishes, so the first
+            // Servers-tab open (and Home's suggested-server card) is
+            // instant instead of waiting on a fresh fetch. Fire-and-
+            // forget on purpose: it must NEVER gate startupDone — a
+            // slow/failed prefetch just leaves the cache cold and the
+            // Servers screen does its own bounded refresh on open.
+            viewModelScope.launch {
+                runCatching { repository.refreshServers() }
+            }
             coroutineScope {
                 val settings = async {
                     try {
