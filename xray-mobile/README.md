@@ -1,0 +1,138 @@
+# xray-mobile — gomobile wrapper around Xray-core
+
+The Meta VPN Android app's tunnel core. A thin Go wrapper that the app
+binds into an AAR with `gomobile bind` and calls from
+`MetaVpnService.java` via the generated `com.meta.vpn.xray` package.
+
+## Pinned version
+
+**Xray-core v26.11.9** — release tag `v26.11.9`, commit
+`676eaf66f8f05d4d558ee7a74b4736623d3feeb9` (2026-11-09), the latest
+stable release at the time of the switch (verified via the GitHub
+releases API: `tag_name: v26.11.9`, `prerelease: false`,
+`published_at: 2026-11-09T05:31:16Z`).
+
+Go-module caveat: the `v26.11.9` tag itself is NOT consumable as a Go
+module version — xray-core's `go.mod` declares
+`module github.com/xtls/xray-core` with no `/v26` suffix, so a
+`v26.x.y` version would require the import path
+`.../xray-core/v26`. The `go.mod` therefore requires the
+pseudo-version of the v26.11.9 commit on top of the latest `v1.*` tag
+(`v1.260327.0`, 2026-03-27):
+
+```
+github.com/xtls/xray-core v1.260327.1-0.20261109052709-676eaf66f8f0
+```
+
+To upgrade: take the new release tag's commit hash + commit date and
+form `v1.<last-v1-tag-patch+1>-0.<YYYYMMDDHHMMSS>-<first-12-of-hash>`.
+
+Xray-core v26.11.9 needs **Go >= 1.27** (`go 1.27` in its go.mod);
+CI must install Go from this module's `go.mod` (setup-go
+`go-version-file`), as the previous core's CI job did.
+
+License note: Xray-core is **MPL-2.0**; the app's LICENSE/NOTICE
+carry the Xray-core attribution.
+
+## Build (CI)
+
+`golang.org/x/mobile` is a tool dependency of this module, so CI
+runs gomobile without installing it separately:
+
+```
+cd xray-mobile
+go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+  -javapkg com.meta.vpn.xray -libname xray \
+  -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+  -o xray.aar metavpn/xraymobile
+```
+
+(The `-target android/arm,android/arm64` ships arm64-v8a +
+armeabi-v7a only — every real phone, one universal APK; x86/x86_64
+emulator code is dropped. `-s -w` strips Go symbols/DWARF from the
+.so. The `-extldflags -Wl,-z,max-page-size=16384` forces 16 KB page
+size — the NDK r28 default is 4 KB for the 32-bit armeabi-v7a .so,
+which would fail the 16 KB alignment gate, target SDK 35 / Android
+15. The `-checklinkname=0` flag from the previous core's build does NOT apply
+here: Xray-core does not linkname stdlib symbols.)
+
+The AAR is downloaded into `android/app/libs/` as `xray.aar` (never
+committed) and the app depends on it with
+`implementation files('libs/xray.aar')`.
+
+## API contract (frozen — do not change signatures silently)
+
+```go
+func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, error)
+func (p *XrayPoint) RunLoop() error
+func (p *XrayPoint) StopLoop() error
+func (p *XrayPoint) GetIsRunning() bool
+func (p *XrayPoint) QueryStatsJSON(tag string) (string, error)
+func Version() string
+
+type SocketProtector interface { Protect(fd int) bool }
+func (p *XrayPoint) SetProtector(protector SocketProtector)
+```
+
+- `NewXrayPoint` parses + builds the config (fails fast on a bad
+  config, before any TUN exists) but does NOT start the core and does
+  NOT touch the fd. `tunFd` is the detached fd from
+  `VpnService.Builder.establish()`; `assetPath` is the directory
+  holding `geoip.dat` / `geosite.dat` ("" when the config needs no
+  geodata).
+- `RunLoop` starts the instance and blocks until `StopLoop` is called;
+  it returns nil on a clean stop, or the start error (bad TUN fd,
+  inbound/outbound failure). The Java side treats a non-nil return
+  while connected as an unexpected death (kill-switch input).
+- `QueryStatsJSON(tag)` returns `{"up":<bytes>,"down":<bytes>}` —
+  cumulative bytes through the outbound tagged `tag`, from the
+  stats-manager counters `outbound>>><tag>>>>traffic>>>uplink` /
+  `>>>downlink`. A missing counter reads as 0; an error is returned
+  when the instance is not running. Requires the config to enable the
+  counters (`stats:{}` + policy system `statsOutboundUplink` /
+  `statsOutboundDownlink` — see ConfigTranslator).
+- `Version()` returns the Xray-core version string, e.g. `"26.11.9"`.
+- `SetProtector` wires outbound-socket protection: the first call
+  registers one process-global dialer controller
+  (`internet.RegisterDialerController`); its closure dispatches to the
+  protector set most recently, so re-setting it never accumulates
+  controllers. A `Protect` returning false fails the dial. If no
+  protector is ever set, outbound sockets are NOT protected and the app
+  relies on its `addDisallowedApplication` exclusion instead.
+
+## How the TUN fd and geodata reach the core
+
+There is NO JSON config field for the TUN fd and NO `SetAssetPath`
+function in Xray-core v26.11.9 — both travel through process
+environment variables, the same mechanism v2rayNG uses:
+
+- TUN fd: env `xray.tun.fd` (`platform.TunFdKey`,
+  `common/platform/platform.go:27`), read when the tun inbound
+  handler is created (`proxy/tun/tun_android.go:25`). The wrapper sets
+  it with `os.Setenv` immediately before `core.New` in `RunLoop`
+  (the handler is created during `core.New`, and the Android
+  implementation dups the fd with `F_DUPFD_CLOEXEC`, so Java keeps
+  ownership of its fd). The tun inbound JSON itself carries no
+  address/stack fields — the TUN interface address (172.19.0.1/30)
+  is assigned by Android's `VpnService.Builder`, not by Xray; the
+  gvisor packet stack is internal to Xray's tun handler.
+- Geodata: env `xray.location.asset` (`platform.AssetLocation`,
+  `common/platform/platform.go:13`), read by `GetAssetLocation`
+  (`common/platform/others.go:15-17`) whenever `geoip.dat` /
+  `geosite.dat` is loaded. The wrapper sets it with `os.Setenv`
+  before `core.New` in `RunLoop`.
+
+Env vars are process-global: with one point alive at a time (the
+app's design) this is safe; a second point overwrites them when its
+`RunLoop` starts, which is exactly when its own fd matters.
+
+## Local verification
+
+```
+go vet ./...    # host target (Go >= 1.27 toolchain)
+go build ./...  # host target; the Android AAR is built in CI only
+```
+
+`gomobile bind` for Android needs the Android SDK + NDK and is the
+CI gate; it cannot run on this VM (no SDK/NDK for the bind step,
+same as the previous core's build).

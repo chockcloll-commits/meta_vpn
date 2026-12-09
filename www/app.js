@@ -8,7 +8,7 @@
    EMPTY until Meta gets its own upstream accounts — the UI says so honestly
    and never invents servers.
    REAL TUNNEL (2026-12-09): /connect returns the (encrypted) config and the
-   native Android VpnService + sing-box (libbox) bridge starts it for real
+   native Android VpnService + Xray-core bridge starts it for real
    (the Tunnel object below; native code in
    android/app/src/main/java/com/meta/vpn/). The bridge exists only inside
    the Android app — in the web preview there is no native plugin, so the
@@ -80,12 +80,12 @@ const api = {
 
 /* ---------- native tunnel bridge (MetaVpn Capacitor plugin) ----------
    Contract (native: android/app/src/main/java/com/meta/vpn/MetaVpnPlugin.java
-   + MetaVpnService.java, sing-box/libbox core):
+   + MetaVpnService.java, Xray-core):
    - connect({config, serverName, serverId, token, adblock, directIr,
      killSwitch, autoConnect}) → resolves {state:'connected'} once the core
      reports traffic; rejects {code, message} on failure. The encrypted
      `config` blob is passed through untouched — decryption + protocol
-     translation (VLESS/VMess/Trojan/Shadowsocks/Hysteria2/TUIC/WireGuard)
+     translation (VLESS/VMess/Trojan/Shadowsocks)
      happen in native code so the AES key never enters the web layer.
    - disconnect() → resolves when the tunnel is down.
    - getStatus() → {state, uplinkTotal, downlinkTotal, uplinkRate,
@@ -2178,7 +2178,7 @@ function renderAdSlots() {
   renderAdSlot(document.getElementById('ad-slot-servers'), state.ads && state.ads.servers);
 }
 
-/* ---------- licenses screen (GPL-3.0 attribution, static content) ---------- */
+/* ---------- licenses screen (MPL-2.0 attribution, static content) ---------- */
 function openLicenses() {
   showScreen('licenses');
 }

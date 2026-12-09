@@ -9,13 +9,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
-import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.VpnService;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
@@ -28,61 +25,29 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.InetAddress;
-import java.net.InterfaceAddress;
 import java.net.URL;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Enumeration;
-import java.util.List;
-import java.util.UUID;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-import io.nekohasekai.libbox.BridgeOptions;
-import io.nekohasekai.libbox.BridgeSession;
-import io.nekohasekai.libbox.CommandClient;
-import io.nekohasekai.libbox.CommandClientHandler;
-import io.nekohasekai.libbox.CommandClientOptions;
-import io.nekohasekai.libbox.CommandServer;
-import io.nekohasekai.libbox.CommandServerHandler;
-import io.nekohasekai.libbox.ConnectionEvents;
-import io.nekohasekai.libbox.ConnectionOwner;
-import io.nekohasekai.libbox.InterfaceUpdateListener;
-import io.nekohasekai.libbox.Libbox;
-import io.nekohasekai.libbox.LocalDNSTransport;
-import io.nekohasekai.libbox.LogEntry;
-import io.nekohasekai.libbox.LogIterator;
-import io.nekohasekai.libbox.NeighborUpdateListener;
-import io.nekohasekai.libbox.NetworkInterface;
-import io.nekohasekai.libbox.NetworkInterfaceIterator;
-import io.nekohasekai.libbox.OutboundGroupItemIterator;
-import io.nekohasekai.libbox.OutboundGroupIterator;
-import io.nekohasekai.libbox.OverrideOptions;
-import io.nekohasekai.libbox.PlatformInterface;
-import io.nekohasekai.libbox.PlatformUser;
-import io.nekohasekai.libbox.RoutePrefix;
-import io.nekohasekai.libbox.RoutePrefixIterator;
-import io.nekohasekai.libbox.SetupOptions;
-import io.nekohasekai.libbox.ShellSession;
-import io.nekohasekai.libbox.StatusMessage;
-import io.nekohasekai.libbox.StringIterator;
-import io.nekohasekai.libbox.SystemProxyStatus;
-import io.nekohasekai.libbox.TunOptions;
-import io.nekohasekai.libbox.WIFIState;
+import com.meta.vpn.xray.SocketProtector;
+import com.meta.vpn.xray.XrayPoint;
+import com.meta.vpn.xray.Xraymobile;
 
 /**
  * MetaVpnService — the native tunnel.
  *
- * <p>Owns the {@link VpnService} TUN, the libbox {@link CommandServer}
- * (sing-box core, CommandServer path per singbox-research.md §2/§4) and
- * the {@link CommandClient} status stream that feeds live traffic
- * counters to the UI. Also owns usage metering (native, so it survives
- * the UI being gone), rule-set downloads, the kill switch and the
- * default-interface monitor.</p>
+ * <p>Owns the {@link VpnService} TUN and one {@link XrayPoint}
+ * (Xray-core v26.11.9 via the {@code metavpn/xraymobile} gomobile
+ * wrapper) per connection, plus the 1&nbsp;s stats poller that feeds
+ * live traffic counters to the UI. Also owns usage metering (native, so
+ * it survives the UI being gone), geodata downloads, the kill switch
+ * and the network-change restart.</p>
  *
  * <p>Talked to from the outside only via intents ({@link #start},
  * {@link #stop}, {@link #setOptions}, {@link #startFromStored}) and via
@@ -90,12 +55,23 @@ import io.nekohasekai.libbox.WIFIState;
  * {@code com.meta.vpn.VPN_STATUS} broadcast. The Capacitor plugin
  * ({@link MetaVpnPlugin}) is a thin bridge over these.</p>
  *
- * <p>libbox API names here were verified against the sing-box v1.14.7
- * tag source (experimental/libbox). The CI {@code javap} gate fails the
- * build if the generated AAR's surface differs.</p>
+ * <p>Connect flow (note the ordering): the TUN is established FIRST,
+ * then the config is built and the point created — the frozen
+ * {@code NewXrayPoint(config, tunFd, assetPath)} API stores the fd
+ * for {@code RunLoop}, so a real fd cannot exist before the TUN is
+ * established. A bad config therefore fails <i>after</i> a transient
+ * TUN exists, but {@link #failWith} closes that TUN immediately, so no
+ * tunnel is ever left behind and the user-visible behaviour is the
+ * same as failing before it: connect rejects with an error, the UI
+ * stays disconnected.</p>
+ *
+ * <p>Usage metering counts from the point's stats counters, which
+ * restart at 0 on every (re)start — so every restart first moves the
+ * unreported delta into the pending bucket and re-bases the counters
+ * (see {@link #resetSessionTotals}). Displayed session totals stay
+ * continuous across reloads via the {@code sessionBase} offsets.</p>
  */
-public class MetaVpnService extends VpnService
-        implements PlatformInterface, CommandServerHandler, CommandClientHandler {
+public class MetaVpnService extends VpnService {
 
     private static final String TAG = "MetaVpnService";
 
@@ -142,16 +118,18 @@ public class MetaVpnService extends VpnService
     private static final String CHANNEL_NAME = "Meta VPN";
 
     private static final long USAGE_REPORT_INTERVAL_MS = 60_000L;
-    private static final long RULESET_MAX_AGE_MS = 7L * 24 * 3600 * 1000;
+    private static final long GEODATA_MAX_AGE_MS = 7L * 24 * 3600 * 1000;
     private static final int HTTP_TIMEOUT_MS = 10_000;
     private static final long RESET_NETWORK_DEBOUNCE_MS = 5_000L;
+    private static final long STATS_POLL_INTERVAL_MS = 1_000L;
+    private static final int STATS_MAX_FAILURES = 3;
 
-    private static final String RULESET_IR_GEOSITE_URL =
-            "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs";
-    private static final String RULESET_IR_GEOIP_URL =
-            "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs";
-    private static final String RULESET_ADS_URL =
-            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs";
+    /** v2fly geoip releases: the file is published as geoip.dat. */
+    private static final String GEOIP_URL =
+            "https://github.com/v2fly/geoip/releases/latest/download/geoip.dat";
+    /** v2fly domain-list-community releases: published as dlc.dat. */
+    private static final String GEOSITE_URL =
+            "https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat";
 
     // --- States ---------------------------------------------------------
     public static final String STATE_DISCONNECTED = "disconnected";
@@ -168,33 +146,43 @@ public class MetaVpnService extends VpnService
     private static volatile String sError;
     private static volatile Double sRemainingGb;
 
-    // --- libbox one-time setup ------------------------------------------
-    private static final Object SETUP_LOCK = new Object();
-    private static boolean sSetupDone;
-    private static String sCommandSecret;
-
     // --- Instance state --------------------------------------------------
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService usageExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService statsExecutor = Executors.newSingleThreadScheduledExecutor();
     private ScheduledFuture<?> usageFuture;
+    private ScheduledFuture<?> statsFuture;
 
-    private CommandServer commandServer;
-    private CommandClient commandClient;
+    private volatile XrayPoint xrayPoint;
+    private Thread runLoopThread;
+    /**
+     * Points whose RunLoop exit is expected (reload/restart/stop).
+     * Entries are never removed: a point object is short-lived and the
+     * set grows by one entry per reload, which is negligible — and
+     * removing on a join timeout would re-open the race where a late
+     * RunLoop error from a stopped point reports a spurious death.
+     * Identity semantics are REQUIRED here: the gomobile-generated
+     * XrayPoint.equals() returns true for any two points (the struct
+     * has no exported fields to compare), so a HashSet would match the
+     * wrong point.
+     */
+    private final Set<XrayPoint> expectedExits =
+            Collections.newSetFromMap(new IdentityHashMap<XrayPoint, Boolean>());
     private ParcelFileDescriptor tunFd;
+    private int detachedTunFd = -1;
     private PowerManager.WakeLock wakeLock;
-    private WifiManager.WifiLock wifiLock;
-    private String myTunName;
+    private android.net.wifi.WifiManager.WifiLock wifiLock;
 
     private ConnectivityManager.NetworkCallback networkCallback;
-    private InterfaceUpdateListener defaultInterfaceListener;
     private long lastResetNetworkMs;
+    private volatile boolean restarting;
 
     private ConnectParams currentParams;
-    private String currentSingBoxJson;
+    private String currentXrayJson;
     private volatile boolean userRequestedStop;
     private volatile boolean usageAuthFailed;
 
-    /** Last totals the status stream reported (for delta computation). */
+    /** Last totals the current point reported (for delta computation). */
     private volatile long lastSeenUp;
     private volatile long lastSeenDown;
     /** Totals already reported to the panel. */
@@ -203,6 +191,22 @@ public class MetaVpnService extends VpnService
     /** Bytes not yet reported (carried across failures / reloads). */
     private volatile long pendingUp;
     private volatile long pendingDown;
+    /** Offsets keeping displayed session totals continuous across reloads. */
+    private volatile long sessionBaseUp;
+    private volatile long sessionBaseDown;
+    /** Previous displayed totals (for the per-second rates). */
+    private volatile long prevDisplayedUp;
+    private volatile long prevDisplayedDown;
+    /** Consecutive stats-poll failures while connected. */
+    private volatile int consecutiveStatsFailures;
+
+    /** Outbound-socket protection: keeps core dials out of the TUN. */
+    private final SocketProtector protector = new SocketProtector() {
+        @Override
+        public boolean protect(long fd) {
+            return MetaVpnService.this.protect((int) fd);
+        }
+    };
 
     /** Connect parameters, persisted for auto-connect / live reload. */
     public static class ConnectParams {
@@ -287,54 +291,8 @@ public class MetaVpnService extends VpnService
         return sState;
     }
 
-    // ------------------------------------------------------------------
-    // libbox setup + config validation
-    // ------------------------------------------------------------------
-
-    /** One-time libbox setup per process (lazy static guard). */
-    public static void ensureSetup(Context context) throws Exception {
-        synchronized (SETUP_LOCK) {
-            if (sSetupDone) {
-                return;
-            }
-            File base = new File(context.getFilesDir(), "libbox");
-            File work = new File(base, "work");
-            File temp = new File(context.getCacheDir(), "libbox");
-            base.mkdirs();
-            work.mkdirs();
-            temp.mkdirs();
-            SetupOptions opts = new SetupOptions();
-            opts.setBasePath(base.getAbsolutePath());
-            opts.setWorkingPath(work.getAbsolutePath());
-            opts.setTempPath(temp.getAbsolutePath());
-            opts.setLogMaxLines(1000);
-            opts.setDebug(false);
-            opts.setFixAndroidStack(true);
-            opts.setCommandServerListenPort(0); // Unix socket at {BasePath}/command.sock
-            if (sCommandSecret == null) {
-                sCommandSecret = UUID.randomUUID().toString();
-            }
-            opts.setCommandServerSecret(sCommandSecret);
-            opts.setAppVersion("1.0");
-            opts.setAppMarketingVersion("1.0");
-            Libbox.setup(opts);
-            sSetupDone = true;
-            Log.i(TAG, "libbox setup done, version=" + Libbox.version());
-        }
-    }
-
     public static File workingDir(Context context) {
-        return new File(new File(context.getFilesDir(), "libbox"), "work");
-    }
-
-    /**
-     * Structural validation (translator) + real libbox
-     * {@code checkConfig}. Throws on the first problem; a bad server
-     * entry fails in the UI, not inside the tunnel.
-     */
-    public static void validateConfig(String singBoxJson) throws Exception {
-        ConfigTranslator.validate(singBoxJson);
-        Libbox.checkConfig(singBoxJson);
+        return new File(context.getFilesDir(), "xray");
     }
 
     // ------------------------------------------------------------------
@@ -403,13 +361,14 @@ public class MetaVpnService extends VpnService
     @Override
     public void onDestroy() {
         stopUsageReporter();
-        closeBoxQuietly();
-        closeCommandServerQuietly();
+        stopStatsPoller();
+        stopPointAndWait(1000);
         closeTunQuietly();
         unregisterNetworkCallbackQuietly();
         releaseLocks();
         executor.shutdownNow();
         usageExecutor.shutdownNow();
+        statsExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -433,39 +392,44 @@ public class MetaVpnService extends VpnService
         acquireLocks();
 
         try {
-            ensureSetup(this);
-            downloadRuleSetsBestEffort();
+            // Tear down any previous session first (server switch).
+            capturePendingDelta();
+            stopPointAndWait(2000);
+            closeTunQuietly();
+            stopStatsPoller();
+            sessionBaseUp = 0;
+            sessionBaseDown = 0;
+            sUplinkTotal = 0;
+            sDownlinkTotal = 0;
+            sUplinkRate = 0;
+            sDownlinkRate = 0;
+            resetSessionTotals();
+
+            // The TUN first: the frozen NewXrayPoint API stores the fd
+            // for RunLoop, so a real fd must exist before the point is
+            // created (see the class javadoc).
+            int fd = establishTun();
+            detachedTunFd = fd;
+
+            downloadGeodataBestEffort();
 
             ConfigTranslator.Options options = new ConfigTranslator.Options(
                     params.adblock, params.directIr, workingDir(this).getAbsolutePath());
             String decrypted = ConfigTranslator.decryptInfo(params.config);
-            String singBoxJson = ConfigTranslator.toSingBoxConfig(decrypted, options);
-            validateConfig(singBoxJson);
-            currentSingBoxJson = singBoxJson;
+            String xrayJson = ConfigTranslator.toXrayConfig(decrypted, options, fd);
+            ConfigTranslator.validate(xrayJson);
+            currentXrayJson = xrayJson;
 
-            // Fresh box for a fresh connect (a previous instance may be
-            // half-dead after a kill-switch block or a crash).
-            closeBoxQuietly();
-            closeCommandClientQuietly();
-
-            if (commandServer == null) {
-                commandServer = Libbox.newCommandServer(this, this);
-                commandServer.start();
-            }
-            CommandClientOptions clientOptions = new CommandClientOptions();
-            clientOptions.setStatusInterval(1000L);
-            clientOptions.addCommand(Libbox.CommandStatus);
-            clientOptions.addCommand(Libbox.CommandLog);
-            commandClient = Libbox.newCommandClient(this, clientOptions);
-            commandClient.connect();
-
-            commandServer.startOrReloadService(singBoxJson, new OverrideOptions());
+            startPoint(xrayJson, fd);
+            registerNetworkCallback();
+            startStatsPoller();
             startUsageReporter();
-            Log.i(TAG, "sing-box service started for server " + params.serverId);
-            // State flips to "connected" on the first status with
-            // TrafficAvailable (see writeStatus); until then the UI shows
-            // "connecting". If the core never reports, the plugin's
-            // connect timeout rejects — we never claim "connected" early.
+            Log.i(TAG, "xray " + Xraymobile.version() + " started for server " + params.serverId);
+            // State flips to "connected" on the first successful stats
+            // poll (see pollStats); until then the UI shows
+            // "connecting". If the core never becomes ready, the
+            // plugin's connect timeout rejects — we never claim
+            // "connected" early.
         } catch (Exception e) {
             Log.e(TAG, "start failed", e);
             failWith("Could not start the tunnel: " + e.getMessage());
@@ -479,10 +443,11 @@ public class MetaVpnService extends VpnService
             // Final usage report before the tunnel goes away.
             reportUsageOnce();
         }
-        closeBoxQuietly();
-        closeCommandClientQuietly();
+        stopPointAndWait(2000);
         closeTunQuietly();
+        detachedTunFd = -1;
         unregisterNetworkCallbackQuietly();
+        stopStatsPoller();
         stopUsageReporter();
         releaseLocks();
         persistWasConnected(false);
@@ -512,20 +477,21 @@ public class MetaVpnService extends VpnService
         if (!STATE_CONNECTED.equals(sState) && !STATE_CONNECTING.equals(sState)) {
             return; // nothing running; options are stored for the next connect
         }
-        if (currentParams == null || currentParams.config == null) {
+        if (currentParams == null || currentParams.config == null || detachedTunFd < 0) {
             return;
         }
         try {
+            // Live reload: same TUN fd, new config (new adblock/directIr
+            // routing). The old point is stopped first; its unreported
+            // usage delta is preserved in the pending bucket.
             capturePendingDelta();
             ConfigTranslator.Options options = new ConfigTranslator.Options(
                     adblock, directIr, workingDir(this).getAbsolutePath());
             String decrypted = ConfigTranslator.decryptInfo(currentParams.config);
-            String singBoxJson = ConfigTranslator.toSingBoxConfig(decrypted, options);
-            validateConfig(singBoxJson);
-            currentSingBoxJson = singBoxJson;
-            if (commandServer != null) {
-                commandServer.startOrReloadService(singBoxJson, new OverrideOptions());
-            }
+            String xrayJson = ConfigTranslator.toXrayConfig(decrypted, options, detachedTunFd);
+            ConfigTranslator.validate(xrayJson);
+            currentXrayJson = xrayJson;
+            restartPointWithConfig(xrayJson);
             Log.i(TAG, "routing reloaded (adblock=" + adblock + ", directIr=" + directIr + ")");
         } catch (Exception e) {
             Log.e(TAG, "live reload failed", e);
@@ -533,24 +499,19 @@ public class MetaVpnService extends VpnService
         }
     }
 
-    /** Unexpected core death (client link dropped, not a user disconnect). */
+    /** Unexpected core death (RunLoop error or stats polling failures). */
     private void onUnexpectedDisconnect(String message) {
-        if (userRequestedStop || STATE_DISCONNECTED.equals(sState)) {
+        if (userRequestedStop || STATE_DISCONNECTED.equals(sState) || STATE_ERROR.equals(sState)) {
             return;
         }
-        Log.w(TAG, "command client disconnected unexpectedly: " + message);
-        if (currentParams != null && currentParams.killSwitch && currentSingBoxJson != null) {
-            // Kill switch: keep the TUN up in blocking mode. If the box
-            // itself is dead, startOrReloadService throws and we still keep
-            // the (unread) TUN fd open — packets go nowhere, i.e. blocked.
-            try {
-                if (commandServer != null) {
-                    commandServer.startOrReloadService(
-                            blockingConfig(currentSingBoxJson), new OverrideOptions());
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "could not reload blocking config", e);
-            }
+        Log.w(TAG, "tunnel died unexpectedly: " + message);
+        if (currentParams != null && currentParams.killSwitch) {
+            // Kill switch: stop the point but KEEP the TUN fd open —
+            // packets go nowhere, i.e. blocked — until the user
+            // reconnects or turns the kill switch off.
+            stopPointAndWait(2000);
+            stopStatsPoller();
+            stopUsageReporter();
             setState(STATE_ERROR, "Connection lost — traffic blocked (kill switch on). "
                     + "Reconnect or turn the kill switch off.");
             updateNotification("Blocked — kill switch on");
@@ -568,9 +529,10 @@ public class MetaVpnService extends VpnService
     }
 
     private void failWith(String message) {
-        closeBoxQuietly();
-        closeCommandClientQuietly();
+        stopPointAndWait(1000);
         closeTunQuietly();
+        detachedTunFd = -1;
+        stopStatsPoller();
         stopUsageReporter();
         releaseLocks();
         persistWasConnected(false);
@@ -580,38 +542,134 @@ public class MetaVpnService extends VpnService
         stopSelf();
     }
 
-    // --- small lifecycle helpers ---------------------------------------
+    // ------------------------------------------------------------------
+    // Xray point lifecycle
+    // ------------------------------------------------------------------
 
-    private void closeBoxQuietly() {
-        try {
-            if (commandServer != null) {
-                commandServer.closeService();
+    /**
+     * Creates the point and starts its RunLoop on a dedicated thread.
+     * {@code RunLoop} blocks until {@link #stopPointAndWait} is called;
+     * a RunLoop error is reported as an unexpected death unless the
+     * exit was expected (reload/restart/stop) or the user asked to stop.
+     */
+    private void startPoint(String xrayJson, int tunFd) throws Exception {
+        final XrayPoint point = Xraymobile.newXrayPoint(
+                xrayJson, tunFd, workingDir(this).getAbsolutePath());
+        point.setProtector(protector);
+        xrayPoint = point;
+        Thread t = new Thread(() -> {
+            Exception runErr = null;
+            try {
+                point.runLoop();
+            } catch (Exception e) {
+                runErr = e;
             }
+            if (runErr != null && !expectedExits.contains(point) && !userRequestedStop) {
+                final String msg = runErr.getMessage();
+                executor.execute(() -> onUnexpectedDisconnect(
+                        msg != null ? msg : "tunnel stopped unexpectedly"));
+            }
+        }, "MetaVpn-RunLoop");
+        runLoopThread = t;
+        t.start();
+    }
+
+    /** Stops the current point and waits (bounded) for its RunLoop to exit. */
+    private void stopPointAndWait(long timeoutMs) {
+        XrayPoint point = xrayPoint;
+        xrayPoint = null;
+        if (point == null) {
+            return;
+        }
+        expectedExits.add(point);
+        try {
+            point.stopLoop();
         } catch (Exception e) {
-            Log.w(TAG, "closeService failed", e);
+            Log.w(TAG, "stopLoop failed", e);
+        }
+        Thread t = runLoopThread;
+        runLoopThread = null;
+        if (t != null && t.isAlive()) {
+            try {
+                t.join(timeoutMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (t.isAlive()) {
+                Log.w(TAG, "RunLoop thread did not exit within " + timeoutMs + " ms");
+            }
         }
     }
 
-    private void closeCommandClientQuietly() {
+    /** Restarts the point with the SAME TUN fd and the given config. */
+    private void restartPointWithConfig(String xrayJson) {
+        restarting = true;
         try {
-            if (commandClient != null) {
-                commandClient.disconnect();
-            }
+            // Keep the displayed session totals continuous: fold the old
+            // point's totals into the base before its counters reset.
+            sessionBaseUp += lastSeenUp;
+            sessionBaseDown += lastSeenDown;
+            resetSessionTotals();
+            stopPointAndWait(2000);
+            startPoint(xrayJson, detachedTunFd);
+            consecutiveStatsFailures = 0;
         } catch (Exception e) {
-            Log.w(TAG, "command client disconnect failed", e);
+            Log.e(TAG, "point restart failed", e);
+            onUnexpectedDisconnect("Could not restart the tunnel: " + e.getMessage());
+        } finally {
+            restarting = false;
         }
-        commandClient = null;
     }
 
-    private void closeCommandServerQuietly() {
-        try {
-            if (commandServer != null) {
-                commandServer.close();
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "command server close failed", e);
+    /** Network change while connected: restart the point, same TUN + config. */
+    private void noteNetworkChanged() {
+        if (!STATE_CONNECTED.equals(sState) || xrayPoint == null
+                || currentXrayJson == null || detachedTunFd < 0) {
+            return;
         }
-        commandServer = null;
+        long now = System.currentTimeMillis();
+        if (now - lastResetNetworkMs < RESET_NETWORK_DEBOUNCE_MS) {
+            return;
+        }
+        lastResetNetworkMs = now;
+        Log.i(TAG, "network changed — restarting the point on the same TUN");
+        executor.execute(() -> {
+            if (!STATE_CONNECTED.equals(sState)) {
+                return;
+            }
+            capturePendingDelta();
+            restartPointWithConfig(currentXrayJson);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // TUN
+    // ------------------------------------------------------------------
+
+    /**
+     * Establishes the TUN with VpnService.Builder and returns the
+     * detached fd (the Go wrapper dups it; Java keeps ownership).
+     * IPv4-only, same addresses/routes/DNS as the old openTun fallback:
+     * 172.19.0.1/30, default route, DNS 172.19.0.2, own app excluded.
+     */
+    private int establishTun() throws Exception {
+        VpnService.Builder builder = new VpnService.Builder();
+        builder.setSession("Meta VPN");
+        builder.setMtu(ConfigTranslator.TUN_MTU);
+        builder.setBlocking(false);
+        builder.addAddress("172.19.0.1", 30);
+        builder.addRoute("0.0.0.0", 0);
+        builder.addDnsServer(ConfigTranslator.TUN_DNS);
+        // Never route our own app through the tunnel (loop prevention,
+        // belt-and-braces alongside protect()).
+        builder.addDisallowedApplication(getPackageName());
+        ParcelFileDescriptor pfd = builder.establish();
+        if (pfd == null) {
+            throw new IllegalStateException("VpnService not prepared (establish() returned null)");
+        }
+        closeTunQuietly();
+        tunFd = pfd;
+        return pfd.detachFd();
     }
 
     private void closeTunQuietly() {
@@ -621,6 +679,51 @@ public class MetaVpnService extends VpnService
             } catch (Exception ignored) {
             }
             tunFd = null;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Network callback (restart on change, debounced)
+    // ------------------------------------------------------------------
+
+    private void registerNetworkCallback() {
+        if (networkCallback != null) {
+            return;
+        }
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) {
+            Log.w(TAG, "ConnectivityManager unavailable — no network-change restart");
+            return;
+        }
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                noteNetworkChanged();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                noteNetworkChanged();
+            }
+
+            @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                // No interface reporting to do for Xray; a capability
+                // change alone does not restart the point.
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(networkCallback);
+            } else {
+                NetworkRequest request = new NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .build();
+                cm.registerNetworkCallback(request, networkCallback);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "network callback registration failed", e);
+            networkCallback = null;
         }
     }
 
@@ -635,9 +738,83 @@ public class MetaVpnService extends VpnService
             } catch (Exception ignored) {
             }
             networkCallback = null;
-            defaultInterfaceListener = null;
         }
     }
+
+    // ------------------------------------------------------------------
+    // Stats polling — live traffic + connected flip + death detection
+    // ------------------------------------------------------------------
+
+    private void startStatsPoller() {
+        stopStatsPoller();
+        consecutiveStatsFailures = 0;
+        prevDisplayedUp = sUplinkTotal;
+        prevDisplayedDown = sDownlinkTotal;
+        statsFuture = statsExecutor.scheduleAtFixedRate(() -> {
+            try {
+                pollStats();
+            } catch (Exception e) {
+                Log.w(TAG, "stats poll failed", e);
+            }
+        }, 0, STATS_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopStatsPoller() {
+        if (statsFuture != null) {
+            statsFuture.cancel(false);
+            statsFuture = null;
+        }
+    }
+
+    private void pollStats() {
+        if (restarting) {
+            return; // a reload/restart is swapping the point; not a failure
+        }
+        XrayPoint point = xrayPoint;
+        if (point == null) {
+            return;
+        }
+        long up;
+        long down;
+        try {
+            JSONObject o = new JSONObject(point.queryStatsJSON("proxy"));
+            up = o.optLong("up", 0);
+            down = o.optLong("down", 0);
+        } catch (Exception e) {
+            int failures = ++consecutiveStatsFailures;
+            if (failures >= STATS_MAX_FAILURES && STATE_CONNECTED.equals(sState)) {
+                Log.w(TAG, "stats polling failed " + failures + "x consecutively");
+                executor.execute(() -> onUnexpectedDisconnect(
+                        "Tunnel stopped responding (stats unavailable)."));
+            }
+            return;
+        }
+        consecutiveStatsFailures = 0;
+        lastSeenUp = up;
+        lastSeenDown = down;
+        long displayedUp = sessionBaseUp + up;
+        long displayedDown = sessionBaseDown + down;
+        sUplinkRate = Math.max(0L, displayedUp - prevDisplayedUp);
+        sDownlinkRate = Math.max(0L, displayedDown - prevDisplayedDown);
+        prevDisplayedUp = displayedUp;
+        prevDisplayedDown = displayedDown;
+        sUplinkTotal = displayedUp;
+        sDownlinkTotal = displayedDown;
+        if (STATE_CONNECTING.equals(sState)) {
+            // First successful poll: the core is up and counting.
+            setState(STATE_CONNECTED, null);
+            updateNotification("Connected"
+                    + (currentParams != null && !currentParams.serverName.isEmpty()
+                    ? " — " + currentParams.serverName : ""));
+            Log.i(TAG, "connected (first successful stats poll)");
+        } else if (STATE_CONNECTED.equals(sState)) {
+            broadcastStatus(); // 1 s tick for the live speed readout
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Locks / state / notification
+    // ------------------------------------------------------------------
 
     private void acquireLocks() {
         try {
@@ -650,9 +827,9 @@ public class MetaVpnService extends VpnService
                 wakeLock.acquire();
             }
             if (wifiLock == null) {
-                WifiManager wm = (WifiManager) getApplicationContext()
+                android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext()
                         .getSystemService(Context.WIFI_SERVICE);
-                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MetaVpn:WifiLock");
+                wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "MetaVpn:WifiLock");
                 wifiLock.setReferenceCounted(false);
             }
             if (!wifiLock.isHeld()) {
@@ -704,557 +881,6 @@ public class MetaVpnService extends VpnService
     }
 
     // ------------------------------------------------------------------
-    // CommandServerHandler
-    // ------------------------------------------------------------------
-
-    @Override
-    public void serviceStop() throws Exception {
-        // A remote client asked the daemon to stop; treat as a user stop.
-        executor.execute(() -> handleStop(true));
-    }
-
-    @Override
-    public void serviceReload() throws Exception {
-        executor.execute(() -> {
-            if (currentParams != null) {
-                handleSetOptions(currentParams.adblock, currentParams.directIr, currentParams.killSwitch);
-            }
-        });
-    }
-
-    @Override
-    public SystemProxyStatus getSystemProxyStatus() throws Exception {
-        SystemProxyStatus status = new SystemProxyStatus();
-        status.setAvailable(false);
-        status.setEnabled(false);
-        return status;
-    }
-
-    @Override
-    public void setSystemProxyEnabled(boolean enabled) throws Exception {
-        // The app does not manage the system proxy; nothing to do.
-    }
-
-    @Override
-    public void triggerNativeCrash() throws Exception {
-        throw new Exception("native crash trigger is not supported");
-    }
-
-    @Override
-    public void writeDebugMessage(String message) {
-        Log.d(TAG, "libbox: " + message);
-    }
-
-    @Override
-    public int connectSSHAgent() throws Exception {
-        throw new Exception("SSH agent is not supported");
-    }
-
-    // ------------------------------------------------------------------
-    // CommandClientHandler — traffic is the status stream
-    // ------------------------------------------------------------------
-
-    @Override
-    public void connected() {
-        Log.i(TAG, "command client connected");
-    }
-
-    @Override
-    public void disconnected(String message) {
-        executor.execute(() -> onUnexpectedDisconnect(message));
-    }
-
-    @Override
-    public void setDefaultLogLevel(int level) {
-        // Not used; log level is fixed to warn in the generated config.
-    }
-
-    @Override
-    public void clearLogs() {
-    }
-
-    @Override
-    public void writeLogs(LogIterator messageList) {
-        // Drain fully so the Go side never blocks on us.
-        try {
-            while (messageList != null && messageList.hasNext()) {
-                LogEntry entry = messageList.next();
-                if (entry != null) {
-                    Log.d(TAG, "core[" + entry.getLevel() + "]: " + entry.getMessage());
-                }
-            }
-        } catch (Exception e) {
-            Log.w(TAG, "draining logs failed", e);
-        }
-    }
-
-    @Override
-    public void writeStatus(StatusMessage message) {
-        if (message == null) {
-            return;
-        }
-        sUplinkRate = message.getUplink();
-        sDownlinkRate = message.getDownlink();
-        sUplinkTotal = message.getUplinkTotal();
-        sDownlinkTotal = message.getDownlinkTotal();
-        lastSeenUp = sUplinkTotal;
-        lastSeenDown = sDownlinkTotal;
-        if (message.getTrafficAvailable() && STATE_CONNECTING.equals(sState)) {
-            setState(STATE_CONNECTED, null);
-            updateNotification("Connected"
-                    + (currentParams != null && !currentParams.serverName.isEmpty()
-                    ? " — " + currentParams.serverName : ""));
-            Log.i(TAG, "connected (first TrafficAvailable status)");
-        } else if (STATE_CONNECTED.equals(sState)) {
-            broadcastStatus(); // 1 s tick for the live speed readout
-        }
-    }
-
-    @Override
-    public void writeGroups(OutboundGroupIterator message) {
-    }
-
-    @Override
-    public void writeOutbounds(OutboundGroupItemIterator message) {
-    }
-
-    @Override
-    public void initializeClashMode(StringIterator modeList, String currentMode) {
-    }
-
-    @Override
-    public void updateClashMode(String newMode) {
-    }
-
-    @Override
-    public void writeConnectionEvents(ConnectionEvents events) {
-    }
-
-    // ------------------------------------------------------------------
-    // PlatformInterface
-    // ------------------------------------------------------------------
-
-    @Override
-    public LocalDNSTransport localDNSTransport() {
-        return null; // system DNS is used via the TUN DNS address
-    }
-
-    @Override
-    public boolean usePlatformAutoDetectInterfaceControl() {
-        return true;
-    }
-
-    @Override
-    public void autoDetectInterfaceControl(int fd) throws Exception {
-        // Keeps sing-box's outbound sockets OUT of the TUN; without this
-        // the dials loop back into the tunnel and nothing connects.
-        if (!protect(fd)) {
-            throw new Exception("VpnService.protect() failed for fd " + fd);
-        }
-    }
-
-    @Override
-    public int openTun(TunOptions options) throws Exception {
-        // Builder is a non-static inner class of VpnService: no-arg
-        // construction from inside the service (NOT new Builder(this)).
-        VpnService.Builder builder = new VpnService.Builder();
-        builder.setSession("Meta VPN");
-        int mtu = options.getMTU() > 0 ? options.getMTU() : ConfigTranslator.TUN_MTU;
-        builder.setMtu(mtu);
-        builder.setBlocking(false); // REQUIRED: libbox needs a non-blocking fd
-
-        boolean addedAddress = false;
-        for (RoutePrefix p : drainPrefixes(options.getInet4Address())) {
-            builder.addAddress(p.address(), p.prefix());
-            addedAddress = true;
-        }
-        for (RoutePrefix p : drainPrefixes(options.getInet6Address())) {
-            builder.addAddress(p.address(), p.prefix());
-            addedAddress = true;
-        }
-        if (!addedAddress) {
-            builder.addAddress("172.19.0.1", 30);
-        }
-
-        boolean addedRoute = false;
-        for (RoutePrefix p : drainPrefixes(options.getInet4RouteAddress())) {
-            builder.addRoute(p.address(), p.prefix());
-            addedRoute = true;
-        }
-        for (RoutePrefix p : drainPrefixes(options.getInet6RouteAddress())) {
-            builder.addRoute(p.address(), p.prefix());
-            addedRoute = true;
-        }
-        if (!addedRoute) {
-            builder.addRoute("0.0.0.0", 0);
-        }
-
-        List<String> dnsServers = new ArrayList<>();
-        try {
-            dnsServers = drainStrings(options.getDNSServerAddress());
-        } catch (Exception e) {
-            Log.w(TAG, "TunOptions DNS servers unavailable", e);
-        }
-        if (dnsServers.isEmpty()) {
-            dnsServers.add(ConfigTranslator.TUN_DNS);
-        }
-        for (String dns : dnsServers) {
-            try {
-                builder.addDnsServer(dns);
-            } catch (Exception ignored) {
-                // e.g. a malformed address from the core; TUN DNS fallback above covers us
-            }
-        }
-
-        // Never route our own app through the tunnel (loop prevention,
-        // belt-and-braces alongside protect()).
-        builder.addDisallowedApplication(getPackageName());
-        for (String pkg : drainStringsSafe(options.getIncludePackage())) {
-            try {
-                builder.addAllowedApplication(pkg);
-            } catch (Exception ignored) {
-            }
-        }
-        for (String pkg : drainStringsSafe(options.getExcludePackage())) {
-            try {
-                builder.addDisallowedApplication(pkg);
-            } catch (Exception ignored) {
-            }
-        }
-
-        ParcelFileDescriptor pfd = builder.establish();
-        if (pfd == null) {
-            throw new IllegalStateException("VpnService not prepared (establish() returned null)");
-        }
-        closeTunQuietly();
-        tunFd = pfd;
-        return pfd.detachFd(); // libbox dups the fd internally; we keep ownership
-    }
-
-    @Override
-    public ConnectionOwner findConnectionOwner(int ipProtocol, String sourceAddress, int sourcePort,
-                                               String destinationAddress, int destinationPort)
-            throws Exception {
-        // Per-connection app attribution is not implemented; a stub error
-        // is tolerated by the core.
-        throw new Exception("find connection owner is not implemented");
-    }
-
-    @Override
-    public void startDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception {
-        // CRITICAL: without a real default interface reported, libbox fails
-        // outbound dials with "no available network interface" (proven in
-        // SPIKE-001). Register a NetworkCallback and forward every change.
-        defaultInterfaceListener = listener;
-        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) {
-            throw new Exception("ConnectivityManager unavailable");
-        }
-        networkCallback = new ConnectivityManager.NetworkCallback() {
-            @Override
-            public void onAvailable(Network network) {
-                reportDefaultInterface();
-                noteNetworkChanged();
-            }
-
-            @Override
-            public void onLost(Network network) {
-                reportDefaultInterface();
-                noteNetworkChanged();
-            }
-
-            @Override
-            public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                reportDefaultInterface();
-            }
-
-            @Override
-            public void onLinkPropertiesChanged(Network network, LinkProperties props) {
-                reportDefaultInterface();
-            }
-        };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            cm.registerDefaultNetworkCallback(networkCallback);
-        } else {
-            NetworkRequest request = new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build();
-            cm.registerNetworkCallback(request, networkCallback);
-        }
-        reportDefaultInterface();
-        if (commandServer != null) {
-            commandServer.updateWIFIState();
-        }
-    }
-
-    @Override
-    public void closeDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception {
-        unregisterNetworkCallbackQuietly();
-    }
-
-    private void reportDefaultInterface() {
-        InterfaceUpdateListener listener = defaultInterfaceListener;
-        if (listener == null) {
-            return;
-        }
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) {
-                return;
-            }
-            Network active = cm.getActiveNetwork();
-            if (active == null) {
-                return;
-            }
-            LinkProperties props = cm.getLinkProperties(active);
-            if (props == null) {
-                return;
-            }
-            String name = props.getInterfaceName();
-            if (name == null || name.isEmpty()) {
-                return;
-            }
-            int index = 0;
-            try {
-                java.net.NetworkInterface nif = java.net.NetworkInterface.getByName(name);
-                if (nif != null) {
-                    index = nif.getIndex();
-                }
-            } catch (Exception ignored) {
-            }
-            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-            boolean expensive = caps == null
-                    || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-            // "Constrained" here = the network is restricted (e.g. Data
-            // Saver): NOT_RESTRICTED is the closest Android capability.
-            boolean constrained = caps != null
-                    && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
-            listener.updateDefaultInterface(name, index, expensive, constrained);
-            listener.updateNetworkPath("");
-        } catch (Exception e) {
-            Log.w(TAG, "reporting default interface failed", e);
-        }
-    }
-
-    private void noteNetworkChanged() {
-        if (!STATE_CONNECTED.equals(sState) || commandServer == null) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        if (now - lastResetNetworkMs < RESET_NETWORK_DEBOUNCE_MS) {
-            return;
-        }
-        lastResetNetworkMs = now;
-        try {
-            commandServer.resetNetwork();
-            commandServer.updateWIFIState();
-        } catch (Exception e) {
-            Log.w(TAG, "resetNetwork failed", e);
-        }
-    }
-
-    @Override
-    public NetworkInterfaceIterator getInterfaces() throws Exception {
-        List<NetworkInterface> out = new ArrayList<>();
-        Enumeration<java.net.NetworkInterface> ifs = java.net.NetworkInterface.getNetworkInterfaces();
-        if (ifs == null) {
-            return new NetworkInterfaceListIterator(out);
-        }
-        while (ifs.hasMoreElements()) {
-            java.net.NetworkInterface nif = ifs.nextElement();
-            try {
-                if (myTunName != null && myTunName.equals(nif.getName())) {
-                    continue; // never report our own TUN back to the core
-                }
-                NetworkInterface ni = new NetworkInterface();
-                ni.setIndex(nif.getIndex());
-                ni.setMTU(nif.getMTU());
-                ni.setName(nif.getName());
-                List<String> addresses = new ArrayList<>();
-                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
-                    InetAddress addr = ia.getAddress();
-                    if (addr == null) {
-                        continue;
-                    }
-                    String ip = addr.getHostAddress();
-                    if (ip == null) {
-                        continue;
-                    }
-                    // Strip IPv6 zone suffixes (fe80::…%eth0): libbox
-                    // PANICS on netip.ParsePrefix("fe80::...%eth0/64").
-                    int pct = ip.indexOf('%');
-                    if (pct >= 0) {
-                        ip = ip.substring(0, pct);
-                    }
-                    addresses.add(ip + "/" + ia.getNetworkPrefixLength());
-                }
-                ni.setAddresses(new ListStringIterator(addresses));
-                ni.setFlags(0);
-                ni.setType(interfaceType(nif.getName()));
-                ni.setDNSServer(new ListStringIterator(Collections.<String>emptyList()));
-                ni.setGateway(new ListStringIterator(Collections.<String>emptyList()));
-                ni.setMetered(false);
-                out.add(ni);
-            } catch (Exception e) {
-                Log.w(TAG, "skipping interface " + nif.getName(), e);
-            }
-        }
-        return new NetworkInterfaceListIterator(out);
-    }
-
-    private int interfaceType(String name) {
-        if (name == null) {
-            return Libbox.InterfaceTypeOther;
-        }
-        if (name.startsWith("wlan") || name.startsWith("wifi")) {
-            return Libbox.InterfaceTypeWIFI;
-        }
-        if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("wwan")) {
-            return Libbox.InterfaceTypeCellular;
-        }
-        if (name.startsWith("eth")) {
-            return Libbox.InterfaceTypeEthernet;
-        }
-        return Libbox.InterfaceTypeOther;
-    }
-
-    @Override
-    public boolean underNetworkExtension() {
-        return false;
-    }
-
-    @Override
-    public boolean includeAllNetworks() {
-        return false;
-    }
-
-    @Override
-    public WIFIState readWIFIState() {
-        try {
-            WifiManager wm = (WifiManager) getApplicationContext()
-                    .getSystemService(Context.WIFI_SERVICE);
-            if (wm != null) {
-                WifiInfo info = wm.getConnectionInfo();
-                if (info != null) {
-                    String ssid = info.getSSID();
-                    if (ssid == null || "<unknown ssid>".equals(ssid)) {
-                        ssid = "";
-                    } else if (ssid.length() >= 2 && ssid.startsWith("\"") && ssid.endsWith("\"")) {
-                        ssid = ssid.substring(1, ssid.length() - 1);
-                    }
-                    String bssid = info.getBSSID();
-                    if (bssid == null) {
-                        bssid = "";
-                    }
-                    return Libbox.newWIFIState(ssid, bssid);
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return Libbox.newWIFIState("", "");
-    }
-
-    @Override
-    public void clearDNSCache() {
-        // No app-level DNS cache to flush.
-    }
-
-    @Override
-    public void sendNotification(io.nekohasekai.libbox.Notification notification) throws Exception {
-        if (notification == null) {
-            return;
-        }
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) {
-                return;
-            }
-            String text = notification.getBody() != null && !notification.getBody().isEmpty()
-                    ? notification.getBody()
-                    : notification.getTitle();
-            if (text == null || text.isEmpty()) {
-                return;
-            }
-            Notification n = buildNotification(text);
-            nm.notify(notification.getIdentifier(), notification.getTypeID(), n);
-        } catch (Exception e) {
-            Log.w(TAG, "forwarding libbox notification failed", e);
-        }
-    }
-
-    @Override
-    public void cancelNotification(String identifier, int typeID) throws Exception {
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                nm.cancel(identifier, typeID);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    @Override
-    public void startNeighborMonitor(NeighborUpdateListener listener) throws Exception {
-        // No-op on Android.
-    }
-
-    @Override
-    public void closeNeighborMonitor(NeighborUpdateListener listener) throws Exception {
-        // No-op on Android.
-    }
-
-    @Override
-    public void registerMyInterface(String name) {
-        myTunName = name;
-    }
-
-    @Override
-    public boolean usePlatformShell() {
-        return false;
-    }
-
-    @Override
-    public void checkPlatformShell() throws Exception {
-        throw new Exception("platform shell is not supported");
-    }
-
-    @Override
-    public ShellSession openShellSession(PlatformUser user, String command, StringIterator environ,
-                                         String term, int rows, int cols) throws Exception {
-        throw new Exception("platform shell is not supported");
-    }
-
-    @Override
-    public PlatformUser lookupUser(String username) throws Exception {
-        throw new Exception("user lookup is not supported");
-    }
-
-    @Override
-    public String lookupSFTPServer() throws Exception {
-        throw new Exception("SFTP server lookup is not supported");
-    }
-
-    @Override
-    public String readSystemSSHHostKey() throws Exception {
-        throw new Exception("system SSH host key is not available");
-    }
-
-    @Override
-    public String tailscaleHostname() {
-        return "";
-    }
-
-    @Override
-    public boolean usePlatformBridge() {
-        return false;
-    }
-
-    @Override
-    public BridgeSession createBridge(BridgeOptions options) throws Exception {
-        throw new Exception("platform bridge is not supported");
-    }
-
-    // ------------------------------------------------------------------
     // Usage metering (native — survives the UI being gone)
     // ------------------------------------------------------------------
 
@@ -1293,12 +919,21 @@ public class MetaVpnService extends VpnService
     }
 
     /**
-     * Reports the delta (bytes since the last successful report) to the
-     * panel. Never re-reports, never drops silently: on failure the delta
-     * stays pending for the next attempt. On 401 reporting stops (the
-     * token is dead) but the pending bytes are kept for the next connect
-     * with a fresh token.
+     * Re-bases the per-point counters for a fresh point (its stats start
+     * at 0). Call after {@link #capturePendingDelta} — the unreported
+     * delta is already safe in the pending bucket. The displayed session
+     * totals are kept continuous by the caller folding the old totals
+     * into {@code sessionBaseUp/Down} first (reload path) or resetting
+     * them (fresh connect).
      */
+    private void resetSessionTotals() {
+        lastSeenUp = 0;
+        lastSeenDown = 0;
+        lastReportedUp = 0;
+        lastReportedDown = 0;
+        persistUsageWatermark();
+    }
+
     /**
      * Remaining GB to report to the UI from a /profile/set-usage auth_user.
      * Returns null for unlimited plans (is_unlimited) or when the panel sent
@@ -1313,6 +948,13 @@ public class MetaVpnService extends VpnService
         return Double.isNaN(remaining) ? null : remaining;
     }
 
+    /**
+     * Reports the delta (bytes since the last successful report) to the
+     * panel. Never re-reports, never drops silently: on failure the delta
+     * stays pending for the next attempt. On 401 reporting stops (the
+     * token is dead) but the pending bytes are kept for the next connect
+     * with a fresh token.
+     */
     private void reportUsageOnce() {
         if (currentParams == null || currentParams.token == null || currentParams.token.isEmpty()) {
             return;
@@ -1440,20 +1082,19 @@ public class MetaVpnService extends VpnService
     }
 
     // ------------------------------------------------------------------
-    // Rule-set downloads (best effort — never blocks connect)
+    // Geodata downloads (best effort — never blocks connect)
     // ------------------------------------------------------------------
 
-    private void downloadRuleSetsBestEffort() {
+    private void downloadGeodataBestEffort() {
         File dir = workingDir(this);
         dir.mkdirs();
-        downloadRuleSet(RULESET_IR_GEOSITE_URL, new File(dir, ConfigTranslator.RULESET_GEOSITE_IR));
-        downloadRuleSet(RULESET_IR_GEOIP_URL, new File(dir, ConfigTranslator.RULESET_GEOIP_IR));
-        downloadRuleSet(RULESET_ADS_URL, new File(dir, ConfigTranslator.RULESET_ADS));
+        downloadGeodata(GEOIP_URL, new File(dir, ConfigTranslator.GEOIP_FILE));
+        downloadGeodata(GEOSITE_URL, new File(dir, ConfigTranslator.GEOSITE_FILE));
     }
 
-    private void downloadRuleSet(String url, File dest) {
+    private void downloadGeodata(String url, File dest) {
         try {
-            if (dest.isFile() && System.currentTimeMillis() - dest.lastModified() < RULESET_MAX_AGE_MS) {
+            if (dest.isFile() && System.currentTimeMillis() - dest.lastModified() < GEODATA_MAX_AGE_MS) {
                 return; // fresh cache
             }
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
@@ -1462,7 +1103,7 @@ public class MetaVpnService extends VpnService
             conn.setRequestProperty("User-Agent", "MetaVPN/1.0");
             int code = conn.getResponseCode();
             if (code != 200) {
-                Log.w(TAG, "rule-set download HTTP " + code + " for " + url);
+                Log.w(TAG, "geodata download HTTP " + code + " for " + url);
                 conn.disconnect();
                 return;
             }
@@ -1479,37 +1120,14 @@ public class MetaVpnService extends VpnService
             conn.disconnect();
             if (!tmp.renameTo(dest)) {
                 tmp.delete();
-                Log.w(TAG, "could not install rule set " + dest.getName());
+                Log.w(TAG, "could not install geodata " + dest.getName());
             } else {
-                Log.i(TAG, "rule set cached: " + dest.getName());
+                Log.i(TAG, "geodata cached: " + dest.getName());
             }
         } catch (Exception e) {
             // Never block connect on this — the translator falls back to
-            // inline domain_suffix rules.
-            Log.w(TAG, "rule-set download failed for " + url + ": " + e.getMessage());
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Kill-switch blocking config
-    // ------------------------------------------------------------------
-
-    /** Same config with route.final = block (traffic goes nowhere). */
-    static String blockingConfig(String singBoxJson) {
-        try {
-            JSONObject config = new JSONObject(singBoxJson);
-            JSONObject route = config.optJSONObject("route");
-            if (route == null) {
-                route = new JSONObject();
-                config.put("route", route);
-            }
-            route.put("final", "block");
-            return config.toString();
-        } catch (Exception e) {
-            Log.w(TAG, "blocking config build failed, using minimal block config", e);
-            return "{\"log\":{\"level\":\"warn\"},\"inbounds\":[],\"outbounds\":"
-                    + "[{\"type\":\"block\",\"tag\":\"block\"}],"
-                    + "\"route\":{\"final\":\"block\"}}";
+            // the inline .ir domain rule.
+            Log.w(TAG, "geodata download failed for " + url + ": " + e.getMessage());
         }
     }
 
@@ -1641,90 +1259,5 @@ public class MetaVpnService extends VpnService
         p.killSwitch = prefs.getBoolean(KEY_KILL_SWITCH, false);
         p.autoConnect = prefs.getBoolean(KEY_AUTOCONNECT, true);
         return p;
-    }
-
-    // ------------------------------------------------------------------
-    // Iterator helpers (libbox Go interfaces implemented in Java)
-    // ------------------------------------------------------------------
-
-    private static List<RoutePrefix> drainPrefixes(RoutePrefixIterator it) {
-        List<RoutePrefix> out = new ArrayList<>();
-        try {
-            while (it != null && it.hasNext()) {
-                RoutePrefix p = it.next();
-                if (p != null) {
-                    out.add(p);
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return out;
-    }
-
-    private static List<String> drainStrings(StringIterator it) throws Exception {
-        List<String> out = new ArrayList<>();
-        if (it == null) {
-            return out;
-        }
-        while (it.hasNext()) {
-            String s = it.next();
-            if (s != null && !s.isEmpty()) {
-                out.add(s);
-            }
-        }
-        return out;
-    }
-
-    private static List<String> drainStringsSafe(StringIterator it) {
-        try {
-            return drainStrings(it);
-        } catch (Exception ignored) {
-            return new ArrayList<>();
-        }
-    }
-
-    /** Java implementation of libbox's StringIterator. */
-    private static final class ListStringIterator implements StringIterator {
-        private final List<String> values;
-        private int pos;
-
-        ListStringIterator(List<String> values) {
-            this.values = values != null ? values : new ArrayList<>();
-        }
-
-        @Override
-        public int len() {
-            return values.size();
-        }
-
-        @Override
-        public boolean hasNext() {
-            return pos < values.size();
-        }
-
-        @Override
-        public String next() {
-            return pos < values.size() ? values.get(pos++) : "";
-        }
-    }
-
-    /** Java implementation of libbox's NetworkInterfaceIterator. */
-    private static final class NetworkInterfaceListIterator implements NetworkInterfaceIterator {
-        private final List<NetworkInterface> values;
-        private int pos;
-
-        NetworkInterfaceListIterator(List<NetworkInterface> values) {
-            this.values = values != null ? values : new ArrayList<>();
-        }
-
-        @Override
-        public boolean hasNext() {
-            return pos < values.size();
-        }
-
-        @Override
-        public NetworkInterface next() {
-            return pos < values.size() ? values.get(pos++) : null;
-        }
     }
 }

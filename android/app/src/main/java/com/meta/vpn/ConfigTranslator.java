@@ -28,22 +28,47 @@ import javax.crypto.spec.SecretKeySpec;
  * ({@code info} field, see {@link #decryptInfo}). The payload is either
  * an Xray JSON config (vless / vmess / shadowsocks — the only branches
  * the panel converter has, see /opt/metavpn/worker/src/xray.ts) or a
- * raw share URI (trojan / hysteria2 / tuic / wireguard / anything the
- * converter does not know — it returns the URI unchanged).</p>
+ * raw share URI (trojan / anything the converter does not know — it
+ * returns the URI unchanged).</p>
  *
- * <p>Output: a sing-box 1.14.x JSON config string with a TUN inbound,
- * DoH DNS, direct/block/dns-out outbounds and the app's routing rules
- * (ad-block, .ir direct). WireGuard is emitted as a top-level
- * {@code endpoints} entry, never as an outbound (sing-box &gt;= 1.12).</p>
+ * <p>Output: an Xray-core JSON config string for the Go wrapper
+ * ({@code metavpn/xraymobile}, Xray-core v26.11.9) with a TUN inbound,
+ * DNS, direct/block/dns outbounds and the app's routing rules (ad-block,
+ * .ir direct). The {@code proxy} outbound from an Xray JSON input is
+ * taken AS-IS — it is already valid Xray; share URIs are parsed into
+ * Xray-shaped outbound JSON.</p>
  *
- * <p>Unknown protocols / schemes throw {@link IllegalArgumentException}
- * with a clear message — the service must never start a tunnel with a
- * guessed config.</p>
+ * <p>Two things about the generated config that differ from the previous
+ * core's output:</p>
+ * <ul>
+ *   <li>The TUN fd is <b>not</b> in the JSON. Xray-core reads it from
+ *       the process environment ({@code xray.tun.fd}, see the
+ *       xray-mobile README); the {@code tunFd} parameter here exists
+ *       so the call site passes the fd through the same call, and is
+ *       validated (&gt; 0) but not embedded. The TUN interface address
+ *       (172.19.0.1/30) is likewise assigned by Android's
+ *       {@code VpnService.Builder}, not by Xray — the tun inbound has
+ *       no address or stack field in Xray (its packet stack is built
+ *       into the core; there is no "gvisor stack" option to select).</li>
+ *   <li>Traffic counters need the <b>system</b> policy, not just the
+ *       level-0 user policy: the outbound counters
+ *       ({@code outbound>>>proxy>>>traffic>>>uplink/downlink}) are
+ *       gated on {@code policy.system.statsOutboundUplink/Downlink}
+ *       (xray-core app/proxyman/outbound/handler.go). The generated
+ *       config therefore enables both the level-0 user stats and the
+ *       system outbound stats.</li>
+ * </ul>
+ *
+ * <p>Hysteria2, TUIC and WireGuard are <b>no longer supported</b> after
+ * the Xray core switch — Xray-core has no such outbounds, so their
+ * URIs (and JSON) now throw {@link IllegalArgumentException} instead
+ * of producing a config. Unknown protocols / schemes also throw — the
+ * service must never start a tunnel with a guessed config.</p>
  *
  * <p>Validation: {@link #validate(String)} does structural checks only.
- * The real libbox check ({@code Libbox.checkConfig}) lives in
- * {@link MetaVpnService} because the libbox AAR is not on the unit-test
- * classpath.</p>
+ * The real config check (full parse by Xray-core) happens in
+ * {@code XrayPoint} construction ({@code NewXrayPoint}), before the
+ * TUN is established.</p>
  */
 public final class ConfigTranslator {
 
@@ -58,14 +83,12 @@ public final class ConfigTranslator {
     public static final String TUN_DNS = "172.19.0.2";
     public static final int TUN_MTU = 1500;
 
-    /** Rule-set file names under the libbox working dir (see MetaVpnService). */
-    public static final String RULESET_GEOSITE_IR = "geosite-ir.srs";
-    public static final String RULESET_GEOIP_IR = "geoip-ir.srs";
-    public static final String RULESET_ADS = "geosite-category-ads-all.srs";
+    /** Geodata file names under the working dir (see MetaVpnService). */
+    public static final String GEOIP_FILE = "geoip.dat";
+    public static final String GEOSITE_FILE = "geosite.dat";
 
     /**
-     * Inline ad/tracker domains used when the ads rule-set file is not
-     * available (or ad-block is on but the download failed). These are
+     * Inline ad/tracker domains used when ad-block is on. These are
      * well-known advertising/analytics/tracking hosts only — never whole
      * content platforms.
      */
@@ -109,11 +132,12 @@ public final class ConfigTranslator {
         /** Route Iranian domains / IPs direct (not through the proxy). */
         public boolean directIr;
         /**
-         * Absolute directory holding cached *.srs rule-set files, or null.
-         * When a needed file exists it is referenced as a {@code type: local}
-         * rule set; otherwise the translator falls back to inline
-         * {@code domain_suffix} rules. Pure {@link java.io.File} existence
-         * checks — still unit-testable.
+         * Absolute directory holding cached geodata files
+         * ({@code geoip.dat} / {@code geosite.dat}), or null. When a
+         * needed file exists the translator emits {@code geoip:} /
+         * {@code geosite:} routing rules; otherwise it falls back to
+         * the inline {@code .ir} domain rule. Pure {@link java.io.File}
+         * existence checks — still unit-testable.
          */
         public String ruleSetDir;
 
@@ -252,50 +276,56 @@ public final class ConfigTranslator {
     // ------------------------------------------------------------------
 
     /**
-     * Translates a decrypted /connect payload into a sing-box 1.14.x
-     * config JSON string.
+     * Translates a decrypted /connect payload into an Xray-core JSON
+     * config string.
      *
-     * @throws IllegalArgumentException on unknown protocols/schemes or
-     *                                  malformed payloads.
+     * @param decryptedPayload the decrypted /connect payload (Xray JSON
+     *                         or a share URI).
+     * @param options          routing options (ad-block, direct-ir,
+     *                         geodata dir).
+     * @param tunFd            the detached TUN fd from
+     *                         {@code VpnService.Builder.establish()}.
+     *                         It is validated here but NOT embedded in
+     *                         the JSON — Xray-core reads it from the
+     *                         process environment
+     *                         ({@code xray.tun.fd}) when the wrapper
+     *                         starts the instance.
+     * @throws IllegalArgumentException on unknown protocols/schemes,
+     *                                  malformed payloads, or a
+     *                                  protocol that is no longer
+     *                                  supported after the Xray core
+     *                                  switch.
      */
-    public static String toSingBoxConfig(String decryptedPayload, Options options) {
+    public static String toXrayConfig(String decryptedPayload, Options options, int tunFd) {
         if (decryptedPayload == null || decryptedPayload.trim().isEmpty()) {
             throw new IllegalArgumentException("Empty server config");
+        }
+        if (tunFd <= 0) {
+            throw new IllegalArgumentException("Invalid TUN fd: " + tunFd);
         }
         if (options == null) {
             options = new Options();
         }
         String payload = decryptedPayload.trim();
-        ProxyResult proxy;
+        JSONObject proxy;
         if (payload.startsWith("{")) {
             proxy = translateXrayJson(payload);
         } else {
             proxy = translateUri(payload);
         }
-        return buildConfig(proxy, options);
-    }
-
-    /** Holds either a sing-box outbound or a WireGuard endpoint. */
-    private static class ProxyResult {
-        JSONObject outbound; // null for WireGuard
-        JSONObject endpoint; // non-null only for WireGuard
+        return buildXrayConfig(proxy, options);
     }
 
     // ------------------------------------------------------------------
-    // Xray JSON input
+    // Xray JSON input — the proxy outbound is taken AS-IS
     // ------------------------------------------------------------------
 
-    private static ProxyResult translateXrayJson(String json) {
+    private static JSONObject translateXrayJson(String json) {
         JSONObject root;
         try {
             root = new JSONObject(json);
         } catch (JSONException e) {
             throw new IllegalArgumentException("Server config is not valid JSON: " + e.getMessage());
-        }
-        // WireGuard carried as JSON: {"private_key": "...", "peers": [...]}
-        // (the panel has no converter branch for it, but accept it if seen).
-        if (root.has("peers") && (root.has("private_key") || root.has("privateKey"))) {
-            return wireGuardEndpointFromJson(root);
         }
         JSONArray outbounds = root.optJSONArray("outbounds");
         if (outbounds == null) {
@@ -313,298 +343,57 @@ public final class ConfigTranslator {
             throw new IllegalArgumentException("Xray config has no outbound tagged \"proxy\"");
         }
         String protocol = proxy.optString("protocol", "");
-        JSONObject settings = proxy.optJSONObject("settings");
-        JSONObject stream = proxy.optJSONObject("streamSettings");
-        if (settings == null) {
-            throw new IllegalArgumentException("Xray proxy outbound has no settings");
-        }
-        ProxyResult result = new ProxyResult();
         switch (protocol) {
             case "vless":
-                result.outbound = xrayVless(settings, stream);
-                break;
             case "vmess":
-                result.outbound = xrayVmess(settings, stream);
-                break;
             case "shadowsocks":
-                result.outbound = xrayShadowsocks(settings);
-                break;
             case "trojan":
-                result.outbound = xrayTrojan(settings, stream);
-                break;
+                if (proxy.optJSONObject("settings") == null) {
+                    throw new IllegalArgumentException("Xray proxy outbound has no settings");
+                }
+                // AS-IS: the panel's converter already produced valid
+                // Xray for these protocols (streamSettings included).
+                return proxy;
+            case "hysteria2":
+            case "hy2":
+            case "tuic":
+            case "wireguard":
+                throw new IllegalArgumentException(
+                        "Protocol \"" + protocol + "\" is no longer supported after the Xray core switch");
             default:
                 throw new IllegalArgumentException(
                         "Unsupported Xray protocol: \"" + protocol + "\" "
                                 + "(supported: vless, vmess, shadowsocks, trojan)");
         }
-        return result;
-    }
-
-    private static JSONObject xrayVless(JSONObject settings, JSONObject stream) {
-        JSONObject vnext = firstOf(settings, "vnext");
-        JSONObject user = firstOf(vnext, "users");
-        String address = required(vnext, "address", "vless server address");
-        int port = vnext.optInt("port", 443);
-        String uuid = required(user, "id", "vless uuid");
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "vless");
-            out.put("tag", PROXY_TAG);
-            out.put("server", address);
-            out.put("server_port", port);
-            out.put("uuid", uuid);
-            String flow = user.optString("flow", "");
-            if (!flow.isEmpty()) {
-                out.put("flow", flow);
-            }
-            applyStreamSettings(out, stream);
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build vless outbound: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static JSONObject xrayVmess(JSONObject settings, JSONObject stream) {
-        JSONObject vnext = firstOf(settings, "vnext");
-        JSONObject user = firstOf(vnext, "users");
-        String address = required(vnext, "address", "vmess server address");
-        int port = vnext.optInt("port", 443);
-        String uuid = required(user, "id", "vmess uuid");
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "vmess");
-            out.put("tag", PROXY_TAG);
-            out.put("server", address);
-            out.put("server_port", port);
-            out.put("uuid", uuid);
-            out.put("security", user.optString("security", "auto"));
-            out.put("alter_id", user.optInt("alterId", 0));
-            applyStreamSettings(out, stream);
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build vmess outbound: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static JSONObject xrayShadowsocks(JSONObject settings) {
-        JSONObject server = firstOf(settings, "servers");
-        String address = required(server, "address", "shadowsocks server address");
-        int port = server.optInt("port", 8388);
-        String method = required(server, "method", "shadowsocks method");
-        String password = required(server, "password", "shadowsocks password");
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "shadowsocks");
-            out.put("tag", PROXY_TAG);
-            out.put("server", address);
-            out.put("server_port", port);
-            out.put("method", method);
-            out.put("password", password);
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build shadowsocks outbound: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static JSONObject xrayTrojan(JSONObject settings, JSONObject stream) {
-        JSONObject server = firstOf(settings, "servers");
-        String address = required(server, "address", "trojan server address");
-        int port = server.optInt("port", 443);
-        String password = required(server, "password", "trojan password");
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "trojan");
-            out.put("tag", PROXY_TAG);
-            out.put("server", address);
-            out.put("server_port", port);
-            out.put("password", password);
-            applyStreamSettings(out, stream);
-            // Trojan is TLS-only in practice; if the stream carried no TLS
-            // info, enable TLS against the server address.
-            if (!out.has("tls")) {
-                JSONObject tls = new JSONObject();
-                tls.put("enabled", true);
-                tls.put("server_name", address);
-                out.put("tls", tls);
-            }
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build trojan outbound: " + e.getMessage());
-        }
-        return out;
-    }
-
-    /**
-     * Maps Xray streamSettings (network/security + per-network settings)
-     * onto sing-box {@code tls} / {@code transport}.
-     */
-    private static void applyStreamSettings(JSONObject out, JSONObject stream) throws JSONException {
-        if (stream == null) {
-            return;
-        }
-        String network = stream.optString("network", "tcp");
-        String security = stream.optString("security", "none");
-
-        // --- TLS ---
-        if ("reality".equals(security)) {
-            JSONObject reality = stream.optJSONObject("realitySettings");
-            if (reality == null) {
-                throw new IllegalArgumentException("REALITY security without realitySettings");
-            }
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", optString(reality, "serverName", out.optString("server", "")));
-            JSONObject utls = new JSONObject();
-            utls.put("enabled", true);
-            utls.put("fingerprint", optString(reality, "fingerprint", "chrome"));
-            tls.put("utls", utls);
-            JSONObject realityObj = new JSONObject();
-            realityObj.put("enabled", true);
-            realityObj.put("public_key", required(reality, "publicKey", "reality public key"));
-            realityObj.put("short_id", reality.optString("shortId", ""));
-            tls.put("reality", realityObj);
-            out.put("tls", tls);
-        } else if ("tls".equals(security)) {
-            JSONObject tlsSettings = stream.optJSONObject("tlsSettings");
-            if (tlsSettings == null) {
-                tlsSettings = new JSONObject();
-            }
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", optString(tlsSettings, "serverName", out.optString("server", "")));
-            if (tlsSettings.optBoolean("allowInsecure", false)) {
-                tls.put("insecure", true);
-            }
-            JSONArray alpn = optStringArray(tlsSettings, "alpn");
-            if (alpn != null && alpn.length() > 0) {
-                tls.put("alpn", alpn);
-            }
-            String fp = tlsSettings.optString("fingerprint", "");
-            if (!fp.isEmpty()) {
-                JSONObject utls = new JSONObject();
-                utls.put("enabled", true);
-                utls.put("fingerprint", fp);
-                tls.put("utls", utls);
-            }
-            out.put("tls", tls);
-        }
-
-        // --- Transport ---
-        if ("ws".equals(network)) {
-            JSONObject ws = stream.optJSONObject("wsSettings");
-            JSONObject transport = new JSONObject();
-            transport.put("type", "ws");
-            if (ws != null) {
-                transport.put("path", ws.optString("path", "/"));
-                JSONObject headers = ws.optJSONObject("headers");
-                if (headers != null) {
-                    String host = firstString(headers, "Host");
-                    if (host != null && !host.isEmpty()) {
-                        JSONObject h = new JSONObject();
-                        h.put("Host", host);
-                        transport.put("headers", h);
-                    }
-                }
-            }
-            out.put("transport", transport);
-        } else if ("grpc".equals(network)) {
-            JSONObject grpc = stream.optJSONObject("grpcSettings");
-            JSONObject transport = new JSONObject();
-            transport.put("type", "grpc");
-            if (grpc != null) {
-                transport.put("service_name", grpc.optString("serviceName", ""));
-            }
-            out.put("transport", transport);
-        } else if ("xhttp".equals(network) || "splithttp".equals(network)) {
-            // sing-box 1.14 speaks XHTTP via the "httpupgrade" transport.
-            JSONObject settings = stream.optJSONObject("xhttpSettings");
-            if (settings == null) {
-                settings = stream.optJSONObject("splithttpSettings");
-            }
-            JSONObject transport = new JSONObject();
-            transport.put("type", "httpupgrade");
-            if (settings != null) {
-                transport.put("path", settings.optString("path", "/"));
-                String host = settings.optString("host", "");
-                if (!host.isEmpty()) {
-                    transport.put("host", host);
-                }
-            }
-            out.put("transport", transport);
-        } else if ("tcp".equals(network)) {
-            JSONObject tcp = stream.optJSONObject("tcpSettings");
-            JSONObject header = tcp != null ? tcp.optJSONObject("header") : null;
-            if (header != null && "http".equals(header.optString("type", ""))) {
-                // Xray TCP+HTTP-header masquerade; sing-box "http" is the
-                // closest transport (HTTP/2-style host/path).
-                JSONObject request = header.optJSONObject("request");
-                JSONObject transport = new JSONObject();
-                transport.put("type", "http");
-                if (request != null) {
-                    JSONArray path = request.optJSONArray("path");
-                    if (path != null && path.length() > 0) {
-                        transport.put("path", path.optString(0, "/"));
-                    }
-                    JSONObject headers = request.optJSONObject("headers");
-                    if (headers != null) {
-                        JSONArray hostArr = headers.optJSONArray("Host");
-                        if (hostArr != null && hostArr.length() > 0) {
-                            JSONArray host = new JSONArray();
-                            host.put(hostArr.optString(0, ""));
-                            transport.put("host", host);
-                        }
-                    }
-                }
-                out.put("transport", transport);
-            }
-            // Plain TCP: no transport object (sing-box default).
-        } else if ("kcp".equals(network) || "quic".equals(network) || "httpupgrade".equals(network)) {
-            // Pass the network through as a transport type of the same name;
-            // sing-box accepts tcp/ws/grpc/quic/http/httpupgrade.
-            JSONObject transport = new JSONObject();
-            transport.put("type", network);
-            out.put("transport", transport);
-        }
-        // Unknown networks are ignored (plain TCP) rather than failing the
-        // whole config — the TLS/security part above is what matters.
     }
 
     // ------------------------------------------------------------------
-    // Share-URI input
+    // Share-URI input — parsed into Xray-shaped outbound JSON
     // ------------------------------------------------------------------
 
-    private static ProxyResult translateUri(String uriString) {
+    private static JSONObject translateUri(String uriString) {
         String scheme = schemeOf(uriString);
-        ProxyResult result = new ProxyResult();
         switch (scheme) {
             case "vless":
-                result.outbound = uriVless(uriString);
-                break;
+                return uriVless(uriString);
             case "vmess":
-                result.outbound = uriVmess(uriString);
-                break;
+                return uriVmess(uriString);
             case "trojan":
-                result.outbound = uriTrojan(uriString);
-                break;
+                return uriTrojan(uriString);
             case "ss":
-                result.outbound = uriShadowsocks(uriString);
-                break;
+                return uriShadowsocks(uriString);
             case "hysteria2":
             case "hy2":
-                result.outbound = uriHysteria2(uriString);
-                break;
             case "tuic":
-                result.outbound = uriTuic(uriString);
-                break;
             case "wireguard":
             case "wg":
-                result.endpoint = uriWireGuard(uriString);
-                break;
+                throw new IllegalArgumentException(
+                        "Protocol \"" + scheme + "\" is no longer supported after the Xray core switch");
             default:
                 throw new IllegalArgumentException(
                         "Unsupported server URI scheme: \"" + scheme + "\" "
-                                + "(supported: vless, vmess, trojan, ss, hysteria2, tuic, wireguard)");
+                                + "(supported: vless, vmess, trojan, ss)");
         }
-        return result;
     }
 
     private static String schemeOf(String uriString) {
@@ -622,22 +411,32 @@ public final class ConfigTranslator {
         Map<String, String> q = parseQuery(uri.getRawQuery());
         String host = requiredHost(uri);
         int port = uri.getPort() > 0 ? uri.getPort() : 443;
-        JSONObject out = new JSONObject();
         try {
-            out.put("type", "vless");
-            out.put("tag", PROXY_TAG);
-            out.put("server", host);
-            out.put("server_port", port);
-            out.put("uuid", uuid);
+            JSONObject user = new JSONObject();
+            user.put("id", uuid);
+            user.put("encryption", "none");
             String flow = q.get("flow");
             if (flow != null && !flow.isEmpty()) {
-                out.put("flow", flow);
+                user.put("flow", flow);
             }
-            applyUriTlsAndTransport(out, q, host);
+            JSONObject vnext = new JSONObject();
+            vnext.put("address", host);
+            vnext.put("port", port);
+            vnext.put("users", new JSONArray().put(user));
+            JSONObject settings = new JSONObject();
+            settings.put("vnext", new JSONArray().put(vnext));
+            JSONObject out = new JSONObject();
+            out.put("tag", PROXY_TAG);
+            out.put("protocol", "vless");
+            out.put("settings", settings);
+            JSONObject stream = xrayStreamSettings(q, host);
+            if (stream != null) {
+                out.put("streamSettings", stream);
+            }
+            return out;
         } catch (JSONException e) {
             throw new IllegalArgumentException("Failed to build vless outbound: " + e.getMessage());
         }
-        return out;
     }
 
     private static JSONObject uriVmess(String uriString) {
@@ -662,63 +461,67 @@ public final class ConfigTranslator {
         String uuid = required(vmess, "id", "vmess uuid");
         String net = vmess.optString("net", "tcp");
         String tlsMode = vmess.optString("tls", "none");
-        JSONObject out = new JSONObject();
         try {
-            out.put("type", "vmess");
-            out.put("tag", PROXY_TAG);
-            out.put("server", address);
-            out.put("server_port", port);
-            out.put("uuid", uuid);
-            out.put("security", vmess.optString("scy", "auto"));
+            JSONObject user = new JSONObject();
+            user.put("id", uuid);
             int aid = 0;
             try {
                 aid = Integer.parseInt(vmess.optString("aid", "0"));
             } catch (NumberFormatException ignored) {
             }
-            out.put("alter_id", aid);
+            user.put("alterId", aid);
+            user.put("security", vmess.optString("scy", "auto"));
+            JSONObject vnext = new JSONObject();
+            vnext.put("address", address);
+            vnext.put("port", port);
+            vnext.put("users", new JSONArray().put(user));
+            JSONObject settings = new JSONObject();
+            settings.put("vnext", new JSONArray().put(vnext));
+            JSONObject out = new JSONObject();
+            out.put("tag", PROXY_TAG);
+            out.put("protocol", "vmess");
+            out.put("settings", settings);
+            JSONObject stream = new JSONObject();
+            stream.put("network", net);
             if ("tls".equals(tlsMode)) {
-                JSONObject tls = new JSONObject();
-                tls.put("enabled", true);
-                tls.put("server_name", firstNonEmpty(vmess.optString("sni", ""), address));
+                stream.put("security", "tls");
+                JSONObject tlsSettings = new JSONObject();
+                tlsSettings.put("serverName", firstNonEmpty(vmess.optString("sni", ""), address));
                 String fp = vmess.optString("fp", "");
                 if (!fp.isEmpty()) {
-                    JSONObject utls = new JSONObject();
-                    utls.put("enabled", true);
-                    utls.put("fingerprint", fp);
-                    tls.put("utls", utls);
+                    tlsSettings.put("fingerprint", fp);
                 }
-                out.put("tls", tls);
+                stream.put("tlsSettings", tlsSettings);
+            } else {
+                stream.put("security", "none");
             }
             if ("ws".equals(net)) {
-                JSONObject transport = new JSONObject();
-                transport.put("type", "ws");
-                transport.put("path", firstNonEmpty(vmess.optString("path", ""), "/"));
+                JSONObject ws = new JSONObject();
+                ws.put("path", firstNonEmpty(vmess.optString("path", ""), "/"));
                 String hostHdr = firstNonEmpty(vmess.optString("host", ""), vmess.optString("sni", ""));
                 if (!hostHdr.isEmpty()) {
-                    JSONObject h = new JSONObject();
-                    h.put("Host", hostHdr);
-                    transport.put("headers", h);
+                    ws.put("headers", new JSONObject().put("Host", hostHdr));
                 }
-                out.put("transport", transport);
+                stream.put("wsSettings", ws);
             } else if ("grpc".equals(net)) {
-                JSONObject transport = new JSONObject();
-                transport.put("type", "grpc");
-                transport.put("service_name", vmess.optString("path", ""));
-                out.put("transport", transport);
+                JSONObject grpc = new JSONObject();
+                grpc.put("serviceName", vmess.optString("path", ""));
+                stream.put("grpcSettings", grpc);
             } else if ("xhttp".equals(net) || "splithttp".equals(net)) {
-                JSONObject transport = new JSONObject();
-                transport.put("type", "httpupgrade");
-                transport.put("path", firstNonEmpty(vmess.optString("path", ""), "/"));
+                JSONObject xhttp = new JSONObject();
+                xhttp.put("path", firstNonEmpty(vmess.optString("path", ""), "/"));
                 String hostHdr = vmess.optString("host", "");
                 if (!hostHdr.isEmpty()) {
-                    transport.put("host", hostHdr);
+                    xhttp.put("host", hostHdr);
                 }
-                out.put("transport", transport);
+                stream.put("network", "xhttp");
+                stream.put("xhttpSettings", xhttp);
             }
+            out.put("streamSettings", stream);
+            return out;
         } catch (JSONException e) {
             throw new IllegalArgumentException("Failed to build vmess outbound: " + e.getMessage());
         }
-        return out;
     }
 
     private static JSONObject uriTrojan(String uriString) {
@@ -727,37 +530,40 @@ public final class ConfigTranslator {
         Map<String, String> q = parseQuery(uri.getRawQuery());
         String host = requiredHost(uri);
         int port = uri.getPort() > 0 ? uri.getPort() : 443;
-        JSONObject out = new JSONObject();
         try {
-            out.put("type", "trojan");
+            JSONObject server = new JSONObject();
+            server.put("address", host);
+            server.put("port", port);
+            server.put("password", password);
+            JSONObject settings = new JSONObject();
+            settings.put("servers", new JSONArray().put(server));
+            JSONObject out = new JSONObject();
             out.put("tag", PROXY_TAG);
-            out.put("server", host);
-            out.put("server_port", port);
-            out.put("password", password);
-            // TLS is effectively mandatory for Trojan.
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", firstNonEmpty(q.get("sni"), q.get("peer"), host));
-            if ("1".equals(q.get("allowInsecure")) || "1".equals(q.get("insecure"))) {
-                tls.put("insecure", true);
-            }
+            out.put("protocol", "trojan");
+            out.put("settings", settings);
+            // Trojan is TLS-only in practice.
+            JSONObject stream = new JSONObject();
+            stream.put("network", firstNonEmpty(q.get("type"), "tcp"));
+            stream.put("security", "tls");
+            JSONObject tlsSettings = new JSONObject();
+            tlsSettings.put("serverName", firstNonEmpty(q.get("sni"), q.get("peer"), host));
             String alpn = q.get("alpn");
             if (alpn != null && !alpn.isEmpty()) {
-                tls.put("alpn", new JSONArray(Arrays.asList(alpn.split(","))));
+                tlsSettings.put("alpn", new JSONArray(Arrays.asList(alpn.split(","))));
             }
             String fp = q.get("fp");
             if (fp != null && !fp.isEmpty()) {
-                JSONObject utls = new JSONObject();
-                utls.put("enabled", true);
-                utls.put("fingerprint", fp);
-                tls.put("utls", utls);
+                tlsSettings.put("fingerprint", fp);
             }
-            out.put("tls", tls);
-            applyUriTransport(out, q);
+            // NOTE: Xray-core >= v26.2 removed the "allowInsecure" TLS
+            // option — it is deliberately not emitted here.
+            stream.put("tlsSettings", tlsSettings);
+            applyUriTransportXray(stream, q);
+            out.put("streamSettings", stream);
+            return out;
         } catch (JSONException e) {
             throw new IllegalArgumentException("Failed to build trojan outbound: " + e.getMessage());
         }
-        return out;
     }
 
     private static JSONObject uriShadowsocks(String uriString) {
@@ -831,334 +637,123 @@ public final class ConfigTranslator {
         if (host == null || host.isEmpty()) {
             throw new IllegalArgumentException("shadowsocks URI has no server address");
         }
-        JSONObject out = new JSONObject();
         try {
-            out.put("type", "shadowsocks");
+            JSONObject server = new JSONObject();
+            server.put("address", host);
+            server.put("port", port);
+            server.put("method", method);
+            server.put("password", password);
+            // NOTE: Xray's shadowsocks settings have no plugin field
+            // (v2ray-plugin etc.) — a ?plugin= query is ignored rather
+            // than guessed at.
+            JSONObject settings = new JSONObject();
+            settings.put("servers", new JSONArray().put(server));
+            JSONObject out = new JSONObject();
             out.put("tag", PROXY_TAG);
-            out.put("server", host);
-            out.put("server_port", port);
-            out.put("method", method);
-            out.put("password", password);
-            if (query != null) {
-                Map<String, String> q = parseQuery(query);
-                String plugin = q.get("plugin");
-                if (plugin != null && !plugin.isEmpty()) {
-                    // e.g. "v2ray-plugin;tls;host=example.com"
-                    int semi = plugin.indexOf(';');
-                    out.put("plugin", semi >= 0 ? plugin.substring(0, semi) : plugin);
-                    if (semi >= 0) {
-                        out.put("plugin_opts", plugin.substring(semi + 1));
-                    }
-                }
-            }
-            if (fragment != null && !fragment.isEmpty()) {
-                out.put("remarks", percentDecode(fragment));
-            }
+            out.put("protocol", "shadowsocks");
+            out.put("settings", settings);
+            return out;
         } catch (JSONException e) {
             throw new IllegalArgumentException("Failed to build shadowsocks outbound: " + e.getMessage());
         }
-        return out;
     }
 
-    private static JSONObject uriHysteria2(String uriString) {
-        URI uri = parseUri(uriString, "hysteria2");
-        String rawInfo = uri.getRawUserInfo();
-        if (rawInfo == null || rawInfo.isEmpty()) {
-            throw new IllegalArgumentException("hysteria2 URI has no password");
-        }
-        // userpass form "user:pass" is concatenated into password per
-        // sing-box docs (no separate username field).
-        String password = percentDecode(rawInfo);
-        Map<String, String> q = parseQuery(uri.getRawQuery());
-        String host = requiredHost(uri);
-        int port = uri.getPort() > 0 ? uri.getPort() : 443;
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "hysteria2");
-            out.put("tag", PROXY_TAG);
-            out.put("server", host);
-            out.put("server_port", port);
-            out.put("password", password);
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", firstNonEmpty(q.get("sni"), q.get("peer"), host));
-            if ("1".equals(q.get("insecure"))) {
-                tls.put("insecure", true);
-            }
-            String alpn = q.get("alpn");
-            tls.put("alpn", new JSONArray(
-                    alpn != null && !alpn.isEmpty()
-                            ? Arrays.asList(alpn.split(","))
-                            : Arrays.asList("h3")));
-            out.put("tls", tls);
-            String obfs = q.get("obfs");
-            if (obfs != null && !obfs.isEmpty() && !"none".equals(obfs)) {
-                JSONObject obfsObj = new JSONObject();
-                obfsObj.put("type", obfs);
-                String obfsPass = q.get("obfs-password");
-                if (obfsPass != null && !obfsPass.isEmpty()) {
-                    obfsObj.put("password", obfsPass);
-                }
-                out.put("obfs", obfsObj);
-            }
-            String up = q.get("upmbps");
-            String down = q.get("downmbps");
-            if (up != null && !up.isEmpty()) {
-                out.put("up_mbps", Integer.parseInt(up));
-            }
-            if (down != null && !down.isEmpty()) {
-                out.put("down_mbps", Integer.parseInt(down));
-            }
-            out.put("network", "tcp");
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("hysteria2 URI has a bad numeric parameter: " + e.getMessage());
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build hysteria2 outbound: " + e.getMessage());
-        }
-        return out;
-    }
-
-    private static JSONObject uriTuic(String uriString) {
-        URI uri = parseUri(uriString, "tuic");
-        String rawInfo = uri.getRawUserInfo();
-        if (rawInfo == null || !rawInfo.contains(":")) {
-            throw new IllegalArgumentException("tuic URI must be tuic://uuid:password@host:port");
-        }
-        String[] up = rawInfo.split(":", 2);
-        String uuid = percentDecode(up[0]);
-        String password = percentDecode(up[1]);
-        Map<String, String> q = parseQuery(uri.getRawQuery());
-        String host = requiredHost(uri);
-        int port = uri.getPort() > 0 ? uri.getPort() : 443;
-        JSONObject out = new JSONObject();
-        try {
-            out.put("type", "tuic");
-            out.put("tag", PROXY_TAG);
-            out.put("server", host);
-            out.put("server_port", port);
-            out.put("uuid", uuid);
-            out.put("password", password);
-            out.put("congestion_control", firstNonEmpty(q.get("congestion_control"), "bbr"));
-            out.put("udp_relay_mode", firstNonEmpty(q.get("udp_relay_mode"), "native"));
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", firstNonEmpty(q.get("sni"), host));
-            if ("1".equals(q.get("allow_insecure"))) {
-                tls.put("insecure", true);
-            }
-            String alpn = q.get("alpn");
-            tls.put("alpn", new JSONArray(
-                    alpn != null && !alpn.isEmpty()
-                            ? Arrays.asList(alpn.split(","))
-                            : Arrays.asList("h3")));
-            out.put("tls", tls);
-            String heartbeat = q.get("heartbeat");
-            if (heartbeat != null && !heartbeat.isEmpty()) {
-                out.put("heartbeat", heartbeat.endsWith("s") ? heartbeat : heartbeat + "s");
-            } else {
-                out.put("heartbeat", "10s");
-            }
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build tuic outbound: " + e.getMessage());
-        }
-        return out;
-    }
+    // ------------------------------------------------------------------
+    // Xray streamSettings builders (share-link query params -> Xray)
+    // ------------------------------------------------------------------
 
     /**
-     * WireGuard share URI (no panel converter branch exists, so the
-     * format is the app's own convention):
-     * {@code wireguard://<peerPublicKey>@<host>:<port>?privateKey=...&address=...&allowedIps=...&presharedKey=...&mtu=...&keepalive=...}
+     * Builds Xray {@code streamSettings} from the common share-link
+     * query params (vless). Returns null when there is nothing to set
+     * (plain TCP, no security).
      */
-    private static JSONObject uriWireGuard(String uriString) {
-        URI uri = parseUri(uriString, "wireguard");
-        String peerKey = uri.getRawUserInfo();
-        if (peerKey == null || peerKey.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "wireguard URI must carry the peer public key as userinfo: "
-                            + "wireguard://<peerPublicKey>@<host>:<port>?privateKey=...");
+    private static JSONObject xrayStreamSettings(Map<String, String> q, String host)
+            throws JSONException {
+        String security = firstNonEmpty(q.get("security"), "none");
+        String type = firstNonEmpty(q.get("type"), "tcp");
+        if ("none".equals(security) && "tcp".equals(type)) {
+            return null;
         }
-        peerKey = percentDecode(peerKey);
-        Map<String, String> q = parseQuery(uri.getRawQuery());
-        String host = requiredHost(uri);
-        int port = uri.getPort() > 0 ? uri.getPort() : 51820;
-        String privateKey = q.get("privateKey");
-        if (privateKey == null || privateKey.isEmpty()) {
-            privateKey = q.get("private_key");
+        JSONObject stream = new JSONObject();
+        stream.put("network", type);
+        stream.put("security", security);
+        if ("reality".equals(security)) {
+            JSONObject reality = new JSONObject();
+            reality.put("serverName", firstNonEmpty(q.get("sni"), host));
+            reality.put("publicKey", firstNonEmpty(q.get("pbk"), ""));
+            reality.put("shortId", firstNonEmpty(q.get("sid"), ""));
+            reality.put("fingerprint", firstNonEmpty(q.get("fp"), "chrome"));
+            stream.put("realitySettings", reality);
+        } else if ("tls".equals(security)) {
+            JSONObject tlsSettings = new JSONObject();
+            tlsSettings.put("serverName", firstNonEmpty(q.get("sni"), host));
+            String alpn = q.get("alpn");
+            if (alpn != null && !alpn.isEmpty()) {
+                tlsSettings.put("alpn", new JSONArray(Arrays.asList(alpn.split(","))));
+            }
+            String fp = q.get("fp");
+            if (fp != null && !fp.isEmpty()) {
+                tlsSettings.put("fingerprint", fp);
+            }
+            // NOTE: Xray-core >= v26.2 removed "allowInsecure" — not emitted.
+            stream.put("tlsSettings", tlsSettings);
         }
-        if (privateKey == null || privateKey.isEmpty()) {
-            throw new IllegalArgumentException("wireguard URI has no privateKey query parameter");
-        }
-        JSONObject endpoint = new JSONObject();
-        try {
-            endpoint.put("type", "wireguard");
-            endpoint.put("tag", PROXY_TAG);
-            endpoint.put("system", false);
-            String address = firstNonEmpty(q.get("address"), "10.0.0.2/32");
-            JSONArray addresses = new JSONArray();
-            for (String a : address.split(",")) {
-                addresses.put(a.trim());
-            }
-            endpoint.put("address", addresses);
-            endpoint.put("private_key", privateKey);
-            JSONObject peer = new JSONObject();
-            peer.put("address", host);
-            peer.put("port", port);
-            peer.put("public_key", peerKey);
-            String allowed = firstNonEmpty(q.get("allowedIps"), q.get("allowed_ips"));
-            JSONArray allowedIps = new JSONArray();
-            if (allowed != null && !allowed.isEmpty()) {
-                for (String a : allowed.split(",")) {
-                    allowedIps.put(a.trim());
-                }
-            } else {
-                allowedIps.put("0.0.0.0/0");
-                allowedIps.put("::/0");
-            }
-            peer.put("allowed_ips", allowedIps);
-            String psk = q.get("presharedKey");
-            if (psk == null || psk.isEmpty()) {
-                psk = q.get("preshared_key");
-            }
-            if (psk != null && !psk.isEmpty()) {
-                peer.put("pre_shared_key", psk);
-            }
-            String keepalive = q.get("keepalive");
-            if (keepalive != null && !keepalive.isEmpty()) {
-                peer.put("persistent_keepalive_interval", keepalive.endsWith("s") ? keepalive : keepalive + "s");
-            } else {
-                peer.put("persistent_keepalive_interval", "25s");
-            }
-            JSONArray peers = new JSONArray();
-            peers.put(peer);
-            endpoint.put("peers", peers);
-            String mtu = q.get("mtu");
-            if (mtu != null && !mtu.isEmpty()) {
-                endpoint.put("mtu", Integer.parseInt(mtu));
-            } else {
-                endpoint.put("mtu", 1400);
-            }
-            endpoint.put("detour", "direct");
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("wireguard URI has a bad numeric parameter: " + e.getMessage());
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build wireguard endpoint: " + e.getMessage());
-        }
-        return endpoint;
+        applyUriTransportXray(stream, q);
+        return stream;
     }
 
-    private static ProxyResult wireGuardEndpointFromJson(JSONObject root) {
-        ProxyResult result = new ProxyResult();
-        try {
-            JSONObject endpoint = new JSONObject();
-            endpoint.put("type", "wireguard");
-            endpoint.put("tag", PROXY_TAG);
-            endpoint.put("system", false);
-            endpoint.put("address", root.optJSONArray("address") != null
-                    ? root.optJSONArray("address")
-                    : new JSONArray(Arrays.asList("10.0.0.2/32")));
-            String privateKey = root.optString("private_key", "");
-            if (privateKey.isEmpty()) {
-                privateKey = root.optString("privateKey", "");
+    /** Transport settings from the common share-link query params. */
+    private static void applyUriTransportXray(JSONObject stream, Map<String, String> q)
+            throws JSONException {
+        String type = firstNonEmpty(q.get("type"), "tcp");
+        if ("ws".equals(type)) {
+            JSONObject ws = new JSONObject();
+            ws.put("path", firstNonEmpty(q.get("path"), "/"));
+            String hostHdr = firstNonEmpty(q.get("host"), q.get("sni"));
+            if (hostHdr != null && !hostHdr.isEmpty()) {
+                ws.put("headers", new JSONObject().put("Host", hostHdr));
             }
-            if (privateKey.isEmpty()) {
-                throw new IllegalArgumentException("wireguard JSON has no private_key");
+            stream.put("wsSettings", ws);
+        } else if ("grpc".equals(type)) {
+            JSONObject grpc = new JSONObject();
+            grpc.put("serviceName", firstNonEmpty(q.get("serviceName"), ""));
+            stream.put("grpcSettings", grpc);
+        } else if ("xhttp".equals(type) || "splithttp".equals(type)) {
+            // Xray speaks XHTTP natively (network "xhttp").
+            stream.put("network", "xhttp");
+            JSONObject xhttp = new JSONObject();
+            xhttp.put("path", firstNonEmpty(q.get("path"), "/"));
+            String hostHdr = firstNonEmpty(q.get("host"), q.get("sni"));
+            if (hostHdr != null && !hostHdr.isEmpty()) {
+                xhttp.put("host", hostHdr);
             }
-            endpoint.put("private_key", privateKey);
-            JSONArray peers = root.optJSONArray("peers");
-            if (peers == null || peers.length() == 0) {
-                throw new IllegalArgumentException("wireguard JSON has no peers");
+            stream.put("xhttpSettings", xhttp);
+        } else if ("httpupgrade".equals(type)) {
+            JSONObject settings = new JSONObject();
+            settings.put("path", firstNonEmpty(q.get("path"), "/"));
+            stream.put("httpupgradeSettings", settings);
+        } else if ("tcp".equals(type) && "http".equals(q.get("headerType"))) {
+            JSONObject tcp = new JSONObject();
+            JSONObject header = new JSONObject();
+            header.put("type", "http");
+            JSONObject request = new JSONObject();
+            String path = firstNonEmpty(q.get("path"), "/");
+            request.put("path", new JSONArray().put(path));
+            String hostHdr = firstNonEmpty(q.get("host"), q.get("sni"));
+            if (hostHdr != null && !hostHdr.isEmpty()) {
+                request.put("headers", new JSONObject().put("Host", new JSONArray().put(hostHdr)));
             }
-            endpoint.put("peers", peers);
-            endpoint.put("mtu", root.optInt("mtu", 1400));
-            endpoint.put("detour", "direct");
-            result.endpoint = endpoint;
-        } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build wireguard endpoint: " + e.getMessage());
+            header.put("request", request);
+            tcp.put("header", header);
+            stream.put("tcpSettings", tcp);
         }
-        return result;
+        // Other networks (kcp, quic, ...): the "network" value above is
+        // passed through and Xray validates it at load time.
     }
 
     // ------------------------------------------------------------------
     // URI helpers shared by the per-scheme parsers
     // ------------------------------------------------------------------
-
-    /** TLS + transport from the common share-link query params (vless). */
-    private static void applyUriTlsAndTransport(JSONObject out, Map<String, String> q, String host)
-            throws JSONException {
-        String security = firstNonEmpty(q.get("security"), "none");
-        if ("reality".equals(security)) {
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", firstNonEmpty(q.get("sni"), host));
-            JSONObject utls = new JSONObject();
-            utls.put("enabled", true);
-            utls.put("fingerprint", firstNonEmpty(q.get("fp"), "chrome"));
-            tls.put("utls", utls);
-            JSONObject reality = new JSONObject();
-            reality.put("enabled", true);
-            reality.put("public_key", firstNonEmpty(q.get("pbk"), ""));
-            reality.put("short_id", firstNonEmpty(q.get("sid"), ""));
-            tls.put("reality", reality);
-            out.put("tls", tls);
-        } else if ("tls".equals(security)) {
-            JSONObject tls = new JSONObject();
-            tls.put("enabled", true);
-            tls.put("server_name", firstNonEmpty(q.get("sni"), host));
-            if ("1".equals(q.get("allowInsecure"))) {
-                tls.put("insecure", true);
-            }
-            String alpn = q.get("alpn");
-            if (alpn != null && !alpn.isEmpty()) {
-                tls.put("alpn", new JSONArray(Arrays.asList(alpn.split(","))));
-            }
-            String fp = q.get("fp");
-            if (fp != null && !fp.isEmpty()) {
-                JSONObject utls = new JSONObject();
-                utls.put("enabled", true);
-                utls.put("fingerprint", fp);
-                tls.put("utls", utls);
-            }
-            out.put("tls", tls);
-        }
-        applyUriTransport(out, q);
-    }
-
-    /** Transport from the common share-link query params (type/path/host). */
-    private static void applyUriTransport(JSONObject out, Map<String, String> q) throws JSONException {
-        String type = firstNonEmpty(q.get("type"), "tcp");
-        if ("ws".equals(type)) {
-            JSONObject transport = new JSONObject();
-            transport.put("type", "ws");
-            transport.put("path", firstNonEmpty(q.get("path"), "/"));
-            String hostHdr = firstNonEmpty(q.get("host"), q.get("sni"));
-            if (hostHdr != null && !hostHdr.isEmpty()) {
-                JSONObject h = new JSONObject();
-                h.put("Host", hostHdr);
-                transport.put("headers", h);
-            }
-            out.put("transport", transport);
-        } else if ("grpc".equals(type)) {
-            JSONObject transport = new JSONObject();
-            transport.put("type", "grpc");
-            transport.put("service_name", firstNonEmpty(q.get("serviceName"), ""));
-            out.put("transport", transport);
-        } else if ("xhttp".equals(type) || "splithttp".equals(type)) {
-            JSONObject transport = new JSONObject();
-            transport.put("type", "httpupgrade");
-            transport.put("path", firstNonEmpty(q.get("path"), "/"));
-            String hostHdr = firstNonEmpty(q.get("host"), q.get("sni"));
-            if (hostHdr != null && !hostHdr.isEmpty()) {
-                transport.put("host", hostHdr);
-            }
-            out.put("transport", transport);
-        } else if ("httpupgrade".equals(type)) {
-            JSONObject transport = new JSONObject();
-            transport.put("type", "httpupgrade");
-            transport.put("path", firstNonEmpty(q.get("path"), "/"));
-            out.put("transport", transport);
-        }
-        // tcp / kcp / quic: plain TCP (no transport) unless stated above.
-    }
 
     private static URI parseUri(String uriString, String scheme) {
         try {
@@ -1272,185 +867,170 @@ public final class ConfigTranslator {
     }
 
     // ------------------------------------------------------------------
-    // sing-box config assembly
+    // Xray config assembly
     // ------------------------------------------------------------------
 
-    private static String buildConfig(ProxyResult proxy, Options options) {
+    private static String buildXrayConfig(JSONObject proxy, Options options) {
         try {
             JSONObject config = new JSONObject();
 
             JSONObject log = new JSONObject();
-            log.put("level", "warn");
-            log.put("timestamp", true);
+            log.put("loglevel", "warning");
             config.put("log", log);
 
-            // --- DNS: foreign domains via DoH through the proxy, .ir via
-            // the system resolver (direct) so Iranian answers stay correct.
+            // Stats + policy. The level-0 user stats AND the system
+            // outbound stats are both enabled: the per-outbound traffic
+            // counters the service polls
+            // (outbound>>>proxy>>>traffic>>>uplink/downlink) are gated
+            // on the SYSTEM policy (xray-core
+            // app/proxyman/outbound/handler.go), not on the user level.
+            config.put("stats", new JSONObject());
+            JSONObject policy = new JSONObject();
+            JSONObject levels = new JSONObject();
+            JSONObject level0 = new JSONObject();
+            level0.put("statsUserUplink", true);
+            level0.put("statsUserDownlink", true);
+            levels.put("0", level0);
+            policy.put("levels", levels);
+            JSONObject system = new JSONObject();
+            system.put("statsInboundUplink", true);
+            system.put("statsInboundDownlink", true);
+            system.put("statsOutboundUplink", true);
+            system.put("statsOutboundDownlink", true);
+            policy.put("system", system);
+            config.put("policy", policy);
+
+            // --- DNS: plain public resolvers. (The previous core used DoH
+            // through the proxy; Xray's dns servers here are reached
+            // directly — a known tradeoff, see the service log.)
+            // Iranian domains resolve via the system DNS when direct-ir
+            // is on, so their answers stay correct.
             JSONObject dns = new JSONObject();
             JSONArray dnsServers = new JSONArray();
-            JSONObject remoteDns = new JSONObject();
-            remoteDns.put("tag", "remote-dns");
-            remoteDns.put("address", "https://1.1.1.1/dns-query");
-            remoteDns.put("detour", PROXY_TAG);
-            dnsServers.put(remoteDns);
-            JSONObject localDns = new JSONObject();
-            localDns.put("tag", "local-dns");
-            localDns.put("address", "local");
-            localDns.put("detour", "direct");
-            dnsServers.put(localDns);
-            dns.put("servers", dnsServers);
-            JSONArray dnsRules = new JSONArray();
             if (options.directIr) {
-                JSONObject irRule = new JSONObject();
-                if (ruleSetAvailable(options, RULESET_GEOSITE_IR)) {
-                    irRule.put("rule_set", new JSONArray(Arrays.asList("geosite-ir")));
-                } else {
-                    irRule.put("domain_suffix", new JSONArray(Arrays.asList(".ir")));
+                JSONObject localDns = new JSONObject();
+                localDns.put("address", "localhost");
+                JSONArray domains = new JSONArray();
+                domains.put("domain:ir");
+                if (geodataAvailable(options, GEOSITE_FILE)) {
+                    domains.put("geosite:category-ir");
                 }
-                irRule.put("server", "local-dns");
-                dnsRules.put(irRule);
+                localDns.put("domains", domains);
+                dnsServers.put(localDns);
             }
-            if (options.adblock) {
-                JSONObject adRule = new JSONObject();
-                adRule.put("domain_suffix", new JSONArray(ADBLOCK_DOMAINS));
-                adRule.put("server", "remote-dns");
-                adRule.put("action", "reject");
-                dnsRules.put(adRule);
-            }
-            dns.put("rules", dnsRules);
-            dns.put("final", "remote-dns");
-            dns.put("strategy", "ipv4_only");
+            dnsServers.put("1.1.1.1");
+            dnsServers.put("8.8.8.8");
+            dns.put("servers", dnsServers);
+            dns.put("queryStrategy", "UseIPv4");
             config.put("dns", dns);
 
-            // --- TUN inbound (IPv4-only first; see singbox-research.md §4).
+            // --- TUN inbound. No address and no stack field exist in
+            // Xray's tun config: the interface address (172.19.0.1/30)
+            // is assigned by Android's VpnService.Builder, the fd
+            // arrives via the xray.tun.fd environment variable (see
+            // xray-mobile), and the packet stack is built into the
+            // core. Sniffing lets the router see http/tls hostnames.
             JSONObject tun = new JSONObject();
-            tun.put("type", "tun");
             tun.put("tag", "tun-in");
-            tun.put("address", new JSONArray(Arrays.asList(TUN_ADDRESS)));
-            tun.put("mtu", TUN_MTU);
-            tun.put("auto_route", true);
-            tun.put("strict_route", true);
-            tun.put("stack", "system");
-            tun.put("sniff", true);
-            tun.put("sniff_override_destination", true);
+            tun.put("protocol", "tun");
+            JSONObject tunSettings = new JSONObject();
+            tunSettings.put("mtu", TUN_MTU);
+            tun.put("settings", tunSettings);
+            JSONObject sniffing = new JSONObject();
+            sniffing.put("enabled", true);
+            sniffing.put("destOverride", new JSONArray(Arrays.asList("http", "tls")));
+            tun.put("sniffing", sniffing);
             JSONArray inbounds = new JSONArray();
             inbounds.put(tun);
             config.put("inbounds", inbounds);
 
-            // --- Outbounds (+ WireGuard endpoint, never an outbound).
+            // --- Outbounds. "proxy" is FIRST: it is also the dispatcher's
+            // default handler when no routing rule matches.
             JSONArray outbounds = new JSONArray();
-            if (proxy.outbound != null) {
-                outbounds.put(proxy.outbound);
-            }
+            outbounds.put(proxy);
             JSONObject direct = new JSONObject();
-            direct.put("type", "direct");
             direct.put("tag", "direct");
+            direct.put("protocol", "freedom");
             outbounds.put(direct);
             JSONObject block = new JSONObject();
-            block.put("type", "block");
             block.put("tag", "block");
+            block.put("protocol", "blackhole");
             outbounds.put(block);
             JSONObject dnsOut = new JSONObject();
-            dnsOut.put("type", "dns");
-            dnsOut.put("tag", "dns-out");
+            dnsOut.put("tag", "dns");
+            dnsOut.put("protocol", "dns");
             outbounds.put(dnsOut);
             config.put("outbounds", outbounds);
-            if (proxy.endpoint != null) {
-                JSONArray endpoints = new JSONArray();
-                endpoints.put(proxy.endpoint);
-                config.put("endpoints", endpoints);
-            }
 
             // --- Routing. First match wins, so order matters.
-            JSONObject route = new JSONObject();
-            if (options.directIr && (ruleSetAvailable(options, RULESET_GEOSITE_IR)
-                    || ruleSetAvailable(options, RULESET_GEOIP_IR))) {
-                JSONArray ruleSets = new JSONArray();
-                if (ruleSetAvailable(options, RULESET_GEOSITE_IR)) {
-                    ruleSets.put(localRuleSet("geosite-ir", options, RULESET_GEOSITE_IR));
-                }
-                if (ruleSetAvailable(options, RULESET_GEOIP_IR)) {
-                    ruleSets.put(localRuleSet("geoip-ir", options, RULESET_GEOIP_IR));
-                }
-                route.put("rule_set", ruleSets);
-            }
-            if (options.adblock && ruleSetAvailable(options, RULESET_ADS)) {
-                JSONArray ruleSets = route.optJSONArray("rule_set");
-                if (ruleSets == null) {
-                    ruleSets = new JSONArray();
-                    route.put("rule_set", ruleSets);
-                }
-                ruleSets.put(localRuleSet("geosite-category-ads-all", options, RULESET_ADS));
-            }
+            JSONObject routing = new JSONObject();
+            routing.put("domainStrategy", "IPIfNonMatch");
             JSONArray rules = new JSONArray();
-            JSONObject hijack = new JSONObject();
-            hijack.put("inbound", "tun-in");
-            hijack.put("port", 53);
-            hijack.put("action", "hijack-dns");
-            rules.put(hijack);
-            JSONObject privateRule = new JSONObject();
-            privateRule.put("ip_is_private", true);
-            privateRule.put("outbound", "direct");
-            rules.put(privateRule);
-            // Android Private DNS (DoT) bypasses the tunnel already
-            // encrypted; send it direct rather than letting it fail.
-            JSONObject dotRule = new JSONObject();
-            dotRule.put("port", 853);
-            dotRule.put("outbound", "direct");
-            rules.put(dotRule);
+            // DNS requests (port 53 from the TUN) go to the dns outbound.
             JSONObject dnsRule = new JSONObject();
-            dnsRule.put("protocol", "dns");
-            dnsRule.put("outbound", "dns-out");
+            dnsRule.put("type", "field");
+            dnsRule.put("port", "53");
+            dnsRule.put("outboundTag", "dns");
             rules.put(dnsRule);
+            // Private IPs never leave the device through the proxy.
+            // Literal CIDRs — NOT "geoip:private": a geoip: rule makes
+            // Xray open geoip.dat while BUILDING the router, so the
+            // config would fail to load on a fresh install before the
+            // geodata download has ever run (proven by LoadJSONConfig).
+            JSONObject privateRule = new JSONObject();
+            privateRule.put("type", "field");
+            privateRule.put("ip", new JSONArray(Arrays.asList(
+                    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                    "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10")));
+            privateRule.put("outboundTag", "direct");
+            rules.put(privateRule);
             if (options.adblock) {
                 JSONObject adRule = new JSONObject();
-                if (ruleSetAvailable(options, RULESET_ADS)) {
-                    adRule.put("rule_set", new JSONArray(Arrays.asList("geosite-category-ads-all")));
-                } else {
-                    adRule.put("domain_suffix", new JSONArray(ADBLOCK_DOMAINS));
+                adRule.put("type", "field");
+                JSONArray domains = new JSONArray();
+                for (String d : ADBLOCK_DOMAINS) {
+                    // "domain:example.com" matches the domain and all
+                    // of its subdomains (xray-core strmatcher).
+                    domains.put("domain:" + d);
                 }
-                adRule.put("outbound", "block");
+                adRule.put("domain", domains);
+                adRule.put("outboundTag", "block");
                 rules.put(adRule);
             }
             if (options.directIr) {
                 JSONObject irRule = new JSONObject();
-                if (ruleSetAvailable(options, RULESET_GEOSITE_IR)
-                        || ruleSetAvailable(options, RULESET_GEOIP_IR)) {
-                    JSONArray tags = new JSONArray();
-                    if (ruleSetAvailable(options, RULESET_GEOSITE_IR)) {
-                        tags.put("geosite-ir");
-                    }
-                    if (ruleSetAvailable(options, RULESET_GEOIP_IR)) {
-                        tags.put("geoip-ir");
-                    }
-                    irRule.put("rule_set", tags);
-                } else {
-                    irRule.put("domain_suffix", new JSONArray(Arrays.asList(".ir")));
+                irRule.put("type", "field");
+                // ".ir" suffix, always: "domain:ir" matches ir and *.ir.
+                JSONArray domains = new JSONArray();
+                domains.put("domain:ir");
+                irRule.put("domain", domains);
+                // Plus geoip:ir / geosite:category-ir when the geodata
+                // files are actually cached — otherwise the .ir suffix
+                // rule above is the whole rule.
+                if (geodataAvailable(options, GEOIP_FILE)) {
+                    irRule.put("geoip", new JSONArray(Arrays.asList("ir")));
                 }
-                irRule.put("outbound", "direct");
+                if (geodataAvailable(options, GEOSITE_FILE)) {
+                    irRule.put("geosite", new JSONArray(Arrays.asList("category-ir")));
+                }
+                irRule.put("outboundTag", "direct");
                 rules.put(irRule);
             }
-            route.put("rules", rules);
-            route.put("final", PROXY_TAG);
-            route.put("auto_detect_interface", true);
-            config.put("route", route);
+            // Catch-all: anything unmatched goes through the proxy.
+            JSONObject finalRule = new JSONObject();
+            finalRule.put("type", "field");
+            finalRule.put("outboundTag", PROXY_TAG);
+            rules.put(finalRule);
+            routing.put("rules", rules);
+            config.put("routing", routing);
 
             return config.toString();
         } catch (JSONException e) {
-            throw new IllegalArgumentException("Failed to build sing-box config: " + e.getMessage());
+            throw new IllegalArgumentException("Failed to build Xray config: " + e.getMessage());
         }
     }
 
-    private static JSONObject localRuleSet(String tag, Options options, String fileName) throws JSONException {
-        JSONObject rs = new JSONObject();
-        rs.put("tag", tag);
-        rs.put("type", "local");
-        rs.put("format", "binary");
-        rs.put("path", new File(options.ruleSetDir, fileName).getAbsolutePath());
-        return rs;
-    }
-
-    private static boolean ruleSetAvailable(Options options, String fileName) {
+    private static boolean geodataAvailable(Options options, String fileName) {
         if (options == null || options.ruleSetDir == null || options.ruleSetDir.isEmpty()) {
             return false;
         }
@@ -1458,43 +1038,45 @@ public final class ConfigTranslator {
     }
 
     // ------------------------------------------------------------------
-    // Structural validation (no libbox dependency — see class javadoc)
+    // Structural validation (no core dependency — see class javadoc)
     // ------------------------------------------------------------------
 
     /**
-     * Structural validation of a generated sing-box config: valid JSON,
-     * tun inbound, dns, outbounds incl. direct/block/dns-out, a proxy
-     * outbound or a WireGuard endpoint, and {@code route.final}.
-     * The libbox {@code checkConfig} call happens in
-     * {@link MetaVpnService#validateConfig(String)}.
+     * Structural validation of a generated Xray config: valid JSON, tun
+     * inbound, dns section, stats section, outbounds incl.
+     * proxy/direct/block/dns, and routing rules. The full Xray-core
+     * parse happens in {@code XrayPoint} construction.
      *
      * @throws IllegalArgumentException describing the first problem found.
      */
-    public static void validate(String singBoxJson) {
-        if (singBoxJson == null || singBoxJson.trim().isEmpty()) {
-            throw new IllegalArgumentException("Empty sing-box config");
+    public static void validate(String xrayJson) {
+        if (xrayJson == null || xrayJson.trim().isEmpty()) {
+            throw new IllegalArgumentException("Empty Xray config");
         }
         JSONObject root;
         try {
-            root = new JSONObject(singBoxJson);
+            root = new JSONObject(xrayJson);
         } catch (JSONException e) {
-            throw new IllegalArgumentException("sing-box config is not valid JSON: " + e.getMessage());
+            throw new IllegalArgumentException("Xray config is not valid JSON: " + e.getMessage());
         }
         JSONArray inbounds = root.optJSONArray("inbounds");
         boolean hasTun = false;
         if (inbounds != null) {
             for (int i = 0; i < inbounds.length(); i++) {
                 JSONObject in = inbounds.optJSONObject(i);
-                if (in != null && "tun".equals(in.optString("type"))) {
+                if (in != null && "tun".equals(in.optString("protocol"))) {
                     hasTun = true;
                 }
             }
         }
         if (!hasTun) {
-            throw new IllegalArgumentException("sing-box config has no tun inbound");
+            throw new IllegalArgumentException("Xray config has no tun inbound");
         }
         if (!root.has("dns")) {
-            throw new IllegalArgumentException("sing-box config has no dns section");
+            throw new IllegalArgumentException("Xray config has no dns section");
+        }
+        if (!root.has("stats")) {
+            throw new IllegalArgumentException("Xray config has no stats section");
         }
         JSONArray outbounds = root.optJSONArray("outbounds");
         boolean hasProxy = false;
@@ -1517,7 +1099,7 @@ public final class ConfigTranslator {
                     case "block":
                         hasBlock = true;
                         break;
-                    case "dns-out":
+                    case "dns":
                         hasDnsOut = true;
                         break;
                     default:
@@ -1525,32 +1107,16 @@ public final class ConfigTranslator {
                 }
             }
         }
-        boolean hasWireGuardEndpoint = false;
-        JSONArray endpoints = root.optJSONArray("endpoints");
-        if (endpoints != null) {
-            for (int i = 0; i < endpoints.length(); i++) {
-                JSONObject ep = endpoints.optJSONObject(i);
-                if (ep != null && "wireguard".equals(ep.optString("type"))
-                        && PROXY_TAG.equals(ep.optString("tag"))) {
-                    hasWireGuardEndpoint = true;
-                }
-            }
-        }
-        if (!hasProxy && !hasWireGuardEndpoint) {
-            throw new IllegalArgumentException(
-                    "sing-box config has no proxy outbound and no wireguard endpoint");
-        }
-        if (hasProxy && hasWireGuardEndpoint) {
-            throw new IllegalArgumentException(
-                    "sing-box config has both a proxy outbound and a wireguard endpoint");
+        if (!hasProxy) {
+            throw new IllegalArgumentException("Xray config has no proxy outbound");
         }
         if (!hasDirect || !hasBlock || !hasDnsOut) {
             throw new IllegalArgumentException(
-                    "sing-box config is missing direct/block/dns-out outbounds");
+                    "Xray config is missing direct/block/dns outbounds");
         }
-        JSONObject route = root.optJSONObject("route");
-        if (route == null || !route.has("final")) {
-            throw new IllegalArgumentException("sing-box config has no route.final");
+        JSONObject routing = root.optJSONObject("routing");
+        if (routing == null || routing.optJSONArray("rules") == null) {
+            throw new IllegalArgumentException("Xray config has no routing rules");
         }
     }
 

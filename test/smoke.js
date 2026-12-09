@@ -660,18 +660,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   document.getElementById('messages-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
   await sleep(100);
   check('messages row opens messages screen (wish #31)', document.getElementById('screen-messages').classList.contains('active'));
-  // GPL-3.0 — licenses row in Settings opens the attribution screen and
-  // names sing-box (the tunnel core) + the repo source.
+  // MPL-2.0 — licenses row in Settings opens the attribution screen and
+  // names Xray-core (the tunnel core) + the repo source.
   document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
-  check('licenses row exists in settings (GPL)', !!document.getElementById('licenses-row-btn'));
+  check('licenses row exists in settings (MPL)', !!document.getElementById('licenses-row-btn'));
   document.getElementById('licenses-row-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('licenses row opens licenses screen (GPL)', document.getElementById('screen-licenses').classList.contains('active'));
-  check('licenses screen names sing-box + GPL-3.0 + repo (GPL)',
-    document.getElementById('screen-licenses').textContent.includes('sing-box')
-    && document.getElementById('screen-licenses').textContent.includes('GPL')
+  check('licenses row opens licenses screen (MPL)', document.getElementById('screen-licenses').classList.contains('active'));
+  check('licenses screen names Xray-core + MPL-2.0 + repo (MPL)',
+    document.getElementById('screen-licenses').textContent.includes('Xray-core')
+    && document.getElementById('screen-licenses').textContent.includes('MPL-2.0')
     && document.getElementById('screen-licenses').textContent.includes('chockcloll-commits/meta_vpn'));
   document.getElementById('licenses-back-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
-  check('licenses back returns to settings (GPL)', document.getElementById('screen-settings').classList.contains('active'));
+  check('licenses back returns to settings (MPL)', document.getElementById('screen-settings').classList.contains('active'));
   check('real notification renders in the list (wish #31)',
     document.getElementById('messages-list').textContent.includes('به Meta VPN خوش آمدید')
     && document.getElementById('messages-empty').classList.contains('hidden'));

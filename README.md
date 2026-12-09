@@ -5,18 +5,19 @@ light + dark modes). The UI comes from the Stitch design export, with the
 review defects fixed.
 
 **Status: real tunnel.** The app connects through a native Android
-`VpnService` running the sing-box core (`libbox`, built from source) and
-reports usage to the Meta panel like Alpha does. Settings (ad-blocking,
-direct Iranian-site routing, kill switch, auto-connect) are enforced by
-the tunnel itself, not just saved as toggles. The app is wired to the
-live Meta panel: `https://meta.socialito.shop/meta-api`.
+`VpnService` running the Xray-core tunnel (`xray.aar`, built from source
+via the `xray-mobile/` gomobile wrapper) and reports usage to the Meta
+panel like Alpha does. Settings (ad-blocking, direct Iranian-site
+routing, kill switch, auto-connect) are enforced by the tunnel itself,
+not just saved as toggles. The app is wired to the live Meta panel:
+`https://meta.socialito.shop/meta-api`.
 
-**License: GPL-3.0-or-later** (see `LICENSE`). The app embeds sing-box /
-libbox, which is GPL-3.0, so the whole app is GPL-3.0-or-later. Third-party
-components are listed in `NOTICE.md`. The source of this app is public at
-https://github.com/chockcloll-commits/meta_vpn — anyone may fork and
-redistribute it under the GPL. The Meta panel (server) code is **not** in
-this repo; this repo is the client app only.
+**License: ISC** (see `package.json`). The tunnel core is Xray-core,
+licensed under the Mozilla Public License 2.0 (full text in `LICENSE`).
+Third-party components are listed in `NOTICE.md`. The source of this app
+is public at https://github.com/chockcloll-commits/meta_vpn — anyone may
+fork and redistribute it under the ISC license. The Meta panel (server)
+code is **not** in this repo; this repo is the client app only.
 
 ## Project structure
 
@@ -30,16 +31,16 @@ meta-vpn-app/
 │   └── fonts/                  # Vazirmatn, Plus Jakarta Sans, Material Symbols
 ├── android/                    # Capacitor Android project (generated, committed)
 │   └── app/src/main/java/com/meta/vpn/
-│       ├── MetaVpnService.java     # VpnService + libbox core + usage metering
+│       ├── MetaVpnService.java     # VpnService + Xray core + usage metering
 │       ├── MetaVpnPlugin.java      # Capacitor plugin (the Tunnel bridge)
-│       ├── ConfigTranslator.java   # /connect payload (AES) → sing-box config
+│       ├── ConfigTranslator.java   # /connect payload (AES) → Xray config
 │       └── MetaVpnBootReceiver.java# Auto-connect on boot
 ├── test/smoke.js               # jsdom smoke test for the web UI
 ├── .github/workflows/
-│   └── android.yml             # GitHub Actions: builds libbox + debug APK
+│   └── android.yml             # GitHub Actions: builds xray.aar + debug APK
 ├── capacitor.config.json       # appId com.meta.vpn, appName "Meta VPN"
-├── LICENSE                     # GNU GPL v3.0 (full text)
-├── NOTICE.md                   # Third-party notices (sing-box, Capacitor, fonts…)
+├── LICENSE                     # Mozilla Public License 2.0 (full text)
+├── NOTICE.md                   # Third-party notices (Xray-core, Capacitor, fonts…)
 └── package.json                # @capacitor/* 7.x
 ```
 
@@ -69,8 +70,9 @@ node test/smoke.js   # navigation, tunnel bridge (mocked plugin), settings
 Real APK builds run on **GitHub Actions**, not on a local machine:
 
 1. Push to `main` (or `tunnel/native-vpn`) — the `Android APK (debug)`
-   workflow builds `libbox.aar` from sing-box `v1.14.7` source, then the
-   debug APK, and uploads `meta-vpn-debug-apk` containing `app-debug.apk`.
+   workflow builds `xray.aar` from the pinned xray-core module version
+   (`xray-mobile/go.mod`), then the debug APK, and uploads
+   `meta-vpn-debug-apk` containing `app-debug.apk`.
 2. For a **signed release APK**, dispatch the workflow manually
    (**Actions → Android APK (debug) → Run workflow**) with
    `build_release: true`. It additionally builds the signed release APK
@@ -100,27 +102,22 @@ unaffected.
 
 Prerequisites: Node 22, JDK 17.0.16 (Gradle JVM) + JDK 21 (compiler
 toolchain), Android SDK (`platforms;android-35`, `build-tools;35.0.0`),
-NDK `28.0.13004108`, Go 1.26.x.
+NDK `28.0.13004108`, Go (version from `xray-mobile/go.mod`).
 
 ```sh
 # 1. Web assets
 npm ci
 npm run build:css
 
-# 2. sing-box core — build libbox.aar from the pinned source tag
-git clone --depth 1 --branch v1.14.7 https://github.com/SagerNet/sing-box.git
-cd sing-box
-GOMOBILE_VER=$(grep 'github.com/sagernet/gomobile ' go.mod | awk '{print $2}')
-go install "github.com/sagernet/gomobile/cmd/gomobile@$GOMOBILE_VER"
-go install "github.com/sagernet/gomobile/cmd/gobind@$GOMOBILE_VER"
-export PATH="$PATH:$(go env GOPATH)/bin"
-gomobile init
-gomobile bind -target android -androidapi 23 \
-  -javapkg io.nekohasekai -libname box \
-  -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api" \
-  -ldflags "-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
-  -o ../meta-vpn-app/android/app/libs/libbox.aar \
-  github.com/sagernet/sing-box/experimental/libbox
+# 2. Xray-core — build xray.aar from the wrapper in xray-mobile/
+#    (the pinned xray-core version lives in xray-mobile/go.mod)
+cd xray-mobile
+go run golang.org/x/mobile/cmd/gomobile init
+go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+  -javapkg com.meta.vpn.xray -libname xray \
+  -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+  -o ../meta-vpn-app/android/app/libs/xray.aar \
+  metavpn/xraymobile
 cd ../meta-vpn-app
 
 # 3. Sync web assets + build
@@ -131,9 +128,6 @@ cd android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
 Notes:
-- `-ldflags "-checklinkname=0"` is required: libbox linknames the
-  `os.checkPidfdOnce` stdlib symbol, which only exists on 64-bit Linux,
-  so the 386 link fails without it.
 - `-extldflags=-Wl,-z,max-page-size=16384` is required: the NDK r28
   default page size is 16 KB on 64-bit ABIs but 4 KB on 32-bit ABIs at
   `-androidapi 23`; Android 15 (target SDK 35) requires ≥ 16 KB on
@@ -148,10 +142,8 @@ Notes:
   or a raw URI). The encrypted blob is passed to the native plugin
   untouched; decryption and protocol translation happen in native code
   (the key never enters the web layer).
-- Supported protocols (sing-box core): VLESS, VMess, Trojan, Shadowsocks,
-  Hysteria2, TUIC, WireGuard — plus anything else sing-box 1.14.x supports
-  with the chosen build tags. The panel currently serves vless/vmess/ss/
-  trojan links; Hysteria2/TUIC/WireGuard have no upstream feed yet.
+- Supported protocols (Xray-core): VLESS, VMess, Trojan, Shadowsocks.
+  The panel currently serves vless/vmess/ss/trojan links.
 - Usage metering: the native service counts tunnel bytes and reports
   deltas to the panel (`/profile/set-usage`) every 60 s and on
   disconnect — the same client-reports method Alpha uses. The app shows

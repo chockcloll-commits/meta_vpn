@@ -37,6 +37,14 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // ABI set — arm64-v8a + armeabi-v7a ONLY (owner order 2026-12-09,
+        // corrected same day): ONE universal APK for all phones, no ABI
+        // splits. These two cover every real phone; x86/x86_64 are
+        // emulator/PC architectures and are dropped. CI builds the AAR
+        // with gomobile `-target android/arm,android/arm64` to match.
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -44,12 +52,38 @@ android {
         }
     }
     buildTypes {
+        // R8 minification + resource shrinking on BOTH build types
+        // (owner order 2026-12-09): the app shell is mostly Capacitor +
+        // AndroidX + the web UI, and R8 strips the unused classes and
+        // resources. Keep rules live in proguard-rules.pro — do not
+        // enable minify without them (the gomobile JNI bridge, the
+        // Capacitor plugins and the VpnService entry points are all
+        // reached by reflection/JNI and would be stripped otherwise).
+        debug {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (metaReleaseStore && file(metaReleaseStore).exists()) {
                 signingConfig signingConfigs.release
             }
+        }
+    }
+    packagingOptions {
+        // Compress .so files in the APK (the Alpha size fix): Android's
+        // default stores .so uncompressed (page-aligned for mmap loading),
+        // which left Meta's previous 4-ABI core build at ~350 MB while
+        // Alpha's compressed-.so build is ~62 MB. Legacy packaging deflates the
+        // .so entries (~65% on the xray .so); the .so is extracted at
+        // install instead. arm64-v8a + armeabi-v7a only — x86/x86_64
+        // (emulator/PC) are not shipped; this is NOT an ABI split, the
+        // APK stays one universal file for all phones.
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }
@@ -62,10 +96,10 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
-    // sing-box core, built from source in CI (see .github/workflows/android.yml):
+    // Xray-core, built from source in CI (see .github/workflows/android.yml):
     // the AAR is downloaded into android/app/libs/ before the Gradle build
     // and is never committed to git.
-    implementation files('libs/libbox.aar')
+    implementation files('libs/xray.aar')
     // Real org.json for host unit tests: the android.jar on the test
     // classpath only has stubs that throw "Stub!", so ConfigTranslatorTest
     // needs the Maven artifact (test scope only, never shipped in the APK).

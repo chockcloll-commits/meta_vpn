@@ -1,21 +1,25 @@
 # Third-party notices — Meta VPN
 
-Meta VPN is licensed under the GNU General Public License v3.0 or later
-(see `LICENSE`). The components below are bundled with the app or used
-to build it, each under its own license. Nothing here replaces the
-upstream license texts; the short entries below name the component, the
-version the app uses, its license, and where to get its source.
+Meta VPN itself is licensed under the ISC License (see `package.json`).
+The components below are bundled with the app or used to build it, each
+under its own license. Nothing here replaces the upstream license texts;
+the short entries below name the component, the version the app uses,
+its license, and where to get its source.
 
 ## Runtime components (shipped inside the APK)
 
-- **sing-box `v1.14.7`** (SagerNet) — **GPL-3.0-or-later**
-  The VPN core. Built from source with `gomobile bind` into `libbox.aar`
-  (see `README.md` — the AAR is built fresh in CI from the pinned tag;
-  no prebuilt binary is trusted or committed).
-  Source: https://github.com/SagerNet/sing-box/tree/v1.14.7
-  Upstream license file: `LICENSE` in that tree (GPL-3.0-or-later header).
-  This is why the whole app is GPL-3.0-or-later: the app embeds libbox,
-  so it is a derivative work of sing-box. The full GPL-3.0 text is in
+- **Xray-core** (XTLS) — **MPL-2.0**
+  The VPN core. Built from source with `gomobile bind` into `xray.aar`
+  from the wrapper in `xray-mobile/` (see `README.md` — the AAR is built
+  fresh in CI from the pinned module version; no prebuilt binary is
+  trusted or committed).
+  Version: **v26.11.9** (commit `676eaf66f8f05d4d558ee7a74b4736623d3feeb9`,
+  2026-11-09) — pinned in `xray-mobile/go.mod` as the Go module
+  pseudo-version `v1.260327.1-0.20261109052709-676eaf66f8f0`
+  (the `v26.11.9` tag itself is not consumable as a Go module version —
+  see `xray-mobile/go.mod` for why).
+  Source: https://github.com/xtls/xray-core
+  Upstream license: Mozilla Public License 2.0 — the full text is in
   this repo's `LICENSE`.
 - **Capacitor `7.6.11`** (Ionic) — MIT
   https://github.com/ionic-team/capacitor
@@ -33,8 +37,8 @@ version the app uses, its license, and where to get its source.
 
 - **Tailwind CSS `3.4.19`** — MIT (precompiles `www/tailwind.css`)
 - **jsdom `31`** — MIT (smoke-test harness only)
-- **Go toolchain `1.26.x` + SagerNet gomobile fork `v0.1.12`** —
-  BSD 3-Clause (build tools for the libbox AAR)
+- **Go toolchain + golang.org/x/mobile** — BSD 3-Clause
+  (build tools for the xray AAR)
 - **Android Gradle Plugin `8.7.2` / AndroidX libraries** — Apache 2.0
 
 ## What is NOT in this repo

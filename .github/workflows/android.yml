@@ -23,6 +23,15 @@
 # build_release: true. Push builds always stay debug-only; the owner takes
 # the real (signed) APK build when he says so.
 #
+# APK SIZE (owner order 2026-12-09, corrected same day): ONE universal
+# APK for ALL phones — no ABI splits, no per-ABI files. The build ships
+# arm64-v8a + armeabi-v7a only (every real phone); x86/x86_64 are
+# emulator/PC architectures and are dropped, which is not a split, just
+# not shipping emulator code. The xray .so is stripped (-s -w), the
+# .so entries are deflated (useLegacyPackaging), and R8 minifies +
+# shrinks resources on both debug and release. Expected universal APK
+# ~35 MB (xray arm64 ~12 MB + armv7 ~12 MB compressed + ~10 MB shell).
+#
 # NOTE: the repo carries text files only. The binary assets the Android
 # project references (launcher icons, splash screens, Gradle wrapper jar)
 # are generated on the runner by the steps below, so the build does not
@@ -41,30 +50,26 @@ on:
         default: false
 
 jobs:
-  # sing-box core (libbox.aar) built from the pinned source tag — no
-  # official prebuilt AAR exists, and third-party AARs are not trusted.
-  # The Android job downloads this artifact into android/app/libs/.
-  build-libbox:
+  # Xray-core (xray.aar) built from the pinned Go module version — the
+  # pinned xray-core version lives in xray-mobile/go.mod and is downloaded
+  # via the Go module proxy; xray-core itself is never checked out, and
+  # no prebuilt AAR is trusted or committed. The Android job downloads
+  # this artifact into android/app/libs/.
+  build-xray-core:
     runs-on: ubuntu-latest
     outputs:
-      libbox-sha256: ${{ steps.build.outputs.sha256 }}
+      xray-sha256: ${{ steps.build.outputs.sha256 }}
     steps:
-      - name: Checkout sing-box at pinned tag
+      - name: Checkout
         uses: actions/checkout@v4
-        with:
-          repository: SagerNet/sing-box
-          ref: v1.14.7
-          path: sing-box
-          # NOTE: submodules NOT needed for upstream (only for lx fork);
-          # upstream builds without --recurse-submodules.
 
-      - name: Set up Go (version from the pinned tree's go.mod)
+      - name: Set up Go (version from xray-mobile/go.mod)
         uses: actions/setup-go@v5
         with:
-          go-version-file: sing-box/go.mod
-          cache-dependency-path: sing-box/go.sum
-        # go-version-file reads the `go 1.26.x` line; if setup-go
-        # rejects it, pin go-version: '1.26' explicitly instead.
+          go-version-file: xray-mobile/go.mod
+          cache-dependency-path: xray-mobile/go.sum
+        # go-version-file reads the `go 1.2x` line; if setup-go
+        # rejects it, pin go-version explicitly instead.
 
       - name: Set up JDK 17 (gomobile requirement)
         uses: actions/setup-java@v5
@@ -87,53 +92,46 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> $GITHUB_ENV
 
-      - name: Build libbox.aar
+      - name: Build xray.aar
         id: build
-        working-directory: sing-box
+        working-directory: xray-mobile
         env:
           GOTOOLCHAIN: local
           CGO_ENABLED: "1"
         run: |
-          GOMOBILE_VER=$(grep 'github.com/sagernet/gomobile ' go.mod | awk '{print $2}')
-          echo "gomobile $GOMOBILE_VER (from go.mod)"
-          go install "github.com/sagernet/gomobile/cmd/gomobile@$GOMOBILE_VER"
-          go install "github.com/sagernet/gomobile/cmd/gobind@$GOMOBILE_VER"
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          gomobile init
-          # Tags: cross-check against cmd/internal/build_libbox/main.go
-          # (sharedTags) at this tag before changing this list.
-          # -ldflags -checklinkname=0: libbox linknames os.checkPidfdOnce
-          # (experimental/libbox/pidfd_android.go, disables pidfd on
-          # Android), but that stdlib symbol only exists on 64-bit Linux,
-          # so the 386 (x86) link fails with "invalid reference to
-          # os.checkPidfdOnce" without it. Upstream passes the same flag
-          # via cmd/internal/build_shared.LinkerFlags.
+          # gomobile is a tool dependency in go.mod (golang.org/x/mobile),
+          # so `go run` resolves it from the module — no `go install`
+          # of a pinned gomobile version is needed.
+          # -target android/arm,android/arm64: arm64-v8a + armeabi-v7a
+          # only — every real phone; x86/x86_64 (emulator/PC) are not
+          # shipped. ONE universal APK, no ABI splits.
+          # -s -w: strip Go symbol table + DWARF from the .so (safe — no
+          # runtime need for them; smaller .so before compression).
           # -extldflags -Wl,-z,max-page-size=16384: the NDK r28 default
           # page size is 16 KB for 64-bit ABIs but 4 KB for 32-bit ABIs
-          # (armeabi-v7a, x86) at -androidapi 23, so the 32-bit .so files
-          # failed the 16 KB alignment gate (target SDK 35 / Android 15
+          # (armeabi-v7a) at -androidapi 23, so the 32-bit .so would fail
+          # the 16 KB alignment gate (target SDK 35 / Android 15
           # requires >= 16 KB on every LOAD segment). This forces 16 KB
-          # on all four ABIs. Local proof: bind repro run 6 (in progress
-          # at commit time; the CI run below is the authoritative gate).
-          gomobile bind -target android -androidapi 23 \
-            -javapkg io.nekohasekai -libname box \
-            -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api" \
-            -ldflags "-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
-            -o "$GITHUB_WORKSPACE/libbox.aar" \
-            github.com/sagernet/sing-box/experimental/libbox
-          ls -la "$GITHUB_WORKSPACE/libbox.aar"
-          unzip -l "$GITHUB_WORKSPACE/libbox.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a|x86_64)/libbox\.so'
-          echo "sha256=$(sha256sum "$GITHUB_WORKSPACE/libbox.aar" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+          # on both shipped ABIs.
+          go run golang.org/x/mobile/cmd/gomobile init
+          go run golang.org/x/mobile/cmd/gomobile bind -target android/arm,android/arm64 -androidapi 23 \
+            -javapkg com.meta.vpn.xray -libname xray \
+            -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+            -o "$GITHUB_WORKSPACE/xray.aar" \
+            metavpn/xraymobile
+          ls -la "$GITHUB_WORKSPACE/xray.aar"
+          unzip -l "$GITHUB_WORKSPACE/xray.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a)/libxray\.so'
+          echo "sha256=$(sha256sum "$GITHUB_WORKSPACE/xray.aar" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
-      - name: Upload libbox.aar
+      - name: Upload xray.aar
         uses: actions/upload-artifact@v4
         with:
-          name: libbox-aar
-          path: libbox.aar
+          name: xray-aar
+          path: xray.aar
           if-no-files-found: error
 
   build:
-    needs: build-libbox
+    needs: build-xray-core
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -195,53 +193,49 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Fetch libbox.aar
+      - name: Fetch xray.aar
         uses: actions/download-artifact@v4
         with:
-          name: libbox-aar
+          name: xray-aar
           path: android/app/libs
 
-      - name: Verify libbox API surface (javap drift gate)
-        # libbox is experimental/ and its API breaks between minors
-        # (SetupOptions changed shape 1.12→1.14, CommandServer's
-        # constructor changed). The Java code in MetaVpnService was
-        # written against the v1.14.7 source; fail loudly here if the
+      - name: Verify xray API surface (javap drift gate)
+        # xraymobile is our own Go wrapper (xray-mobile/), but its
+        # generated Java surface is the contract the Java tunnel code
+        # (MetaVpnService) is written against. Fail loudly here if the
         # generated AAR's surface differs instead of dying at runtime.
+        # Pinned API (package com.meta.vpn.xray) — gobind generates
+        # lowerCamel Java names, and the two package-level Go funcs live
+        # on class Xraymobile, not XrayPoint: Xraymobile with
+        # newXrayPoint(String, long, String) and version(); XrayPoint with
+        # runLoop(), stopLoop(), getIsRunning(), queryStatsJSON(String),
+        # setProtector(SocketProtector); interface SocketProtector with
+        # protect(long). (Go `int` maps to Java `long`; the gate pins the
+        # method names and shapes, not the exact integer width.)
         run: |
           set -e
-          rm -rf /tmp/libbox-aar /tmp/libbox-classes
-          mkdir -p /tmp/libbox-aar /tmp/libbox-classes
-          unzip -o -q android/app/libs/libbox.aar classes.jar -d /tmp/libbox-aar
-          unzip -o -q /tmp/libbox-aar/classes.jar -d /tmp/libbox-classes
-          for cls in Libbox SetupOptions CommandServer CommandClientOptions \
-              CommandClientHandler CommandServerHandler PlatformInterface \
-              TunOptions StatusMessage StringIterator NetworkInterfaceIterator \
-              RoutePrefixIterator NetworkInterface RoutePrefix InterfaceUpdateListener; do
-            javap -classpath /tmp/libbox-classes "io.nekohasekai.libbox.$cls" >> /tmp/libbox-api.txt
-          done
-          cat /tmp/libbox-api.txt
+          rm -rf /tmp/xray-aar /tmp/xray-classes
+          mkdir -p /tmp/xray-aar /tmp/xray-classes
+          unzip -o -q android/app/libs/xray.aar classes.jar -d /tmp/xray-aar
+          unzip -o -q /tmp/xray-aar/classes.jar -d /tmp/xray-classes
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.Xraymobile >> /tmp/xray-api.txt
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.XrayPoint >> /tmp/xray-api.txt
+          javap -classpath /tmp/xray-classes com.meta.vpn.xray.SocketProtector >> /tmp/xray-api.txt
+          cat /tmp/xray-api.txt
           for sig in \
-            "setup(io.nekohasekai.libbox.SetupOptions)" \
-            "newCommandServer(io.nekohasekai.libbox.CommandServerHandler, io.nekohasekai.libbox.PlatformInterface)" \
-            "newCommandClient(io.nekohasekai.libbox.CommandClientHandler, io.nekohasekai.libbox.CommandClientOptions)" \
-            "checkConfig(java.lang.String)" \
-            "CommandStatus" \
-            "CommandLog" \
-            "setBasePath(java.lang.String)" \
-            "setFixAndroidStack(boolean)" \
-            "setCommandServerListenPort(int)" \
-            "startOrReloadService(java.lang.String, io.nekohasekai.libbox.OverrideOptions)" \
-            "openTun(io.nekohasekai.libbox.TunOptions)" \
-            "getUplinkTotal()" \
-            "getTrafficAvailable()" \
-            "updateDefaultInterface(java.lang.String, int, boolean, boolean)" \
-            "address()" \
-            "prefix()" ; do
-            grep -Fq "$sig" /tmp/libbox-api.txt || { echo "API DRIFT: missing libbox signature: $sig"; exit 1; }
+            "newXrayPoint\(java\.lang\.String, (int|long), java\.lang\.String\)" \
+            "runLoop\(\)" \
+            "stopLoop\(\)" \
+            "getIsRunning\(\)" \
+            "queryStatsJSON\(java\.lang\.String\)" \
+            "setProtector\(com\.meta\.vpn\.xray\.SocketProtector\)" \
+            "version\(\)" \
+            "protect\((int|long)\)" ; do
+            grep -Eq "$sig" /tmp/xray-api.txt || { echo "API DRIFT: missing xray signature: $sig"; exit 1; }
           done
-          echo "libbox API surface matches the pinned v1.14.7 expectations (sha256 ${{ needs.build-libbox.outputs.libbox-sha256 }})"
+          echo "xray API surface matches the pinned expectations (sha256 ${{ needs.build-xray-core.outputs.xray-sha256 }})"
 
-      - name: Verify 16 KB page alignment of libbox .so files
+      - name: Verify 16 KB page alignment of xray .so files
         # Target SDK 35 + Android 15: every LOAD segment in every .so must
         # be aligned to at least 16 KB, or Play refuses the update. NDK r28
         # aligns by default — verify, don't assume. Uses the runner's
@@ -249,17 +243,23 @@ jobs:
         run: |
           python3 - <<'PY'
           import subprocess, sys, zipfile
-          aar = "android/app/libs/libbox.aar"
+          aar = "android/app/libs/xray.aar"
           with zipfile.ZipFile(aar) as z:
               sos = [n for n in z.namelist() if n.endswith(".so")]
           if not sos:
-              print("no .so files found in libbox.aar")
+              print("no .so files found in xray.aar")
+              sys.exit(1)
+          # ABI gate: exactly the two phone ABIs, nothing else (no x86 /
+          # x86_64 emulator code, no missing ABI — one universal APK).
+          expected = {"jni/arm64-v8a/libxray.so", "jni/armeabi-v7a/libxray.so"}
+          if set(sos) != expected:
+              print(f"ABI MISMATCH: expected {sorted(expected)}, got {sorted(sos)}")
               sys.exit(1)
           bad = []
           for name in sos:
               with zipfile.ZipFile(aar) as z:
                   data = z.read(name)
-              tmp = "/tmp/libbox-check.so"
+              tmp = "/tmp/xray-check.so"
               with open(tmp, "wb") as f:
                   f.write(data)
               out = subprocess.run(["readelf", "-lW", tmp],
@@ -328,8 +328,8 @@ jobs:
           done
 
       - name: Run unit tests (ConfigTranslator)
-        # Host-JVM JUnit: decrypt round-trip, Xray/URI translation for all
-        # 7 protocols, routing rules, WireGuard endpoint placement.
+        # Host-JVM JUnit: decrypt round-trip, Xray/URI translation for the
+        # 4 protocols (vless/vmess/trojan/shadowsocks), routing rules.
         run: cd android && unset ANDROID_SDK_ROOT && ./gradlew testDebugUnitTest --stacktrace
 
       - name: Build debug APK
