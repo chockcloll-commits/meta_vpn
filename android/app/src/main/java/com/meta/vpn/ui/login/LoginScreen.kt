@@ -124,7 +124,7 @@ fun LoginScreen(
                         shape = CircleShape,
                         modifier = Modifier.size(76.dp),
                     ) {}
-                    MLogo(size = 64.dp, color = MaterialTheme.colorScheme.primaryContainer)
+                    MLogo(logoSize = 64.dp, color = MaterialTheme.colorScheme.primaryContainer)
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(

@@ -21,11 +21,11 @@ import androidx.compose.ui.unit.Dp
  */
 @Composable
 fun MLogo(
-    size: Dp,
+    logoSize: Dp,
     color: Color = MaterialTheme.colorScheme.primaryContainer,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(modifier = modifier.size(logoSize)) {
         val s = size.width / 48f
         val path = Path().apply {
             moveTo(11f * s, 39f * s)
