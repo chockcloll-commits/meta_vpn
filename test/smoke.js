@@ -1034,6 +1034,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await toggleLive('setting-auto-connect', 'autoConnect', 'auto_connect', false));
   check('tunnel: adblock-off also pushes a false payload live (not just on)',
     await toggleLive('setting-adblock', 'adblock', 'adblock', false));
+
   mockFetch.connectInfo = null;
 
   // 24. Unlimited plans — the panel returns is_unlimited + null GB caps;
@@ -1767,6 +1768,97 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   doc30.getElementById('split-back-btn').dispatchEvent(new win30.Event('click', { bubbles: true }));
   check('split: back returns to Settings',
     doc30.getElementById('screen-settings').classList.contains('active'));
+
+  // 31. TOUR FIX (2026-12-09) — fresh install: empty localStorage, first
+  // login, the tour must appear at step 1 and stay until the user
+  // finishes/skips it. Regression for the real-phone report: a tap on
+  // the dim ~300ms after login (aimed at the power button the tour
+  // points at) used to finish the tour before the user ever saw it.
+  const dialogNote = {
+    id: 901, title: 'اعلان مهم', body: 'دیالوگ تست تور.', type: 'info',
+    kind: 'dialog', button_text: 'باشه', button_action: 'dismiss',
+    action_url: '', action_label: '', created_at: '2026-12-09 12:00:00', read: false,
+  };
+  MOCK_NOTIFICATIONS.push(dialogNote);
+  const freshInstallDom = () => {
+    const d = new JSDOM(html, {
+      url: 'http://localhost/', pretendToBeVisual: true, virtualConsole: vc,
+      runScripts: 'dangerously',
+      beforeParse(w) { w.tailwind = { config: {} }; w.fetch = mockFetch; },
+    });
+    vm.runInContext(appJs, d.getInternalVMContext());
+    // No token, no identity, no tour flag: a true fresh install.
+    d.window.document.dispatchEvent(new d.window.Event('DOMContentLoaded'));
+    return d;
+  };
+  const dom31 = freshInstallDom();
+  const win31 = dom31.window; const doc31 = win31.document;
+  await sleep(50);
+  check('tour fix: fresh install lands on the login screen, tour flag absent',
+    doc31.getElementById('screen-login').classList.contains('active')
+    && win31.localStorage.getItem('meta-vpn-tour-done') === null);
+  doc31.getElementById('login-identity').value = 'app_test';
+  doc31.getElementById('login-password').value = 'TestMeta-2026!';
+  doc31.getElementById('login-password-submit').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  await sleep(150);
+  check('tour fix: tour visible at step 1 after the first login',
+    !doc31.getElementById('tour-overlay').classList.contains('hidden')
+    && doc31.getElementById('screen-home').classList.contains('active')
+    && doc31.getElementById('tour-step-label').textContent.includes('۱ از ۳')
+    && doc31.getElementById('tour-ring').dataset.tourTarget === '#power-btn');
+  check('tour fix: flag NOT set by showing the tour (only finishing sets it)',
+    win31.localStorage.getItem('meta-vpn-tour-done') === null);
+  check('tour fix: pending dialog waits while the tour is open (never covers it)',
+    doc31.getElementById('dialog-message-screen').classList.contains('hidden'));
+  // The regression: a tap on the dim (e.g. aimed at the power button
+  // right as the tour appears) must NOT finish the tour.
+  doc31.getElementById('tour-dim').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  check('tour fix: tapping the dim does NOT end the tour or set the flag',
+    !doc31.getElementById('tour-overlay').classList.contains('hidden')
+    && win31.localStorage.getItem('meta-vpn-tour-done') === null);
+  // Navigating away hides the tour but does not finish it; coming back
+  // home re-shows the owed tour at step 1.
+  doc31.querySelector('[data-nav="servers"]').dispatchEvent(new win31.Event('click', { bubbles: true, cancelable: true }));
+  check('tour fix: navigating away hides the tour without setting the flag',
+    doc31.getElementById('tour-overlay').classList.contains('hidden')
+    && win31.localStorage.getItem('meta-vpn-tour-done') === null);
+  doc31.querySelector('[data-nav="home"]').dispatchEvent(new win31.Event('click', { bubbles: true, cancelable: true }));
+  check('tour fix: returning home re-shows the owed tour at step 1',
+    !doc31.getElementById('tour-overlay').classList.contains('hidden')
+    && doc31.getElementById('tour-step-label').textContent.includes('۱ از ۳'));
+  doc31.getElementById('tour-next').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  check('tour fix: step 2 on servers after بعدی',
+    doc31.getElementById('screen-servers').classList.contains('active')
+    && doc31.getElementById('tour-ring').dataset.tourTarget.includes('[data-server]'));
+  doc31.getElementById('tour-next').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  check('tour fix: step 3 on settings, button says تمام',
+    doc31.getElementById('screen-settings').classList.contains('active')
+    && doc31.getElementById('tour-ring').dataset.tourTarget === '#theme-segmented'
+    && doc31.getElementById('tour-next').textContent.trim() === 'تمام');
+  doc31.getElementById('tour-next').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  check('tour fix: تمام hides the tour and sets the flag exactly once',
+    doc31.getElementById('tour-overlay').classList.contains('hidden')
+    && win31.localStorage.getItem('meta-vpn-tour-done') === '1');
+  check('tour fix: the deferred dialog appears right after the tour ends',
+    !doc31.getElementById('dialog-message-screen').classList.contains('hidden'));
+  doc31.getElementById('dialog-message-dismiss').dispatchEvent(new win31.Event('click', { bubbles: true }));
+  check('tour fix: dismissing the deferred dialog closes it',
+    doc31.getElementById('dialog-message-screen').classList.contains('hidden'));
+  // Restored session: the inbox refresh lands BEFORE the splash timeout
+  // starts the tour, so the dialog is already showing when the tour
+  // starts — the tour must park it, not sit underneath it.
+  dialogNote.read = false; // dom31's dismiss marked it read server-side
+  const dom31b = freshDom();
+  const win31b = dom31b.window; const doc31b = win31b.document;
+  await sleep(200);
+  check('tour fix: restored session shows the pending dialog first',
+    !doc31b.getElementById('dialog-message-screen').classList.contains('hidden'));
+  await sleep(3600);
+  check('tour fix: tour starts over the dialog on first open (dialog parked)',
+    !doc31b.getElementById('tour-overlay').classList.contains('hidden')
+    && doc31b.getElementById('dialog-message-screen').classList.contains('hidden')
+    && doc31b.getElementById('tour-step-label').textContent.includes('۱ از ۳'));
+  MOCK_NOTIFICATIONS.splice(MOCK_NOTIFICATIONS.indexOf(dialogNote), 1);
 
   mockFetch.connectInfo = null;
 

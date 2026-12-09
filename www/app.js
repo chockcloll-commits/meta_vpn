@@ -1234,6 +1234,15 @@ function showScreen(name) {
   // Tour-driven navigation (goTourStep) sets tourOwnNav so advancing the
   // tour does not hide it.
   if (tourStepIndex >= 0 && !tourOwnNav) hideTourOverlay();
+  // TOUR FIX (2026-12-09): the tour is owed until finished/skipped. If
+  // it was hidden by a navigation or the palette, coming back home
+  // re-shows it at step 1 instead of losing the once-after-login
+  // showing for the session. goTourStep sets tourStepIndex before
+  // calling showScreen, so its own navigation never re-triggers here.
+  if (name === 'home' && tourOwed && !isTourDone() && tourStepIndex < 0) {
+    startTour();
+    return;
+  }
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === `screen-${name}`));
   // The login screen is a full-screen flow: hide the bottom navigation.
   const bottomNav = document.getElementById('bottom-nav');
@@ -1309,7 +1318,25 @@ function goTourStep(i) {
   positionTourRing();
 }
 
-function startTour() { goTourStep(0); }
+/* True while the first-run tour is owed: it started (first login /
+   restored session / replay) and has not been finished (تمام) or
+   skipped (رد کردن) yet. */
+let tourOwed = false;
+
+function startTour() {
+  // TOUR FIX (2026-12-09): the tour is OWED until it is finished or
+  // skipped. hideTourOverlay only hides it (navigation, palette) — the
+  // showing is still owed, so coming back home re-shows it (showScreen)
+  // instead of losing the once-after-login showing for the session.
+  tourOwed = true;
+  // A dialog that is already showing (restored session: the inbox
+  // refresh lands before the splash timeout starts the tour) would sit
+  // above the tour (z-[110]) and hide it completely. Park it: the tour
+  // owns the screen now, and finishTour re-checks, so the dialog comes
+  // back right after the tour ends instead of covering it.
+  hideDialogMessage();
+  goTourStep(0);
+}
 
 /* Hide the tour overlay WITHOUT marking the tour done: the user walked
    away (navigated, opened the palette), so the overlay must stop
@@ -1323,8 +1350,12 @@ function hideTourOverlay() {
 
 function finishTour() {
   tourStepIndex = -1;
+  tourOwed = false;
   try { localStorage.setItem('meta-vpn-tour-done', '1'); } catch (e) { /* ignore */ }
   document.getElementById('tour-overlay').classList.add('hidden');
+  // A dialog that waited out the tour (checkPendingDialog defers while
+  // the tour is open) appears now, instead of having covered the tour.
+  checkPendingDialog();
 }
 
 function nextTourStep() {
@@ -2194,6 +2225,12 @@ function hideDialogMessage() {
    user is already looking at the list there — tapping the item opens
    it instead). Called after every inbox refresh (login/sync/FCM). */
 function checkPendingDialog() {
+  // TOUR FIX (2026-12-09): the tour owns the screen while it is open.
+  // A dialog (z-[110]) would cover it completely, so the user would
+  // see the dialog and never the tour. Defer it — finishTour re-checks,
+  // so the dialog appears right after the tour ends instead of on top
+  // of it.
+  if (tourStepIndex >= 0) return;
   if (activeDialogId != null) return;
   if (state.screen === 'messages') return;
   const update = document.getElementById('update-screen');
@@ -2580,12 +2617,14 @@ function init() {
   if (tourNext) tourNext.addEventListener('click', nextTourStep);
   const tourSkip = document.getElementById('tour-skip');
   if (tourSkip) tourSkip.addEventListener('click', finishTour);
-  // BUG (palette hang, 2026-12-09): the tour dim had no handler, so a
-  // user tapping outside the tour card (the standard way to dismiss a
-  // sheet) got nothing at all — the app looked frozen. Tapping the dim
-  // now ends the tour, like the palette's own dim ends the palette.
-  const tourDim = document.getElementById('tour-dim');
-  if (tourDim) tourDim.addEventListener('click', finishTour);
+  // TOUR FIX (2026-12-09): NO dim-tap dismiss. The dim must NOT end
+  // the tour: step 1 points at the power button and tells the user to
+  // tap it — but the dim covers the button, so a tap there (or any
+  // stray tap right as the tour appears after login) hit the dim and
+  // finished the tour before the user ever saw it (reproduced in real
+  // Chromium: a tap ~300ms after the login click set the done flag and
+  // the tour never showed). The dim stays a passive blocker; the only
+  // exits are بعدی / تمام and رد کردن.
   const tourReplay = document.getElementById('tour-replay-btn');
   if (tourReplay) tourReplay.addEventListener('click', startTour);
   window.addEventListener('resize', () => { if (tourStepIndex >= 0) positionTourRing(); });
