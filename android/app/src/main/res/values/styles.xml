@@ -1,12 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <!-- Base application theme. -->
-    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+    <!-- Base application theme.
+         BUG 1 FIX (2026-12-09): this used to parent to
+         Theme.AppCompat.Light.DarkActionBar. The SplashScreen API's
+         postSplashScreenTheme defaults to ?android:attr/theme — the
+         APPLICATION theme — so installSplashScreen() re-themed the
+         activity to this DarkActionBar theme and a system "Meta VPN"
+         ActionBar sat on top of every screen (there is no TopAppBar
+         in the Compose code). Re-parented to NoActionBar and pinned
+         windowActionBar/windowNoTitle so no fallback path can ever
+         produce an ActionBar again. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
         <!-- Customize your theme here. -->
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
         <item name="colorAccent">@color/colorAccent</item>
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
     </style>
 
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
@@ -41,6 +52,30 @@
          window background to the theme surface on first composition,
          so nothing mint can leak through afterwards. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <!-- BUG 1 ROOT-CAUSE FIX (2026-12-09): core-splashscreen's
+             Theme.SplashScreen defaults postSplashScreenTheme to
+             ?android:attr/theme, so installSplashScreen() called
+             activity.setTheme() with the APPLICATION theme (which was
+             a DarkActionBar theme) — that is where the system
+             "Meta VPN" bar on every screen came from. Pin it
+             explicitly to the NoActionBar style so the post-splash
+             theme can never carry an ActionBar. The two window items
+             below are belt-and-braces for this theme itself. -->
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <!-- Both forms: the unprefixed items are the AppCompat attrs;
+             the android: ones are the framework attrs. The framework
+             ones matter because on API 31+ the library redefines
+             Theme.SplashScreen (values-v31) with parent
+             Base.Theme.SplashScreen.DayNight — Theme.SplashScreen.Common
+             (which sets android:windowActionBar=false) is NOT in the
+             chain there, and the chain ends at
+             android:Theme.DeviceDefault.DayNight, which HAS an
+             ActionBar. Without the android: items the launch theme
+             itself resolves windowActionBar=true on API 31+. -->
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
         <item name="windowSplashScreenBackground">#2dbe8c</item>
         <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="windowSplashScreenIconBackgroundColor">#2dbe8c</item>

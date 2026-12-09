@@ -159,7 +159,7 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
                 fcm.await()
             }
         }
-        _startupDone.value = true
+        if (!testHoldStartupDone) _startupDone.value = true
     }
 
     /** One splash fetch per minute unless forced (same cache as the web client). */
@@ -225,6 +225,26 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     fun setTestUnreadCount(count: Int) {
         _unreadCount.value = count
     }
+
+    /** Test-only: mark startup done without waiting for startup()
+     * (the panel fetch's timing in Robolectric is environment
+     * dependent — it hangs on a blackholed egress, fails fast on a
+     * refused connection — so tests cannot rely on it either way).
+     * Lets the splash-route tests drive the branded-splash hold
+     * deterministically. Never called in production. */
+    @androidx.annotation.VisibleForTesting
+    fun setTestStartupDone() {
+        _startupDone.value = true
+    }
+
+    /** Test-only: hold startupDone at false even when startup()
+     * finishes (a hung startup can never be reproduced otherwise —
+     * the panel fetch fails fast in Robolectric on this VM, so
+     * startup() completes on its own). Lets the splash-route
+     * failsafe test drive a hung startup deterministically. Never
+     * set in production. */
+    @androidx.annotation.VisibleForTesting
+    var testHoldStartupDone = false
 
     // Screenshot-test seam (visual gate 2026-12-09): install a
     // logged-in session that startup() must not clobber. In Robolectric

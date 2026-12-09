@@ -27,7 +27,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -64,6 +66,8 @@ import com.meta.vpn.ui.tour.rememberTourViewModel
 import com.meta.vpn.ui.tour.tourGraph
 import com.meta.vpn.ui.update.rememberUpdateViewModel
 import com.meta.vpn.ui.update.updateGraph
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
 
 /**
  * App NavHost: all Compose screens wired (merge of the four screen
@@ -293,7 +297,24 @@ fun MetaNavHost(
  * Splash route: branded splash while startup runs, then routes onward.
  * Forced update is only enforced after auth (a logged-out user goes
  * to login first; the login screen enforces it after sign-in).
+ *
+ * BUG 2 FIX (2026-12-09): this used to navigate the instant
+ * startupDone turned true — and startup is fast (parallel calls, no
+ * floor), so on a real device startupDone was often already true at
+ * the route's first composition and the branded splash never visibly
+ * painted; the user only ever saw the flat system splash. The route
+ * now holds the branded splash for a minimum visible beat
+ * ([SPLASH_MIN_VISIBLE_MS], timed from the first composition — the
+ * frame that paints it; MainActivity releases the system splash on
+ * that same frame, so the beat is genuinely visible time) AND
+ * startupDone. Startup work still runs in parallel underneath;
+ * nothing here serialises it or floors the work itself. A hung
+ * startup can never pin the splash: the [SPLASH_FAILSAFE_MS] cap
+ * routes onward on whatever state is known.
  */
+private const val SPLASH_MIN_VISIBLE_MS = 1_500L
+private const val SPLASH_FAILSAFE_MS = 5_000L
+
 @Composable
 private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostController) {
     val startupDone by appViewModel.startupDone.collectAsState()
@@ -302,21 +323,52 @@ private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostContro
     val maintenance by appViewModel.maintenanceActive.collectAsState()
     val forceUpdate by appViewModel.forceUpdateRequired.collectAsState()
 
+    // Navigate exactly once, from whichever path fires first (the
+    // normal path or the failsafe) — a second navigate would push a
+    // duplicate destination on top of the first.
+    val navigated = remember { AtomicBoolean(false) }
+
     SplashPlaceholder()
-    LaunchedEffect(startupDone) {
-        if (!startupDone) return@LaunchedEffect
-        // SPEC §1.3 step 5 order: maintenance, then forced update (after
-        // auth only), then the tour — the tour must never jump the queue
-        // ahead of the blocking update screen and carry the user Home.
-        val destination = when {
-            maintenance -> Routes.MAINTENANCE
-            loggedIn && forceUpdate -> Routes.FORCED_UPDATE
-            !tourDone -> Routes.TOUR
-            !loggedIn -> Routes.LOGIN
-            else -> Routes.HOME
-        }
+
+    fun navigateOnward(destination: String) {
+        if (!navigated.compareAndSet(false, true)) return
         navController.navigate(destination) {
             popUpTo(Routes.SPLASH) { inclusive = true }
         }
+    }
+
+    // SPEC §1.3 step 5 order: maintenance, then forced update (after
+    // auth only), then the tour — the tour must never jump the queue
+    // ahead of the blocking update screen and carry the user Home.
+    fun fullDestination(): String = when {
+        maintenance -> Routes.MAINTENANCE
+        loggedIn && forceUpdate -> Routes.FORCED_UPDATE
+        !tourDone -> Routes.TOUR
+        !loggedIn -> Routes.LOGIN
+        else -> Routes.HOME
+    }
+
+    // Minimum visible beat, timed from the first composition (the
+    // frame that paints the branded splash). delay() runs on the
+    // composition clock, so the screenshot tests can drive it
+    // deterministically with mainClock.advanceTimeBy.
+    var minBeatElapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(SPLASH_MIN_VISIBLE_MS)
+        minBeatElapsed = true
+    }
+    LaunchedEffect(startupDone, minBeatElapsed) {
+        if (startupDone && minBeatElapsed) navigateOnward(fullDestination())
+    }
+    // Failsafe: a hung startup must never pin the splash. After the
+    // cap, go onward on whatever state is known (logged-in → home,
+    // else login). The tour / maintenance / forced-update gates are
+    // skipped here because their state is only populated by the hung
+    // startup — the login screen re-enforces forced update after
+    // sign-in, and the tour runs on the next launch once its flag
+    // is read.
+    LaunchedEffect(Unit) {
+        delay(SPLASH_FAILSAFE_MS)
+        navigateOnward(if (loggedIn) Routes.HOME else Routes.LOGIN)
     }
 }
