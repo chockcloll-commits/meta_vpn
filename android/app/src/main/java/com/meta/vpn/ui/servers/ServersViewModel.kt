@@ -1,0 +1,373 @@
+package com.meta.vpn.ui.servers
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonElement
+import com.meta.vpn.data.ApiException
+import com.meta.vpn.data.MetaRepository
+import com.meta.vpn.data.PreferencesStore
+import com.meta.vpn.data.ServerCountry
+import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.api.AdSlot
+import com.meta.vpn.data.api.MetaApiClient
+import com.meta.vpn.di.AppContainer
+import com.meta.vpn.tunnel.TunnelBridge
+import com.meta.vpn.tunnel.TunnelException
+import com.meta.vpn.ui.BaseViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Servers screen state. One immutable snapshot; ping updates replace
+ * only the [pings] map, and keyed LazyColumn items with unchanged
+ * params skip recomposition, so a ping never rebuilds the whole list
+ * (SPEC §2.4.2 / §6).
+ */
+data class ServersUiState(
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    /** Initial load failed and there is no stale list to show. */
+    val loadError: Boolean = false,
+    val countries: List<ServerCountry> = emptyList(),
+    val leaves: List<ServerLeaf> = emptyList(),
+    /** The panel's suggested server id (splash > flag > first real). */
+    val suggestedId: String? = null,
+    val selectedServerId: String? = null,
+    val starredIds: Set<String> = emptySet(),
+    val expandedIds: Set<String> = emptySet(),
+    val search: String = "",
+    val region: ServerRegion = ServerRegion.ALL,
+    /** Measured ping per server id (ms) — real TCP-connect timing only. */
+    val pings: Map<String, Long> = emptyMap(),
+    /** True while the tunnel reports connected (bridge status flow). */
+    val isConnected: Boolean = false,
+    /** Server id a connect is currently in flight for (taps ignored). */
+    val connectingServerId: String? = null,
+    /** The `servers` house-ad slot, or null when empty/disabled. */
+    val adSlot: AdSlot? = null,
+) {
+    /** The suggested leaf (exactly one, from the panel). */
+    val suggestedLeaf: ServerLeaf? get() = leaves.find { it.id == suggestedId }
+    /** Pinned leaves matching the current filters. */
+    val pinnedLeaves: List<ServerLeaf>
+        get() = leaves.filter {
+            it.pinned && matchesServerFilters(
+                it,
+                countries.find { c -> c.id == it.countryId },
+                search,
+                region,
+                starredIds,
+            )
+        }
+}
+
+sealed interface ServersEvent {
+    data class Toast(val message: String) : ServersEvent
+    /** A server tap asked for an immediate connect — show Home. */
+    data object NavigateHome : ServersEvent
+}
+
+/**
+ * Servers ViewModel (SPEC §2.4).
+ *
+ * Load: GET /servers (+ splash suggested_server_id) and the `servers`
+ * ad slot. Selected server = last server when still listed, else the
+ * suggested server. First country expanded by default.
+ *
+ * Connect (row tap / featured «اتصال» / auto-connect card): select
+ * silently (no toast), go Home, disconnect first when connected, then
+ * POST /connect → bridge.connect with the panel blob. Ping is measured
+ * on select/connect only (SPEC §2.3.3): one probe per server per 60 s,
+ * reusing the connect blob when one was just fetched; a failed probe
+ * leaves the ping hidden, never a made-up number.
+ *
+ * Starred is local-only (not synced to the panel) and survives a list
+ * refresh.
+ */
+class ServersViewModel(
+    private val repository: MetaRepository,
+    private val bridge: TunnelBridge,
+    private val prefs: PreferencesStore,
+    private val apiClient: MetaApiClient,
+) : BaseViewModel() {
+
+    private val _state = MutableStateFlow(ServersUiState())
+    val state: StateFlow<ServersUiState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<ServersEvent>(extraBufferCapacity = 4)
+    val events: SharedFlow<ServersEvent> = _events.asSharedFlow()
+
+    /** server id → timestamp of the last ping probe (60 s cache). */
+    private val pingAt = mutableMapOf<String, Long>()
+    private val pingInFlight = mutableSetOf<String>()
+
+    init {
+        viewModelScope.launch {
+            bridge.status.collect { status ->
+                _state.update {
+                    if (it.isConnected == status.isConnected) it
+                    else it.copy(isConnected = status.isConnected)
+                }
+            }
+        }
+        load(initial = true)
+    }
+
+    // -- loading ------------------------------------------------------------
+
+    fun retryLoad() = load(initial = true)
+
+    /** User-initiated refresh: refresh button + pull-to-refresh. */
+    fun refresh() = load(initial = false, userInitiated = true)
+
+    private fun load(initial: Boolean, userInitiated: Boolean = false) {
+        viewModelScope.launch {
+            if (initial) {
+                _state.update { it.copy(isLoading = true, loadError = false) }
+            } else {
+                _state.update { it.copy(isRefreshing = true) }
+            }
+            try {
+                // Splash suggested_server_id (public endpoint, best
+                // effort — the /servers flag / first-real fallback in
+                // the repository covers a failed splash fetch).
+                val splashId = runCatching {
+                    splashIdString(repository.fetchSplash().suggestedServerId)
+                }.getOrNull()
+                val list = repository.fetchServers(splashId)
+                val ad = runCatching { repository.fetchAds()["servers"] }
+                    .getOrNull()
+                    ?.takeIf { slot ->
+                        slot.enabled == true &&
+                            (!slot.title.isNullOrBlank() || !slot.text.isNullOrBlank() ||
+                                !slot.image.isNullOrBlank() || !slot.link.isNullOrBlank())
+                    }
+                val prev = _state.value
+                val knownIds = list.countries.map { it.id }.toSet()
+                var expanded = prev.expandedIds.intersect(knownIds)
+                if (expanded.isEmpty() && list.countries.isNotEmpty()) {
+                    expanded = setOf(list.countries.first().id)
+                }
+                val lastServer = runCatching { prefs.lastServerId.first() }.getOrNull()
+                val selected = when {
+                    prev.selectedServerId != null &&
+                        list.leaves.any { it.id == prev.selectedServerId } -> prev.selectedServerId
+                    lastServer != null &&
+                        list.leaves.any { it.id == lastServer } -> lastServer
+                    else -> list.suggestedId
+                }
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        loadError = false,
+                        countries = list.countries,
+                        leaves = list.leaves,
+                        suggestedId = list.suggestedId,
+                        selectedServerId = selected,
+                        expandedIds = expanded,
+                        adSlot = ad,
+                    )
+                }
+                if (userInitiated) emitToast(MSG_LIST_REFRESHED)
+                // Measure the selected server's real ping (select path).
+                selected?.let { measurePing(it) }
+            } catch (_: Exception) {
+                val hadData = _state.value.leaves.isNotEmpty()
+                _state.update {
+                    it.copy(isLoading = false, isRefreshing = false, loadError = !hadData)
+                }
+                // With stale data, keep showing it + the honest toast
+                // (same pattern as the Messages screen). With no data
+                // the error state below carries the same message, so no
+                // toast is needed there.
+                if (hadData) emitToast(MSG_NETWORK)
+            }
+        }
+    }
+
+    private fun splashIdString(el: JsonElement?): String? {
+        if (el == null || el.isJsonNull || !el.isJsonPrimitive) return null
+        val p = el.asJsonPrimitive
+        return if (p.isString) p.asString.takeIf { it.isNotBlank() } else p.toString()
+    }
+
+    // -- filters / expansion / star ------------------------------------------
+
+    fun setSearch(query: String) {
+        _state.update { it.copy(search = query) }
+    }
+
+    fun setRegion(region: ServerRegion) {
+        _state.update { it.copy(region = region) }
+    }
+
+    fun toggleCountry(countryId: String) {
+        _state.update {
+            it.copy(
+                expandedIds = if (countryId in it.expandedIds) {
+                    it.expandedIds - countryId
+                } else {
+                    it.expandedIds + countryId
+                },
+            )
+        }
+    }
+
+    /** Star toggles are local-only; they never call the panel. */
+    fun toggleStar(serverId: String) {
+        _state.update {
+            it.copy(
+                starredIds = if (serverId in it.starredIds) {
+                    it.starredIds - serverId
+                } else {
+                    it.starredIds + serverId
+                },
+            )
+        }
+    }
+
+    // -- connect ---------------------------------------------------------------
+
+    /** Auto-connect card: instant-connect to the suggested server. */
+    fun connectSuggested() {
+        val id = _state.value.suggestedId ?: _state.value.leaves.firstOrNull()?.id
+        if (id == null) {
+            emitToast(MSG_NO_SERVER)
+            return
+        }
+        connectToServer(id)
+    }
+
+    /**
+     * Tap a server → connect immediately and go Home (owner order,
+     * SPEC §2.4.3). There is no select-only tap. Selecting is silent:
+     * no «سرور … انتخاب شد» toast on this path.
+     */
+    fun connectToServer(id: String) {
+        val snapshot = _state.value
+        if (snapshot.leaves.isEmpty()) {
+            emitToast(MSG_NO_SERVER)
+            return
+        }
+        val leaf = snapshot.leaves.find { it.id == id } ?: return
+        if (snapshot.connectingServerId != null) return
+        viewModelScope.launch {
+            _state.update { it.copy(selectedServerId = id, connectingServerId = id) }
+            prefs.setLastServerId(id)
+            _events.emit(ServersEvent.NavigateHome)
+            try {
+                // Switching servers: wait for the old tunnel to go down
+                // first — TunnelBridge.connect() returns immediately
+                // when the service still reports connected.
+                if (bridge.getStatus().isConnected) bridge.disconnect()
+                val info = repository.connect(id)
+                if (info.isNullOrEmpty()) {
+                    emitToast(MSG_NO_SERVER)
+                    return@launch
+                }
+                val toggles = prefs.getToggles()
+                val country = snapshot.countries.find { it.id == leaf.countryId }
+                bridge.connect(
+                    TunnelBridge.ConnectParams(
+                        config = info,
+                        serverName = "${country?.name.orEmpty()} – ${leaf.city}",
+                        serverId = id,
+                        token = apiClient.token.orEmpty(),
+                        adblock = toggles.adblock,
+                        directIr = toggles.directIr,
+                        killSwitch = toggles.killSwitch,
+                        autoConnect = toggles.autoConnect,
+                    ),
+                )
+                prefs.setWasConnected(true)
+                // Reuse the blob just fetched — no second /connect call.
+                measurePing(id, info)
+            } catch (e: TunnelException) {
+                emitToast(connectErrorMessage(e))
+            } catch (e: ApiException) {
+                emitToast(
+                    if (e.code == "network") MSG_NETWORK
+                    else e.message?.takeIf { it.isNotBlank() } ?: MSG_CONNECT_FAILED,
+                )
+            } catch (_: Exception) {
+                emitToast(MSG_CONNECT_FAILED)
+            } finally {
+                _state.update { it.copy(connectingServerId = null) }
+            }
+        }
+    }
+
+    private fun connectErrorMessage(e: TunnelException): String = when (e.code) {
+        "vpn_permission_required" -> MSG_VPN_PERMISSION
+        else -> e.message?.takeIf { it.isNotBlank() } ?: MSG_CONNECT_FAILED
+    }
+
+    // -- ping ------------------------------------------------------------------
+
+    /**
+     * Real latency for one server (SPEC §2.3.3). One probe per server
+     * per 60 s; concurrent calls skip. With no config override the blob
+     * is fetched first (used only to extract host:port natively — it
+     * does not start a connection). A failed probe releases the cache
+     * slot and leaves the ping hidden.
+     */
+    fun measurePing(serverId: String, configOverride: String? = null) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val last = pingAt[serverId]
+            if (last != null && now - last < PING_CACHE_MS) return@launch
+            if (!pingInFlight.add(serverId)) return@launch
+            pingAt[serverId] = now
+            try {
+                val config = configOverride ?: repository.connect(serverId)
+                if (config.isNullOrEmpty()) {
+                    pingAt.remove(serverId)
+                    return@launch
+                }
+                val result = bridge.ping(config)
+                _state.update { it.copy(pings = it.pings + (serverId to result.ms)) }
+            } catch (_: Exception) {
+                pingAt.remove(serverId)
+            } finally {
+                pingInFlight.remove(serverId)
+            }
+        }
+    }
+
+    private fun emitToast(message: String) {
+        viewModelScope.launch { _events.emit(ServersEvent.Toast(message)) }
+    }
+
+    companion object {
+        const val MSG_NO_SERVER = "سروری برای اتصال در دسترس نیست"
+        const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+        const val MSG_LIST_REFRESHED = "لیست سرورها به‌روز شد"
+        const val MSG_VPN_PERMISSION = "برای اتصال، اجازهٔ VPN را در پنجرهٔ سیستم تأیید کنید"
+        const val MSG_CONNECT_FAILED = "اتصال ناموفق بود؛ دوباره تلاش کنید"
+        private const val PING_CACHE_MS = 60_000L
+    }
+}
+
+class ServersViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(ServersViewModel::class.java)) {
+            return ServersViewModel(
+                container.repository,
+                container.tunnelBridge,
+                container.preferencesStore,
+                container.apiClient,
+            ) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: $modelClass")
+    }
+}
