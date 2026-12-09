@@ -84,10 +84,17 @@ jobs:
           # so the 386 (x86) link fails with "invalid reference to
           # os.checkPidfdOnce" without it. Upstream passes the same flag
           # via cmd/internal/build_shared.LinkerFlags.
+          # -extldflags -Wl,-z,max-page-size=16384: the NDK r28 default
+          # page size is 16 KB for 64-bit ABIs but 4 KB for 32-bit ABIs
+          # (armeabi-v7a, x86) at -androidapi 23, so the 32-bit .so files
+          # failed the 16 KB alignment gate (target SDK 35 / Android 15
+          # requires >= 16 KB on every LOAD segment). This forces 16 KB
+          # on all four ABIs. Local proof: bind repro run 6 (in progress
+          # at commit time; the CI run below is the authoritative gate).
           gomobile bind -target android -androidapi 23 \
             -javapkg io.nekohasekai -libname box \
             -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api" \
-            -ldflags "-checklinkname=0" \
+            -ldflags "-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
             -o "$GITHUB_WORKSPACE/libbox.aar" \
             github.com/sagernet/sing-box/experimental/libbox
           ls -la "$GITHUB_WORKSPACE/libbox.aar"
