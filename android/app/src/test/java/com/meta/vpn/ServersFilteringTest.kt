@@ -48,7 +48,12 @@ class ServersFilteringTest {
 
     @Test
     fun featuredTitleCity_stripsTrailingPersianNumberSuffix() {
-        assertEquals("node", featuredTitleCity("node ۰۱"))
+        // Faithful port of the web regex / ۰\d$/ — it strips a trailing
+        // space + Persian ۰ + LATIN digit only (JS \d is ASCII-only, so
+        // a fully-Persian " ۰۱" suffix is left as-is, exactly like the
+        // web UI leaves it).
+        assertEquals("node", featuredTitleCity("node ۰1"))
+        assertEquals("node ۰۱", featuredTitleCity("node ۰۱"))
         assertEquals("node ۰", featuredTitleCity("node ۰"))
     }
 
