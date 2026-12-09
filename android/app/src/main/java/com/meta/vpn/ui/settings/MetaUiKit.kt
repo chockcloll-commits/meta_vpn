@@ -121,19 +121,26 @@ fun AppHeader(title: String, subtitle: String, modifier: Modifier = Modifier) {
     ) {
         MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
-        Column {
+        // Bounded + ellipsised: a long title/subtitle must never push
+        // the avatar off-screen or overlap it (the login top-bar defect
+        // class — same fix applied to SubHeader below).
+        Column(modifier = Modifier.weight(1f, fill = false)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
         // Decorative avatar (a static div in the web UI — not a button).
         Box(
             modifier = Modifier
@@ -184,17 +191,24 @@ fun SubHeader(
         if (showLogo) {
             MLogo(logoSize = 32.dp, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

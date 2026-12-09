@@ -20,8 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -453,8 +453,11 @@ fun ProfileScreen(
                                 )
                             },
                             endContent = {
+                                // Forward chevron in RTL (chevron_left) —
+                                // ArrowBack points the wrong way here: it
+                                // reads as "go back", not "go forward".
                                 androidx.compose.material3.Icon(
-                                    Icons.Filled.ArrowBack,
+                                    Icons.Filled.ChevronLeft,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

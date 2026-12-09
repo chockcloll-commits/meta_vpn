@@ -89,7 +89,8 @@ import com.meta.vpn.ui.update.updateGraph
  * above the NavHost so the reported bounds line up).
  *
  * Splash routing (after startup completes):
- *   maintenance → tour (first run) → login → forced update → home.
+ *   maintenance → forced update (logged-in only) → tour (first run)
+ *   → login → home.
  * The bottom bar shows only on the four bottom-nav tabs.
  */
 private data class BottomNavItem(
@@ -304,11 +305,14 @@ private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostContro
     SplashPlaceholder()
     LaunchedEffect(startupDone) {
         if (!startupDone) return@LaunchedEffect
+        // SPEC §1.3 step 5 order: maintenance, then forced update (after
+        // auth only), then the tour — the tour must never jump the queue
+        // ahead of the blocking update screen and carry the user Home.
         val destination = when {
             maintenance -> Routes.MAINTENANCE
+            loggedIn && forceUpdate -> Routes.FORCED_UPDATE
             !tourDone -> Routes.TOUR
             !loggedIn -> Routes.LOGIN
-            forceUpdate -> Routes.FORCED_UPDATE
             else -> Routes.HOME
         }
         navController.navigate(destination) {
