@@ -6,28 +6,39 @@ binds into an AAR with `gomobile bind` and calls from
 
 ## Pinned version
 
-**Xray-core v26.11.9** — release tag `v26.11.9`, commit
-`676eaf66f8f05d4d558ee7a74b4736623d3feeb9` (2026-11-09), the latest
-stable release at the time of the switch (verified via the GitHub
-releases API: `tag_name: v26.11.9`, `prerelease: false`,
-`published_at: 2026-11-09T05:31:16Z`).
+**Xray-core v26.6.27** — release tag `v26.6.27`, commit
+`45cf2898ab12e97a55dd8f1f3d78d903340bdc9e` (2026-06-27). PINNED HERE
+DELIBERATELY, not the latest v26.11.9: upstream added
+`validateOutboundTransportSecurity` in v26.7.11 (verified in source:
+absent in v26.6.27, present in v26.7.11 / v26.9.30 / v26.11.9) — it
+rejects VLESS/Trojan without TLS or other encryption to a public
+address at config-build time, and no translator-side emission can
+satisfy it without inventing security the server does not have. The
+panel serves plain VLESS servers (10 of 65 served links), so the last
+release without the check is what makes them load. Trade-off: v26.6.27
+predates upstream's removal of three compromised root CAs (v26.10.21)
+and the default MPTCP disable (v26.10.31, which does not apply here —
+no listening sockets). Follow-up: when a fork of xray-core with only
+that check removed exists, switch to a `replace` to the fork at
+v26.11.9+ and re-pin. Until then DO NOT "upgrade" this pin past
+v26.6.27.
 
-Go-module caveat: the `v26.11.9` tag itself is NOT consumable as a Go
+Go-module caveat: the `v26.6.27` tag itself is NOT consumable as a Go
 module version — xray-core's `go.mod` declares
 `module github.com/xtls/xray-core` with no `/v26` suffix, so a
 `v26.x.y` version would require the import path
 `.../xray-core/v26`. The `go.mod` therefore requires the
-pseudo-version of the v26.11.9 commit on top of the latest `v1.*` tag
+pseudo-version of the v26.6.27 commit on top of the latest `v1.*` tag
 (`v1.260327.0`, 2026-03-27):
 
 ```
-github.com/xtls/xray-core v1.260327.1-0.20261109052709-676eaf66f8f0
+github.com/xtls/xray-core v1.260327.1-0.20260627131803-45cf2898ab12
 ```
 
 To upgrade: take the new release tag's commit hash + commit date and
 form `v1.<last-v1-tag-patch+1>-0.<YYYYMMDDHHMMSS>-<first-12-of-hash>`.
 
-Xray-core v26.11.9 needs **Go >= 1.27** (`go 1.27` in its go.mod);
+Xray-core v26.6.27 needs **Go >= 1.27** (`go 1.27` in its go.mod);
 CI must install Go from this module's `go.mod` (setup-go
 `go-version-file`), as the previous core's CI job did.
 

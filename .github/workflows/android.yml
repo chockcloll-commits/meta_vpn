@@ -143,7 +143,7 @@ jobs:
           # files, so this fails if the wrapper regresses or the
           # assets go missing. Runs here (Go is set up) rather than in
           # the `build` job, which has no Go toolchain.
-          go test -count=1 -run 'TestNewXrayPoint|TestLoadJSONConfig' ./...
+          go test -count=1 -run 'TestNewXrayPoint|TestLoadJSONConfig|TestCoreNew' ./...
 
       - name: Upload xray.aar
         uses: actions/upload-artifact@v4
