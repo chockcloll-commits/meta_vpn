@@ -6,7 +6,7 @@
 // directory, run it, query per-outbound traffic counters, stop it.
 //
 // How the TUN fd and the geodata path reach the core (verified against
-// Xray-core v26.11.9 source — there is NO JSON field and NO SetAssetPath
+// Xray-core v26.11.9 source - there is NO JSON field and NO SetAssetPath
 // function for either):
 //
 //   - TUN fd: env flag "xray.tun.fd" (platform.TunFdKey,
@@ -22,7 +22,7 @@
 //
 // Socket protection (outbound sockets must bypass the TUN, or dials loop
 // back into the tunnel): internet.RegisterDialerController
-// (transport/internet/system_dialer.go:217) — the wrapper registers ONE
+// (transport/internet/system_dialer.go:217) - the wrapper registers ONE
 // controller closure that dispatches to the currently-set SocketProtector.
 // The controller runs inside net.Dialer.Control, i.e. on the outbound
 // socket's fd, exactly like v2rayNG's protect() wiring.
@@ -82,13 +82,13 @@ type XrayPoint struct {
 // NewXrayPoint validates the Xray JSON config and stores everything
 // RunLoop needs. It does NOT start the core and does NOT touch the TUN
 // fd: the fd is only consumed in RunLoop, after the Java side has
-// established the TUN and detached the fd — so a bad config fails here,
+// established the TUN and detached the fd - so a bad config fails here,
 // before any TUN exists. A bad TUN fd surfaces later, as a RunLoop error.
 //
 // configJson must be a complete Xray config (inbounds incl. the tun
 // inbound, outbounds, routing, dns, stats, policy). assetPath is the
 // directory holding geoip.dat / geosite.dat (may be "" when the config
-// needs no geodata — the direct-ir rules then fall back to the .ir
+// needs no geodata - the direct-ir rules then fall back to the .ir
 // suffix rule the translator emits).
 func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, error) {
 	if strings.TrimSpace(configJson) == "" {
@@ -97,7 +97,7 @@ func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, e
 	// Parse + build the config now so a malformed config (bad JSON,
 	// unknown protocol, missing proxy outbound, bad tun settings) fails
 	// here, before the TUN is established. LoadJSONConfig runs the full
-	// infra/conf builders; core.New is deliberately NOT called here —
+	// infra/conf builders; core.New is deliberately NOT called here -
 	// creating the instance would create the tun handler, which reads
 	// the (not yet existing) TUN fd from the environment.
 	if _, err := serial.LoadJSONConfig(strings.NewReader(configJson)); err != nil {
@@ -114,8 +114,8 @@ func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, e
 // SetProtector installs the socket protector used for outbound dials.
 // It registers a single process-global dialer controller (the first
 // time it is called) whose closure dispatches to the protector set most
-// recently, so calling SetProtector again — e.g. after a live reload
-// creates a new point — does not accumulate controllers. If no
+// recently, so calling SetProtector again - e.g. after a live reload
+// creates a new point - does not accumulate controllers. If no
 // protector is ever set, outbound sockets are NOT protected and the app
 // must rely on its addDisallowedApplication exclusion instead.
 func (p *XrayPoint) SetProtector(protector SocketProtector) {
@@ -219,7 +219,7 @@ func (p *XrayPoint) RunLoop() error {
 }
 
 // StopLoop stops a running point (or a point whose RunLoop has not
-// started yet — RunLoop then returns immediately). It is idempotent:
+// started yet - RunLoop then returns immediately). It is idempotent:
 // calling it twice returns nil the second time.
 func (p *XrayPoint) StopLoop() error {
 	p.mu.Lock()
@@ -245,7 +245,7 @@ func (p *XrayPoint) GetIsRunning() bool {
 // stats-manager counters "outbound>>><tag>>>>traffic>>>uplink" /
 // "...>>>downlink" (app/proxyman/outbound/handler.go), which only exist
 // when the config enables them (stats:{} + policy system
-// statsOutboundUplink/Downlink — see ConfigTranslator). A missing
+// statsOutboundUplink/Downlink - see ConfigTranslator). A missing
 // counter reads as 0. Returns an error when the instance was never
 // started.
 func (p *XrayPoint) QueryStatsJSON(tag string) (string, error) {

@@ -38,10 +38,13 @@ android {
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // ABI set — arm64-v8a + armeabi-v7a ONLY (owner order 2026-12-09,
-        // corrected same day): ONE universal APK for all phones, no ABI
-        // splits. These two cover every real phone; x86/x86_64 are
-        // emulator/PC architectures and are dropped. CI builds the AAR
-        // with gomobile `-target android/arm,android/arm64` to match.
+        // corrected same day, then extended to BOTH variants): ONE
+        // universal APK (both ABIs, the default download) PLUS per-ABI
+        // APKs (arm64-only, armv7-only) from the same code — see the
+        // `splits` block below. These two cover every real phone;
+        // x86/x86_64 are emulator/PC architectures and are dropped. CI
+        // builds the AAR with gomobile `-target android/arm,android/arm64`
+        // to match.
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
@@ -49,6 +52,27 @@ android {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    splits {
+        // ABI packaging (owner order 2026-12-09): THREE APKs from the
+        // same code, same core, only the .so packaging differs —
+        //  * app-universal-<type>.apk — arm64-v8a + armeabi-v7a, the
+        //    default download for everyone (served as /meta.apk).
+        //  * app-arm64-v8a-<type>.apk — arm64-only, the smallest
+        //    download (~18 MB, under the 20 MB target).
+        //  * app-armeabi-v7a-<type>.apk — armv7-only, for old 32-bit
+        //    phones.
+        // All three share versionCode/versionName on purpose: a user
+        // must be able to move between the universal and a per-ABI APK
+        // without a version-code fight. NOTE for the release step: the
+        // unsigned CI build now yields THREE APKs and the local signing
+        // must sign all three (universal + both splits).
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'armeabi-v7a'
+            universalApk true
         }
     }
     buildTypes {
@@ -80,11 +104,15 @@ android {
         // Alpha's compressed-.so build is ~62 MB. Legacy packaging deflates the
         // .so entries (~65% on the xray .so); the .so is extracted at
         // install instead. arm64-v8a + armeabi-v7a only — x86/x86_64
-        // (emulator/PC) are not shipped; this is NOT an ABI split, the
-        // APK stays one universal file for all phones.
+        // (emulator/PC) are not shipped. The universal APK stays one
+        // file with both ABIs; the per-ABI APKs (see `splits` above)
+        // are extra files from the same build.
         jniLibs {
             useLegacyPackaging = true
         }
+        // (see the `splits` block above: the universal APK stays one
+        // file with both ABIs; the per-ABI APKs are extra files from
+        // the same build, not a replacement for it.)
     }
 }
 

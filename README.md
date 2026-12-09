@@ -71,13 +71,17 @@ Real APK builds run on **GitHub Actions**, not on a local machine:
 
 1. Push to `main` (or `tunnel/native-vpn`) — the `Android APK (debug)`
    workflow builds `xray.aar` from the pinned xray-core module version
-   (`xray-mobile/go.mod`), then the debug APK, and uploads
-   `meta-vpn-debug-apk` containing `app-debug.apk`.
-2. For a **signed release APK**, dispatch the workflow manually
+   (`xray-mobile/go.mod`), then the debug APKs, and uploads
+   `meta-vpn-debug-apk` containing three APKs from one build:
+   `app-universal-debug.apk` (arm64 + armv7, the default download),
+   `app-arm64-v8a-debug.apk`, and `app-armeabi-v7a-debug.apk`.
+2. For **signed release APKs**, dispatch the workflow manually
    (**Actions → Android APK (debug) → Run workflow**) with
-   `build_release: true`. It additionally builds the signed release APK
-   (`meta-vpn-release-apk`) and verifies the signature with `apksigner`.
-   Release signing needs four repository secrets (see below).
+   `build_release: true`. It additionally builds three UNSIGNED release
+   APKs (`meta-vpn-release-apk-unsigned`); all three must be signed
+   locally afterwards with `apksigner` + the dedicated key — the
+   universal one is served as `/meta.apk`, the per-ABI ones as the
+   small-download files.
 
 ### Release signing
 

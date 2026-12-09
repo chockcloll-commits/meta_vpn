@@ -346,23 +346,26 @@ jobs:
         run: cd android && unset ANDROID_SDK_ROOT && ./gradlew assembleDebug --stacktrace
 
       - name: Upload debug APK
+        # With ABI splits, assembleDebug yields THREE APKs (universal +
+        # arm64-only + armv7-only); the glob uploads all three.
         uses: actions/upload-artifact@v4
         with:
           name: meta-vpn-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
       - name: Report debug APK size (R8 proof)
         # Prints the size breakdown so the size pass is measurable from
-        # the log: total APK, classes.dex (R8-minified), the two
-        # libgojni.so entries (stripped + deflated), resources.arsc
+        # the log: total APK per variant, classes.dex (R8-minified),
+        # the libgojni.so entries (stripped + deflated), resources.arsc
         # (shrinkResources), and whether mapping.txt exists (it only
         # exists when R8 actually ran).
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          SIZE=$(stat -c%s "$APK")
-          echo "APK size: $SIZE bytes ($((SIZE/1048576)) MiB)"
-          unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          for APK in android/app/build/outputs/apk/debug/*.apk; do
+            SIZE=$(stat -c%s "$APK")
+            echo "APK: $(basename "$APK") — $SIZE bytes ($((SIZE/1048576)) MiB)"
+            unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          done
           MAP="android/app/build/outputs/mapping/debug/mapping.txt"
           if [ -f "$MAP" ]; then echo "R8 mapping present: $(stat -c%s "$MAP") bytes (R8 ran)"; else echo "WARNING: no R8 mapping.txt — R8 may not have run"; fi
 
@@ -390,40 +393,48 @@ jobs:
         # expected outcome here. A signed APK at this point would mean the
         # build picked up a keystore from somewhere, which must fail loudly.
         # NOTE: Gradle names an UNSIGNED release output
-        # app-release-unsigned.apk (app-release.apk is the signed name),
-        # so check that file — and check it EXISTS first: apksigner also
-        # fails on a missing file, which previously made this step pass
-        # while the upload step then failed with "no files found" (run #22).
+        # app-<abi>-release-unsigned.apk (app-release.apk is the signed
+        # name), so check those files — and check they EXIST first:
+        # apksigner also fails on a missing file, which previously made
+        # this step pass while the upload step then failed with "no files
+        # found" (run #22). With ABI splits there are THREE release APKs
+        # (universal + arm64 + armv7); all three must be unsigned.
         if: ${{ inputs.build_release }}
         run: |
-          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: unsigned release APK not found at $APK"
+          FOUND=0
+          for APK in android/app/build/outputs/apk/release/*-release-unsigned.apk; do
+            [ -f "$APK" ] || continue
+            FOUND=$((FOUND+1))
+            APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+            if "$APKSIGNER" verify "$APK" 2>/dev/null; then
+              echo "ERROR: release APK $APK is signed — this build must stay unsigned (signed locally afterwards)."
+              exit 1
+            fi
+            echo "$(basename "$APK") is unsigned as expected."
+          done
+          if [ "$FOUND" -ne 3 ]; then
+            echo "ERROR: expected 3 unsigned release APKs, found $FOUND"
             ls -la android/app/build/outputs/apk/release/ || true
             exit 1
           fi
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          if "$APKSIGNER" verify "$APK" 2>/dev/null; then
-            echo "ERROR: release APK is signed — this build must stay unsigned (signed locally afterwards)."
-            exit 1
-          fi
-          echo "Release APK is unsigned as expected — local signing with apksigner + the dedicated key is the next step."
+          echo "All 3 release APKs unsigned — local signing (all three, with apksigner + the dedicated key) is the next step."
 
       - name: Upload unsigned release APK
         if: ${{ inputs.build_release }}
         uses: actions/upload-artifact@v4
         with:
           name: meta-vpn-release-apk-unsigned
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Report release APK size (R8 proof)
         if: ${{ inputs.build_release }}
         run: |
-          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          SIZE=$(stat -c%s "$APK")
-          echo "Release APK size: $SIZE bytes ($((SIZE/1048576)) MiB)"
-          unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          for APK in android/app/build/outputs/apk/release/*.apk; do
+            SIZE=$(stat -c%s "$APK")
+            echo "Release APK: $(basename "$APK") — $SIZE bytes ($((SIZE/1048576)) MiB)"
+            unzip -l "$APK" | grep -E "classes[0-9]*\.dex|libgojni\.so|resources\.arsc" || true
+          done
           MAP="android/app/build/outputs/mapping/release/mapping.txt"
           if [ -f "$MAP" ]; then echo "R8 mapping present: $(stat -c%s "$MAP") bytes (R8 ran)"; else echo "WARNING: no R8 mapping.txt — R8 may not have run"; fi
 
@@ -456,10 +467,10 @@ jobs:
           STATUS="${{ job.status }}"
           if [ "${{ inputs.build_release }}" = "true" ]; then
             KIND="release (unsigned)"
-            APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+            APK="android/app/build/outputs/apk/release/app-universal-release-unsigned.apk"
           else
             KIND="debug"
-            APK="android/app/build/outputs/apk/debug/app-debug.apk"
+            APK="android/app/build/outputs/apk/debug/app-universal-debug.apk"
           fi
           if [ "$STATUS" = "success" ]; then ICON="✅"; else ICON="❌"; fi
           SHA="$(git rev-parse --short HEAD 2>/dev/null || echo "?")"
