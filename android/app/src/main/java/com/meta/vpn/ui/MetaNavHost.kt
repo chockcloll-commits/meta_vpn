@@ -5,12 +5,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
@@ -33,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,6 +135,23 @@ private fun FloatingBottomNav(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            // BUG 1 FIX (2026-12-10): MainActivity enables edge-to-edge,
+            // so the window extends behind the system navigation bar and
+            // Scaffold lays the bottomBar slot flush at the window bottom
+            // — the 12dp margin alone left the card's lower half under
+            // the nav bar on a real device (POCO X3 screenshot
+            // 02:10 Tehran: the square/circle/triangle buttons overlap
+            // the card). The bar must clear the navigation bar: its
+            // bottom inset + the designed 12dp. Bottom-only: the
+            // horizontal 20dp margins below are the design, not an
+            // inset. Scaffold's innerPadding bottom is exactly this
+            // bar's height (the bar owns the bottom inset), so the
+            // content gains no second bottom gap — asserted by
+            // BottomNavInsetsTest (homeContent bottom == root bottom
+            // minus the bar height, with and without a nav inset).
+            .windowInsetsPadding(
+                WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+            )
             .padding(horizontal = 20.dp)
             .padding(bottom = 12.dp),
         contentAlignment = Alignment.Center,
@@ -137,7 +160,8 @@ private fun FloatingBottomNav(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 448.dp)
-                .height(64.dp),
+                .height(64.dp)
+                .testTag("bottomNavCard"),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f),
             border = androidx.compose.foundation.BorderStroke(
