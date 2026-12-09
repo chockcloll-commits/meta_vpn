@@ -31,6 +31,40 @@ it calls ConfigTranslator.toXrayConfig with a VMess payload):
   java -cp /tmp/genclasses:<json.jar> GenRealConfig
   cp /tmp/real-config.json /tmp/no-geodata-config.json xray-mobile/testdata/
 
+## matrix-*.json — the served matrix (2026-12-09, Issue 1)
+
+Every protocol/transport/security/flow combination the live Meta panel
+serves: 65 links, 13 classes, enumerated read-only from
+/opt/metavpn/metavpn.sqlite via the panel's own getUnifiedCategories.
+Regenerate with GenMatrixConfig.java (same compile line, with
+/tmp/GenMatrixConfig.java instead); it calls toXrayConfig on synthetic
+payloads with the exact shape of the served ones (dummy UUID /
+TEST-NET host / synthetic Reality key / synthetic mlkem768 seed):
+
+- URI path (panel returns the raw URI):
+  `matrix-vless-xhttp-reality-uri.json` (28 served),
+  `matrix-vless-httpupgrade-enc-uri.json` (6, VLESS encryption),
+  `matrix-vless-tcp-reality-uri.json` (4),
+  `matrix-vless-xhttp-tls-uri.json` (3),
+  `matrix-vless-tcp-reality-vision-uri.json` (2),
+  `matrix-vless-xhttp-tls-enc-uri.json` (1, TLS + VLESS encryption),
+  `matrix-vless-ws-none-uri.json` (1, plain WS — was failing),
+  `matrix-vmess-tcp-none-uri.json` (1, plain VMess).
+- JSON path (panel returns a full Xray JSON; proxy taken as-is):
+  `matrix-vless-ws-tls-json.json` (6),
+  `matrix-vless-tcp-none-json.json` (6, plain TCP — was failing),
+  `matrix-vless-ws-nosec-json.json` (3, streamSettings with NO security
+  key — the exact shape of the failing server, Germany taghvim365-m1),
+  `matrix-vless-tcp-tls-vision-json.json` (3),
+  `matrix-vless-xhttp-reality-json.json` (1).
+
+The three "was failing" files failed on the owner's phone under core
+v26.11.9 with "vless without TLS or other encryption is prohibited...".
+They load here because the core is pinned to v26.6.27, the last release
+without validateOutboundTransportSecurity (see ../go.mod). The Go test
+TestNewXrayPointServedMatrix runs core.New (real instance creation,
+not just parse) on all 13. Do NOT hand-edit these files.
+
 Do NOT hand-edit these files: the Go tests assert the real config
 contains `geosite:category-ir` (and the plain one contains none), so a
 hand edit that drops the rule would silently un-test the bug.

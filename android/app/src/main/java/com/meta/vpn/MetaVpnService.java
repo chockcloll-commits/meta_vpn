@@ -114,6 +114,10 @@ public class MetaVpnService extends VpnService {
     private static final String KEY_PENDING_UP = "pending_up";
     private static final String KEY_PENDING_DOWN = "pending_down";
     private static final String KEY_AUTH_FAILED = "auth_failed";
+    /** Server id of the live session (persisted for UI state restore). */
+    private static final String KEY_CONNECTED_SERVER_ID = "connected_server_id";
+    /** Epoch ms the live session came up (persisted for UI state restore). */
+    private static final String KEY_CONNECTED_SINCE = "connected_since";
 
     // --- Notifications / locks -----------------------------------------
     private static final int NOTIF_ID = 1;
@@ -140,6 +144,17 @@ public class MetaVpnService extends VpnService {
     private static volatile long sDownlinkRate;
     private static volatile String sError;
     private static volatile Double sRemainingGb;
+    /** Server id of the live session ("" when not connected). */
+    private static volatile String sServerId = "";
+    /** Epoch ms the live session came up (0 when not connected). */
+    private static volatile long sConnectedSince;
+    /**
+     * The live service instance, if any. Lets the static {@link #statusJson()}
+     * tell a live session (instance + point present) from a stale static
+     * snapshot left behind by a dead service instance in the same process
+     * (see {@link #reconcileState}).
+     */
+    private static volatile MetaVpnService sInstance;
 
     // --- Instance state --------------------------------------------------
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -164,7 +179,17 @@ public class MetaVpnService extends VpnService {
     private final Set<XrayPoint> expectedExits =
             Collections.newSetFromMap(new IdentityHashMap<XrayPoint, Boolean>());
     private ParcelFileDescriptor tunFd;
-    private int detachedTunFd = -1;
+    /**
+     * The raw fd of the live TUN (the int the Go wrapper dups). The Java
+     * side KEEPS OWNERSHIP of this fd: the wrapper dups it
+     * (F_DUPFD_CLOEXEC), so closing the ParcelFileDescriptor below is
+     * what destroys the TUN interface — and clears the system's VPN
+     * indicator. A detached fd must never be stored here: after
+     * {@code detachFd()} a {@code close()} is a no-op, the fd leaks,
+     * and the TUN (and the VPN icon) survives every disconnect
+     * (2026-12-09, owner's phone).
+     */
+    private int liveTunFd = -1;
     private PowerManager.WakeLock wakeLock;
     private android.net.wifi.WifiManager.WifiLock wifiLock;
 
@@ -294,17 +319,70 @@ public class MetaVpnService extends VpnService {
         }
     }
 
-    /** Current status as JSON (same shape as the plugin's getStatus()). */
+    /**
+     * Current status as JSON (same shape as the plugin's getStatus()).
+     * Carries the live session's server id + connect start time
+     * ({@code serverId}, {@code connectedSince} epoch ms) so a fresh UI
+     * (app reopened while the VPN is on) can restore WHICH server is
+     * connected and the running timer. When not connected both read
+     * empty/0 — never a stale session.
+     *
+     * <p>The state is reconciled against the live core before it is
+     * reported: a static snapshot that still says "connected" after its
+     * service instance (and its point) is gone is reported as
+     * disconnected, so a fresh UI never restores a dead tunnel.</p>
+     */
     public static JSONObject statusJson() {
+        String state = reconcileState(sState, hasLivePoint());
+        String serverId = STATE_CONNECTED.equals(state) ? sServerId : "";
+        long connectedSince = STATE_CONNECTED.equals(state) ? sConnectedSince : 0L;
+        return buildStatusJson(state, sUplinkTotal, sDownlinkTotal,
+                sUplinkRate, sDownlinkRate, sError, sRemainingGb,
+                serverId, connectedSince);
+    }
+
+    /** Whether a live service instance currently holds a point. */
+    private static boolean hasLivePoint() {
+        MetaVpnService service = sInstance;
+        return service != null && service.xrayPoint != null;
+    }
+
+    /**
+     * Honest live state: "connected" is only reported when a live point
+     * actually exists. A stale "connected" (service instance gone, point
+     * gone) is downgraded to "disconnected"; every other state passes
+     * through untouched. Pure logic — unit-tested on the host JVM.
+     */
+    static String reconcileState(String state, boolean hasLivePoint) {
+        if (STATE_CONNECTED.equals(state) && !hasLivePoint) {
+            return STATE_DISCONNECTED;
+        }
+        return state;
+    }
+
+    /**
+     * Builds the status JSON from explicit fields (pure org.json —
+     * unit-tested on the host JVM). {@code serverId} is "" and
+     * {@code connectedSince} is 0 unless the state is connected.
+     */
+    static JSONObject buildStatusJson(String state, long uplinkTotal, long downlinkTotal,
+                                      long uplinkRate, long downlinkRate, String error,
+                                      Double remainingGb, String serverId, long connectedSince) {
         JSONObject o = new JSONObject();
         try {
-            o.put("state", sState);
-            o.put("uplinkTotal", sUplinkTotal);
-            o.put("downlinkTotal", sDownlinkTotal);
-            o.put("uplinkRate", sUplinkRate);
-            o.put("downlinkRate", sDownlinkRate);
-            o.put("error", sError == null ? JSONObject.NULL : sError);
-            o.put("remainingGb", sRemainingGb == null ? JSONObject.NULL : sRemainingGb);
+            o.put("state", state);
+            o.put("uplinkTotal", uplinkTotal);
+            o.put("downlinkTotal", downlinkTotal);
+            o.put("uplinkRate", uplinkRate);
+            o.put("downlinkRate", downlinkRate);
+            o.put("error", error == null ? JSONObject.NULL : error);
+            o.put("remainingGb", remainingGb == null ? JSONObject.NULL : remainingGb);
+            // A non-connected state never carries a session — even if the
+            // caller passes a stale id/timestamp, the JSON reports
+            // empty/0 so a fresh UI cannot restore a dead session.
+            boolean connected = STATE_CONNECTED.equals(state);
+            o.put("serverId", !connected || serverId == null ? "" : serverId);
+            o.put("connectedSince", connected ? connectedSince : 0L);
         } catch (Exception ignored) {
             // JSONObject.put on primitives does not throw in practice.
         }
@@ -326,6 +404,23 @@ public class MetaVpnService extends VpnService {
     @Override
     public void onCreate() {
         super.onCreate();
+        sInstance = this;
+        // Process restart / service re-creation with a stale static
+        // snapshot: the statics can still say "connected" from a dead
+        // service instance in the same process while no point exists
+        // (the core died with the old instance). The tunnel is NOT up
+        // — report disconnected and drop the persisted session so a
+        // fresh UI never restores a dead tunnel. (A live session in
+        // this process keeps its instance, so this never fires for it.)
+        if ((STATE_CONNECTED.equals(sState) || STATE_CONNECTING.equals(sState))
+                && xrayPoint == null) {
+            Log.w(TAG, "stale static state " + sState + " with no live point — resetting");
+            sState = STATE_DISCONNECTED;
+            sError = null;
+            sUplinkRate = 0;
+            sDownlinkRate = 0;
+            clearPersistedSession();
+        }
         createNotificationChannel();
         loadUsageWatermark();
     }
@@ -397,7 +492,47 @@ public class MetaVpnService extends VpnService {
         executor.shutdownNow();
         usageExecutor.shutdownNow();
         statsExecutor.shutdownNow();
+        if (sInstance == this) {
+            sInstance = null;
+        }
         super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------
+    // Connected session (Issue 5: restore after app restart)
+    // ------------------------------------------------------------------
+
+    /**
+     * Records the live session (server id + connect start) in the
+     * statics and in prefs, so a fresh UI in the same process can
+     * restore WHICH server is connected and the running timer. Called
+     * once, when the state flips to connected — never on a live reload
+     * or network restart, so the timer survives them.
+     */
+    private void persistConnectedSession() {
+        String serverId = currentParams != null && currentParams.serverId != null
+                ? currentParams.serverId : "";
+        sServerId = serverId;
+        sConnectedSince = System.currentTimeMillis();
+        getSharedPreferences(PREFS_PERSIST, MODE_PRIVATE).edit()
+                .putString(KEY_CONNECTED_SERVER_ID, sServerId)
+                .putLong(KEY_CONNECTED_SINCE, sConnectedSince)
+                .apply();
+    }
+
+    /** Clears the live session from the statics and from prefs. */
+    private void clearConnectedSession() {
+        sServerId = "";
+        sConnectedSince = 0L;
+        clearPersistedSession();
+    }
+
+    /** Removes only the persisted session fields (no static touch). */
+    private void clearPersistedSession() {
+        getSharedPreferences(PREFS_PERSIST, MODE_PRIVATE).edit()
+                .remove(KEY_CONNECTED_SERVER_ID)
+                .remove(KEY_CONNECTED_SINCE)
+                .apply();
     }
 
     // ------------------------------------------------------------------
@@ -426,6 +561,9 @@ public class MetaVpnService extends VpnService {
         userRequestedStop = false;
         currentParams = params;
         persistParams(params, true);
+        // A new session starts: drop the previous session's identity so
+        // the status never shows the old server while connecting.
+        clearConnectedSession();
         setState(STATE_CONNECTING, null);
         acquireLocks();
 
@@ -447,7 +585,7 @@ public class MetaVpnService extends VpnService {
             // for RunLoop, so a real fd must exist before the point is
             // created (see the class javadoc).
             int fd = establishTun();
-            detachedTunFd = fd;
+            liveTunFd = fd;
 
             ensureBundledGeodata();
 
@@ -481,18 +619,28 @@ public class MetaVpnService extends VpnService {
             // Final usage report before the tunnel goes away.
             reportUsageOnce();
         }
-        stopPointAndWait(2000);
-        closeTunQuietly();
-        detachedTunFd = -1;
-        unregisterNetworkCallbackQuietly();
-        stopStatsPoller();
-        stopUsageReporter();
-        releaseLocks();
-        persistWasConnected(false);
-        setState(STATE_DISCONNECTED, null);
-        stopForeground(true);
-        if (userInitiated) {
-            stopSelf();
+        try {
+            stopPointAndWait(2000);
+            closeTunQuietly();
+            liveTunFd = -1;
+            unregisterNetworkCallbackQuietly();
+            stopStatsPoller();
+            stopUsageReporter();
+            releaseLocks();
+            persistWasConnected(false);
+            clearConnectedSession();
+            setState(STATE_DISCONNECTED, null);
+        } finally {
+            // The service MUST stop on a user disconnect, whatever the
+            // teardown above did: stopForeground + stopSelf are what
+            // clear the notification and the system's VPN indicator.
+            // (The TUN fd is already closed above — stopPointAndWait
+            // first so the core has closed its dup — so the interface
+            // is destroyed with the service, not left behind.)
+            stopForeground(true);
+            if (userInitiated) {
+                stopSelf();
+            }
         }
     }
 
@@ -515,7 +663,7 @@ public class MetaVpnService extends VpnService {
         if (!STATE_CONNECTED.equals(sState) && !STATE_CONNECTING.equals(sState)) {
             return; // nothing running; options are stored for the next connect
         }
-        if (currentParams == null || currentParams.config == null || detachedTunFd < 0) {
+        if (currentParams == null || currentParams.config == null || liveTunFd < 0) {
             return;
         }
         try {
@@ -527,7 +675,7 @@ public class MetaVpnService extends VpnService {
             ConfigTranslator.Options options = new ConfigTranslator.Options(
                     adblock, directIr, workingDir(this).getAbsolutePath());
             String decrypted = ConfigTranslator.decryptInfo(currentParams.config);
-            String xrayJson = ConfigTranslator.toXrayConfig(decrypted, options, detachedTunFd);
+            String xrayJson = ConfigTranslator.toXrayConfig(decrypted, options, liveTunFd);
             ConfigTranslator.validate(xrayJson);
             currentXrayJson = xrayJson;
             restartPointWithConfig(xrayJson);
@@ -578,10 +726,12 @@ public class MetaVpnService extends VpnService {
         if (currentParams != null && currentParams.killSwitch) {
             // Kill switch: stop the point but KEEP the TUN fd open —
             // packets go nowhere, i.e. blocked — until the user
-            // reconnects or turns the kill switch off.
+            // reconnects or turns the kill switch off. The session is
+            // NOT connected, so its identity is cleared.
             stopPointAndWait(2000);
             stopStatsPoller();
             stopUsageReporter();
+            clearConnectedSession();
             setState(STATE_ERROR, "Connection lost — traffic blocked (kill switch on). "
                     + "Reconnect or turn the kill switch off.");
             updateNotification("Blocked — kill switch on");
@@ -601,11 +751,12 @@ public class MetaVpnService extends VpnService {
     private void failWith(String message) {
         stopPointAndWait(1000);
         closeTunQuietly();
-        detachedTunFd = -1;
+        liveTunFd = -1;
         stopStatsPoller();
         stopUsageReporter();
         releaseLocks();
         persistWasConnected(false);
+        clearConnectedSession();
         setState(STATE_ERROR, message);
         updateNotification("Connection failed");
         stopForeground(true);
@@ -626,6 +777,15 @@ public class MetaVpnService extends VpnService {
         final XrayPoint point = Xraymobile.newXrayPoint(
                 xrayJson, tunFd, workingDir(this).getAbsolutePath());
         point.setProtector(protector);
+        // A failed controller registration must never be silent: without
+        // it, outbound dials loop back into the TUN and no data flows
+        // (the phone's 0 bytes/sec symptom). The app's own
+        // addDisallowedApplication exclusion is the backstop, but a
+        // failure here is logged loudly for diagnosis.
+        String protectorErr = point.getProtectorError();
+        if (protectorErr != null && !protectorErr.isEmpty()) {
+            Log.w(TAG, "socket protector registration failed: " + protectorErr);
+        }
         xrayPoint = point;
         Thread t = new Thread(() -> {
             Exception runErr = null;
@@ -681,7 +841,7 @@ public class MetaVpnService extends VpnService {
             sessionBaseDown += lastSeenDown;
             resetSessionTotals();
             stopPointAndWait(2000);
-            startPoint(xrayJson, detachedTunFd);
+            startPoint(xrayJson, liveTunFd);
             consecutiveStatsFailures = 0;
         } catch (Exception e) {
             Log.e(TAG, "point restart failed", e);
@@ -694,7 +854,7 @@ public class MetaVpnService extends VpnService {
     /** Network change while connected: restart the point, same TUN + config. */
     private void noteNetworkChanged() {
         if (!STATE_CONNECTED.equals(sState) || xrayPoint == null
-                || currentXrayJson == null || detachedTunFd < 0) {
+                || currentXrayJson == null || liveTunFd < 0) {
             return;
         }
         long now = System.currentTimeMillis();
@@ -747,10 +907,18 @@ public class MetaVpnService extends VpnService {
     // ------------------------------------------------------------------
 
     /**
-     * Establishes the TUN with VpnService.Builder and returns the
-     * detached fd (the Go wrapper dups it; Java keeps ownership).
-     * IPv4-only, same addresses/routes/DNS as the old openTun fallback:
-     * 172.19.0.1/30, default route, DNS 172.19.0.2, own app excluded.
+     * Establishes the TUN with VpnService.Builder and returns the fd
+     * (the Go wrapper dups it; Java keeps ownership). IPv4-only, same
+     * addresses/routes/DNS as the old openTun fallback: 172.19.0.1/30,
+     * default route, DNS 172.19.0.2, own app excluded.
+     *
+     * <p>The fd is returned via {@code getFd()}, NOT {@code detachFd()}:
+     * after a detach the ParcelFileDescriptor no longer owns the fd and
+     * {@code close()} becomes a no-op, so the fd leaked and the TUN
+     * interface (and the system's VPN icon) survived every disconnect.
+     * Keeping the PFD means {@link #closeTunQuietly()} really closes
+     * the fd — and the interface is destroyed once the core has closed
+     * its dup too (teardown always stops the point first).</p>
      */
     private int establishTun() throws Exception {
         VpnService.Builder builder = new VpnService.Builder();
@@ -781,7 +949,7 @@ public class MetaVpnService extends VpnService {
         }
         closeTunQuietly();
         tunFd = pfd;
-        return pfd.detachFd();
+        return pfd.getFd();
     }
 
     private void closeTunQuietly() {
@@ -920,6 +1088,7 @@ public class MetaVpnService extends VpnService {
         if (STATE_CONNECTING.equals(sState)) {
             // First successful poll: the core is up and counting.
             setState(STATE_CONNECTED, null);
+            persistConnectedSession();
             updateNotification("Connected"
                     + (currentParams != null && !currentParams.serverName.isEmpty()
                     ? " — " + currentParams.serverName : ""));
