@@ -75,6 +75,7 @@ import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
 import com.meta.vpn.ui.home.HomeViewModel
+import com.meta.vpn.ui.tour.tourAnchor
 import kotlinx.coroutines.delay
 
 /**
@@ -301,6 +302,14 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
                     starred = leaf.id in state.starredIds,
                     onClick = { viewModel.connectToServer(leaf.id) },
                     onStarClick = { viewModel.toggleStar(leaf.id) },
+                    // Tour step 1 target (SPEC §2.11): the first pinned
+                    // row. Nothing reported an anchor before this fix,
+                    // so the tour's highlight ring could never appear.
+                    modifier = if (leaf.id == pinned.firstOrNull()?.id) {
+                        Modifier.tourAnchor(1)
+                    } else {
+                        Modifier
+                    },
                 )
             }
         }

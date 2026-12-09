@@ -74,6 +74,7 @@ import com.meta.vpn.ui.messages.MessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.theme.mix
 import com.meta.vpn.ui.theme.relativeLuminance
+import com.meta.vpn.ui.tour.tourAnchor
 import kotlinx.coroutines.delay
 
 /**
@@ -525,7 +526,10 @@ private fun PowerButton(
     }
 
     Box(
-        modifier = Modifier.size(288.dp),
+        // Tour step 0 target (SPEC §2.11): the overlay's highlight
+        // ring is drawn around these bounds. No screen reported an
+        // anchor before this fix, so the ring could never appear.
+        modifier = Modifier.size(288.dp).tourAnchor(0),
         contentAlignment = Alignment.Center,
     ) {
         // 3 concentric rings (192/240/288dp), centred exactly on the
