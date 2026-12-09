@@ -246,7 +246,7 @@ public class ConfigTranslatorTest {
     }
 
     @Test
-    public void xrayWithoutProxyOutboundThrows() {
+    public void xrayWithoutProxyOutboundThrows() throws Exception {
         String xray = new JSONObject()
                 .put("outbounds", new JSONArray()
                         .put(new JSONObject().put("tag", "direct").put("protocol", "freedom")))
@@ -506,7 +506,7 @@ public class ConfigTranslatorTest {
     }
 
     @Test
-    public void validateRejectsBadConfigs() {
+    public void validateRejectsBadConfigs() throws Exception {
         assertValidateFails("");
         assertValidateFails("{not json");
         assertValidateFails(new JSONObject().put("log", new JSONObject()).toString());
