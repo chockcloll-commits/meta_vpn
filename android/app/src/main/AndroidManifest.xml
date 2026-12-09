@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Split tunneling (2026-12-09): the picker lists launchable
          installed apps without QUERY_ALL_PACKAGES — the <queries> intent
@@ -12,6 +13,7 @@
     </queries>
 
     <application
+        android:name=".MetaApplication"
         android:allowBackup="true"
         android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
@@ -59,6 +61,25 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
+        </service>
+
+        <!-- FCM, direct (Compose rebuild 2026-12-09): the new UI has no
+             Capacitor bridge, so the @capacitor/push-notifications
+             MessagingService (which forwards tokens to a Capacitor plugin
+             that never initializes now) is removed and replaced by
+             MetaFirebaseMessagingService, which posts the token to the
+             same POST /api/v2/fcm-token endpoint the web UI used. The
+             Capacitor module itself stays in the build (cap sync
+             re-adds it); only its messaging service is dropped here. -->
+        <service
+            android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
+            tools:node="remove" />
+        <service
+            android:name=".push.MetaFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
         </service>
 
         <!-- Auto-connect after reboot (only if the tunnel was left

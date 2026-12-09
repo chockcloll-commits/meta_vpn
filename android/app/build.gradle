@@ -1,5 +1,23 @@
 apply plugin: 'com.android.application'
 
+// Jetpack Compose rebuild (branch compose/ui, 2026-12-09): Kotlin +
+// Compose compiler plugin. The old MainActivity.java (Capacitor
+// BridgeActivity) is replaced by a Kotlin ComponentActivity; the tunnel
+// (MetaVpnService / ConfigTranslator) is untouched and reached through
+// the new Kotlin TunnelBridge (same package, public API only).
+apply plugin: 'org.jetbrains.kotlin.android'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+// Kotlin compiles to JVM 21 bytecode — the same level Capacitor 7
+// already emits (capacitor.build.gradle sets sourceCompatibility 21),
+// and the JDK 21 toolchain block in android/build.gradle covers the
+// Java side. The Gradle JVM itself stays JDK 17.0.16 (AGP 8.7.2).
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
 // Release signing with the DEDICATED Meta VPN key (never the debug key).
 // Keystore: ~/workspace/goals/meta-vpn-android-app/hidden_files/
 //   meta-vpn-release.keystore (alias meta-vpn-release, RSA 2048, valid to
@@ -20,6 +38,11 @@ def metaReleaseKeyPassword = System.getenv('META_RELEASE_KEY_PASSWORD') ?: findP
 android {
     namespace "com.meta.vpn"
     compileSdk rootProject.ext.compileSdkVersion
+    // Jetpack Compose (branch compose/ui): enables the Compose compiler
+    // features used by the new UI. The old WebView UI (www/) is untouched.
+    buildFeatures {
+        compose true
+    }
     signingConfigs {
         release {
             if (metaReleaseStore) {
@@ -140,6 +163,46 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+
+    // ---- Jetpack Compose rebuild (branch compose/ui, 2026-12-09) --------
+    // Versions pinned for AGP 8.7.2 + Kotlin 2.0.21 + JDK 17 runner /
+    // JDK 21 toolchain. The Capacitor dependency above stays: www/ is
+    // kept in the repo for reference and `npx cap sync` still runs in CI;
+    // the new UI itself uses no WebView and no Capacitor bridge.
+    implementation platform('androidx.compose:compose-bom:2024.09.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    // Material icons for the Compose UI (replaces the Material Symbols
+    // woff2 the web UI bundled; R8 strips the unused icons).
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation "androidx.activity:activity-compose:$androidxActivityVersion"
+    implementation 'androidx.navigation:navigation-compose:2.8.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.7'
+    // Settings / JWT persistence (replaces localStorage): DataStore
+    // Preferences, keys mirror the web UI's localStorage names.
+    implementation 'androidx.datastore:datastore-preferences:1.1.1'
+    // Panel API: Retrofit + OkHttp. Gson (not kotlinx-serialization):
+    // Gson is already a transitive dep via Capacitor, the panel sends
+    // loosely-typed JSON (numbers as strings, booleans as 1/0/"true"),
+    // and Gson's JsonElement lets the repository parse those leniently
+    // instead of failing the whole response on one odd field.
+    implementation 'com.squareup.retrofit2:retrofit:2.11.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
+    implementation 'com.squareup.okhttp3:logging-interceptor:4.12.0'
+    // FCM directly (no Capacitor PushNotifications bridge in the new UI):
+    // Firebase Messaging + google-services.json (already in the repo,
+    // Firebase project meta-9387a). Token posts to the same
+    // POST /api/v2/fcm-token endpoint the web UI used.
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+    // Task.await() for FirebaseMessaging.getInstance().token (FcmManager).
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
 
 apply from: 'capacitor.build.gradle'

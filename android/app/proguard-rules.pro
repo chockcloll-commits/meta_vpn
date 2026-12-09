@@ -119,3 +119,31 @@
 # entry points that are reached from the manifest / styles.
 -keep class androidx.core.splashscreen.** { *; }
 -dontwarn androidx.**
+
+# ---------------------------------------------------------------------------
+# Jetpack Compose rebuild (branch compose/ui, 2026-12-09).
+# Compose, Navigation, DataStore, OkHttp and Firebase ship their own
+# consumer ProGuard rules — R8 applies those automatically. What is added
+# here is only what those rules do NOT cover:
+#  * Gson models (the panel API DTOs): the field names ARE the JSON wire
+#    names, and Gson reads them by reflection. The DTO package is inside
+#    com.meta.vpn.** (kept whole above), but keep the members explicitly
+#    so a future narrowing of that rule cannot silently break the API.
+#  * Retrofit service interface methods (annotation-driven, reflection).
+#  * DataStore Preferences serializer internals (protobuf-lite) — belt
+#    and braces; DataStore's own consumer rules normally cover this.
+#  * FirebaseMessagingService entry point is a manifest Service (kept by
+#    the `extends android.app.Service` rule above).
+# ---------------------------------------------------------------------------
+-keepattributes Signature, *Annotation*, Exceptions
+-keep interface com.meta.vpn.data.api.MetaApiService { *; }
+-keepclassmembers class com.meta.vpn.data.api.** {
+    <fields>;
+}
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn retrofit2.**
+-dontwarn com.google.firebase.messaging.**
+-dontwarn androidx.datastore.**
+-dontwarn androidx.compose.**
+-dontwarn androidx.navigation.**

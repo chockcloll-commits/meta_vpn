@@ -40,6 +40,15 @@ buildscript {
         classpath 'com.android.tools.build:gradle:8.7.2'
         classpath 'com.google.gms:google-services:4.4.2'
 
+        // Kotlin for the Compose rebuild (branch compose/ui, 2026-12-09):
+        // KGP 2.0.21 pairs with AGP 8.7.2 + Compose BOM 2024.09.00 (the
+        // Compose compiler plugin ships with KGP 2.0, applied in the app
+        // module as 'org.jetbrains.kotlin.plugin.compose'). Gradle still
+        // RUNS on JDK 17.0.16; Kotlin compiles with jvmTarget 21 (same
+        // bytecode level Capacitor 7 already emits — see app/build.gradle).
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21'
+        classpath 'org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.0.21'
+
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
     }
