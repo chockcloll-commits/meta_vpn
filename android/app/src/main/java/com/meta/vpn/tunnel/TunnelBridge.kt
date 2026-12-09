@@ -1,0 +1,336 @@
+package com.meta.vpn.tunnel
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
+import androidx.activity.result.ActivityResultLauncher
+import com.meta.vpn.ConfigTranslator
+import com.meta.vpn.MetaVpnService
+import java.net.InetSocketAddress
+import java.net.Socket
+import javax.net.SocketFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+/**
+ * Native tunnel bridge — the Kotlin replacement for MetaVpnPlugin.java.
+ *
+ * DECISION (scaffold 2026-12-09): a NEW thin Kotlin bridge, NOT the
+ * Capacitor plugin path. It is cleanly possible without touching
+ * MetaVpnService.java: the service exposes everything publicly —
+ * start/stop/setOptions/setSplitBypass/statusJson/currentState plus the
+ * STATUS_ACTION broadcast — and ConfigTranslator.decryptInfo /
+ * proxyEndpoint (used by ping) are public statics in the same package.
+ * The Capacitor bridge (BridgeActivity + MetaVpnPlugin) is gone with
+ * the old MainActivity; nothing in this bridge imports Capacitor.
+ *
+ * Semantics mirror the plugin contract 1:1 (see MetaVpnPlugin.java
+ * header — connect resolves when the first TrafficAvailable status
+ * arrives, 30 s timeout; disconnect resolves when down, 5 s timeout
+ * then resolves anyway; ping measures a real TCP connect on the
+ * UNDERLYING network, never through the TUN; a failed probe is
+ * reported as no ping, never a made-up number).
+ *
+ * The encrypted `config` blob is passed through untouched — decryption
+ * + protocol translation happen in native code so the AES key never
+ * enters the Kotlin layer.
+ */
+class TunnelBridge(context: Context) {
+
+    private val appContext = context.applicationContext
+
+    // -- Status -------------------------------------------------------------
+    data class VpnStatus(
+        val state: String = MetaVpnService.STATE_DISCONNECTED,
+        val uplinkTotal: Long = 0,
+        val downlinkTotal: Long = 0,
+        val uplinkRate: Long = 0,
+        val downlinkRate: Long = 0,
+        val error: String? = null,
+        val remainingGb: Double? = null,
+    ) {
+        val isConnected get() = state == MetaVpnService.STATE_CONNECTED
+        val isConnecting get() = state == MetaVpnService.STATE_CONNECTING
+        val isError get() = state == MetaVpnService.STATE_ERROR
+    }
+
+    private val _status = MutableStateFlow(readStatus())
+    /** Live status: state changes + the service's 1 s tick while connected. */
+    val status: StateFlow<VpnStatus> = _status.asStateFlow()
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val json = intent?.getStringExtra(MetaVpnService.STATUS_EXTRA) ?: return
+            _status.value = parseStatus(json)
+        }
+    }
+
+    init {
+        val filter = IntentFilter(MetaVpnService.STATUS_ACTION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            appContext.registerReceiver(statusReceiver, filter)
+        }
+    }
+
+    fun close() {
+        try {
+            appContext.unregisterReceiver(statusReceiver)
+        } catch (_: Exception) {
+            // Already unregistered.
+        }
+    }
+
+    /** Current status, read straight from the service (no broadcast wait). */
+    fun getStatus(): VpnStatus = readStatus().also { _status.value = it }
+
+    private fun readStatus(): VpnStatus = try {
+        parseStatus(MetaVpnService.statusJson().toString())
+    } catch (_: Exception) {
+        VpnStatus()
+    }
+
+    private fun parseStatus(json: String): VpnStatus = try {
+        val o = JSONObject(json)
+        VpnStatus(
+            state = o.optString("state", MetaVpnService.STATE_DISCONNECTED),
+            uplinkTotal = o.optLong("uplinkTotal", 0),
+            downlinkTotal = o.optLong("downlinkTotal", 0),
+            uplinkRate = o.optLong("uplinkRate", 0),
+            downlinkRate = o.optLong("downlinkRate", 0),
+            error = if (o.isNull("error")) null else o.optString("error"),
+            remainingGb = if (o.isNull("remainingGb")) null else o.optDouble("remainingGb"),
+        )
+    } catch (_: Exception) {
+        VpnStatus()
+    }
+
+    // -- VPN permission -------------------------------------------------------
+    /**
+     * MainActivity registers this launcher (StartActivityForResult) and
+     * hands it here. The system VPN consent UI is launched from
+     * connect() when VpnService.prepare() returns an intent; the result
+     * resumes the pending connect.
+     */
+    var permissionLauncher: ActivityResultLauncher<Intent>? = null
+    private var permissionDeferred: CompletableDeferred<Boolean>? = null
+
+    fun onVpnPermissionResult(granted: Boolean) {
+        permissionDeferred?.complete(granted)
+        permissionDeferred = null
+    }
+
+    // -- Connect / disconnect ---------------------------------------------------
+    data class ConnectParams(
+        val config: String,
+        val serverName: String = "",
+        val serverId: String = "",
+        val token: String = "",
+        val adblock: Boolean = false,
+        val directIr: Boolean = false,
+        val killSwitch: Boolean = false,
+        val autoConnect: Boolean = true,
+    )
+
+    /**
+     * Connects. Suspends until the tunnel reports connected, errors, or
+     * the 30 s timeout fires. Throws TunnelException with the plugin's
+     * codes: vpn_permission_denied, connect_timeout, connect_failed.
+     */
+    suspend fun connect(params: ConnectParams) {
+        if (params.config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
+        if (MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTED) return
+
+        val prepareIntent = VpnService.prepare(appContext)
+        if (prepareIntent != null) {
+            val launcher = permissionLauncher
+                ?: throw TunnelException(
+                    "vpn_permission_required",
+                    "VPN permission is needed — confirm it in the system dialog",
+                )
+            val deferred = CompletableDeferred<Boolean>()
+            permissionDeferred = deferred
+            launcher.launch(prepareIntent)
+            val granted = withTimeoutOrNull(VPN_PERMISSION_TIMEOUT_MS) { deferred.await() } ?: false
+            permissionDeferred = null
+            if (!granted) throw TunnelException("vpn_permission_denied", "VPN permission was not granted")
+        }
+
+        MetaVpnService.start(
+            appContext,
+            params.config,
+            params.serverName,
+            params.serverId,
+            params.token,
+            params.adblock,
+            params.directIr,
+            params.killSwitch,
+            params.autoConnect,
+        )
+
+        val final = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
+            status.first {
+                it.state == MetaVpnService.STATE_CONNECTED ||
+                    it.state == MetaVpnService.STATE_ERROR
+            }
+        } ?: throw TunnelException("connect_timeout", "Timed out waiting for the tunnel to come up")
+        if (final.isError) {
+            throw TunnelException(
+                "connect_failed",
+                final.error?.takeIf { it.isNotEmpty() } ?: "Could not start the tunnel",
+            )
+        }
+    }
+
+    /** Disconnects. Resolves once the tunnel is down (or after 5 s anyway, like the plugin). */
+    suspend fun disconnect() {
+        if (MetaVpnService.currentState() == MetaVpnService.STATE_DISCONNECTED) return
+        MetaVpnService.stop(appContext)
+        withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
+            status.first { it.state == MetaVpnService.STATE_DISCONNECTED }
+        }
+    }
+
+    // -- Options ---------------------------------------------------------------
+    /**
+     * Live routing reload. Also mirrors the three flags into the
+     * "meta-vpn-persist" prefs under the same keys the plugin used, so
+     * the service's stored params / boot path keep seeing them.
+     */
+    fun setOptions(adblock: Boolean, directIr: Boolean, killSwitch: Boolean) {
+        appContext.getSharedPreferences("meta-vpn-persist", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("adblock", adblock)
+            .putBoolean("direct_ir", directIr)
+            .putBoolean("kill_switch", killSwitch)
+            .apply()
+        MetaVpnService.setOptions(appContext, adblock, directIr, killSwitch)
+    }
+
+    // -- Split tunneling ---------------------------------------------------------
+    data class InstalledApp(val packageName: String, val label: String)
+
+    /**
+     * Launchable installed apps for the split-tunneling picker (own
+     * package excluded — the app always bypasses itself). Runs off the
+     * main thread: PackageManager queries are slow. The manifest's
+     * <queries> block is what makes other apps visible here without
+     * QUERY_ALL_PACKAGES.
+     */
+    suspend fun getInstalledApps(): List<InstalledApp> = withContext(Dispatchers.IO) {
+        val pm = appContext.packageManager
+        val own = appContext.packageName
+        val out = mutableListOf<InstalledApp>()
+        for (app in pm.getInstalledApplications(PackageManager.GET_META_DATA)) {
+            if (app == null || app.packageName == null || app.packageName == own) continue
+            if (pm.getLaunchIntentForPackage(app.packageName) == null) continue
+            val label = pm.getApplicationLabel(app)?.toString() ?: app.packageName
+            out.add(InstalledApp(app.packageName, label))
+        }
+        out.sortBy { it.label.lowercase() }
+        out
+    }
+
+    data class SplitBypassResult(val applied: Boolean, val reconnecting: Boolean)
+
+    /**
+     * Stores a split-tunneling bypass list. If the tunnel is up, the
+     * service reconnects (same server/config) to rebuild the TUN with
+     * the new list; otherwise the list applies at the next connect.
+     */
+    fun setSplitBypass(packages: List<String>): SplitBypassResult {
+        val wasRunning = MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTED ||
+            MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTING
+        MetaVpnService.setSplitBypass(appContext, ArrayList(packages))
+        return SplitBypassResult(applied = true, reconnecting = wasRunning)
+    }
+
+    // -- Real ping ---------------------------------------------------------------
+    data class PingResult(val ms: Long, val host: String, val port: Int)
+
+    /**
+     * Real latency to the selected server: the encrypted /connect blob
+     * is decrypted natively, the proxy endpoint is extracted, and a TCP
+     * connect is timed on the UNDERLYING network. Throws
+     * TunnelException("ping_no_endpoint") / ("ping_failed") — a failed
+     * probe is reported as no ping, never a made-up number.
+     */
+    suspend fun ping(config: String): PingResult = withContext(Dispatchers.IO) {
+        if (config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
+        try {
+            val decrypted = ConfigTranslator.decryptInfo(config)
+            val endpoint = ConfigTranslator.proxyEndpoint(decrypted)
+                ?: throw TunnelException("ping_no_endpoint", "Could not determine the server address")
+            val host = endpoint[0]
+            val port = endpoint[1].toInt()
+            val ms = tcpPing(host, port)
+            PingResult(ms, host, port)
+        } catch (e: TunnelException) {
+            throw e
+        } catch (_: Exception) {
+            throw TunnelException("ping_failed", "Ping failed")
+        }
+    }
+
+    /**
+     * TCP connect time to host:port on the UNDERLYING network — never
+     * through the TUN (a probe routed into the tunnel would dial the
+     * proxy through itself). Prefers a non-VPN transport (Wi-Fi /
+     * cellular / Ethernet); falls back to a plain socket when no
+     * underlying network is visible (e.g. while disconnected).
+     */
+    private fun tcpPing(host: String, port: Int): Long {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        var factory: SocketFactory? = null
+        if (cm != null) {
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                ) {
+                    factory = network.socketFactory
+                    break
+                }
+            }
+        }
+        val socket = factory?.createSocket() ?: Socket()
+        val start = System.nanoTime()
+        try {
+            socket.connect(InetSocketAddress(host, port), PING_TIMEOUT_MS)
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }
+        return maxOf(1, (System.nanoTime() - start) / 1_000_000L)
+    }
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 30_000L
+        private const val DISCONNECT_TIMEOUT_MS = 5_000L
+        private const val VPN_PERMISSION_TIMEOUT_MS = 60_000L
+        private const val PING_TIMEOUT_MS = 3_000
+    }
+}
+
+/** Tunnel failure, with the same `code` vocabulary the web UI keyed its toasts on. */
+class TunnelException(val code: String, message: String) : Exception(message)
