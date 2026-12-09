@@ -31,6 +31,7 @@ package xraymobile
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -85,6 +86,8 @@ type XrayPoint struct {
 	// the process-global controller list does not grow.
 	protector           SocketProtector
 	controllerInstalled bool
+	// protectorErr is the RegisterDialerController error, if any.
+	protectorErr error
 
 	instance *core.Instance
 	running  bool
@@ -150,6 +153,12 @@ func NewXrayPoint(configJson string, tunFd int, assetPath string) (*XrayPoint, e
 // creates a new point - does not accumulate controllers. If no
 // protector is ever set, outbound sockets are NOT protected and the app
 // must rely on its addDisallowedApplication exclusion instead.
+//
+// A failed registration is NOT silent: the error is kept on the point
+// (see GetProtectorError) and logged - an unregistered controller
+// means outbound dials loop back into the TUN and no data flows, the
+// exact symptom the owner's phone showed, and it must never fail
+// without a trace again.
 func (p *XrayPoint) SetProtector(protector SocketProtector) {
 	p.mu.Lock()
 	p.protector = protector
@@ -162,7 +171,7 @@ func (p *XrayPoint) SetProtector(protector SocketProtector) {
 	}
 	// The closure reads the current protector under the mutex on every
 	// dial, so a later SetProtector takes effect for later dials.
-	_ = internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
+	err := internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error {
 		p.mu.Lock()
 		protector := p.protector
 		p.mu.Unlock()
@@ -180,6 +189,24 @@ func (p *XrayPoint) SetProtector(protector SocketProtector) {
 		}
 		return protectErr
 	})
+	p.mu.Lock()
+	p.protectorErr = err
+	p.mu.Unlock()
+	if err != nil {
+		log.Printf("xraymobile: RegisterDialerController failed: %v", err)
+	}
+}
+
+// GetProtectorError reports the socket-protector registration error, or
+// "" when the controller is installed (or SetProtector was never
+// called). The Java side logs a non-empty value on connect.
+func (p *XrayPoint) GetProtectorError() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.protectorErr == nil {
+		return ""
+	}
+	return p.protectorErr.Error()
 }
 
 // RunLoop starts the Xray instance and blocks until StopLoop is called.

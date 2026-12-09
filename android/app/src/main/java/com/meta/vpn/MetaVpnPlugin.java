@@ -47,7 +47,13 @@ import javax.net.SocketFactory;
  *       settles the saved call from the activity result.</li>
  *   <li>{@code disconnect()} → resolves {@code {state:"disconnected"}}</li>
  *   <li>{@code getStatus()} → {@code {state, uplinkTotal, downlinkTotal,
- *       uplinkRate, downlinkRate, error, remainingGb}}</li>
+ *       uplinkRate, downlinkRate, error, remainingGb, serverId,
+ *       connectedSince}} — {@code serverId} is the connected server's id
+ *       ("" when not connected) and {@code connectedSince} the epoch ms
+ *       the live session came up (0 when not connected), so a fresh UI
+ *       can restore which server is connected and the running timer.
+ *       The state is the TRUE live state: a stale "connected" with no
+ *       live core behind it is reported as "disconnected".</li>
  *   <li>{@code setOptions({adblock, directIr, killSwitch})} → live routing
  *       reload; resolves once the reload has been dispatched to the service
  *       (the reload itself runs on the service executor within
@@ -464,6 +470,8 @@ public class MetaVpnPlugin extends Plugin {
         o.put("downlinkRate", 0);
         o.put("error", org.json.JSONObject.NULL);
         o.put("remainingGb", org.json.JSONObject.NULL);
+        o.put("serverId", "");
+        o.put("connectedSince", 0);
         return o;
     }
 
