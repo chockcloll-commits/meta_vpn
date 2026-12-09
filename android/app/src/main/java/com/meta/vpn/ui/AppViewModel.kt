@@ -13,7 +13,8 @@ import com.meta.vpn.di.AppContainer
 import com.meta.vpn.push.FcmManager
 import com.meta.vpn.ui.theme.AccentKey
 import com.meta.vpn.ui.theme.ThemeMode
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,7 +36,9 @@ import kotlinx.coroutines.launch
  *     + suggested_server_id. Cached 60 s, like the web client.
  *  3. If logged in: GET /api/v2/settings wins over local storage
  *     (server is the source of truth) and the FCM token is registered.
- *  4. The splash route stays up at least ~1.2 s so the brand paints.
+ * Independent calls run concurrently and there is no artificial
+ * minimum splash time (perf, 2026-12-09): the splash route paints
+ * while the real work runs, then routes onward as soon as it is done.
  *
  * Routing after startup (decided by the splash route):
  *  maintenance → tour (first run) → login → forced update → home.
@@ -102,31 +105,54 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     }
 
     private suspend fun startup() {
-        val startedAt = System.currentTimeMillis()
-        // 1. Restore session.
-        val storedToken = prefs.getToken()
-        if (storedToken != null) {
-            container.apiClient.token = storedToken
-            val user = repository.validateSession()
+        // Perf (2026-12-09): startup used to run 4 network calls
+        // strictly serially (validate → splash → settings → FCM +
+        // notifications) AND then wait out a 1.2 s artificial floor,
+        // on top of the 2 s system splash — ~4–6 s to interactive on
+        // a slow network. Independent calls now run concurrently and
+        // the floor is gone: the branded splash route still paints
+        // while the real work runs, but nothing waits artificially.
+        coroutineScope {
+            // 1. Restore session (needs the stored token) and
+            // 2. splash policy (public, independent) — concurrently.
+            val session = async {
+                val storedToken = prefs.getToken()
+                if (storedToken != null) {
+                    container.apiClient.token = storedToken
+                    repository.validateSession()
+                } else {
+                    null
+                }
+            }
+            val splash = async { refreshSplash(force = true) }
+            val user = session.await()
             _profile.value = user
             _loggedIn.value = user != null
+            splash.await()
         }
-        // 2. Splash policy (public; best effort — a failed fetch must
-        // not brick the launch, the app just runs without the policy).
-        refreshSplash(force = true)
-        // 3. Logged-in follow-ups.
+        // 3. Logged-in follow-ups, concurrently (each best-effort).
         if (_loggedIn.value) {
-            try {
-                repository.fetchSettings()
-            } catch (_: Exception) {
-                // Toggles stay at their locally stored values.
+            coroutineScope {
+                val settings = async {
+                    try {
+                        repository.fetchSettings()
+                    } catch (_: Exception) {
+                        // Toggles stay at their locally stored values.
+                    }
+                }
+                val notifications = async { refreshNotifications() }
+                val fcm = async {
+                    try {
+                        container.fcmManager.registerTokenIfNeeded()
+                    } catch (_: Exception) {
+                        // Push registration is best-effort; inbox polling still works.
+                    }
+                }
+                settings.await()
+                notifications.await()
+                fcm.await()
             }
-            container.fcmManager.registerTokenIfNeeded()
-            refreshNotifications()
         }
-        // 4. Minimum splash paint time.
-        val elapsed = System.currentTimeMillis() - startedAt
-        if (elapsed < MIN_SPLASH_MS) delay(MIN_SPLASH_MS - elapsed)
         _startupDone.value = true
     }
 
@@ -235,7 +261,6 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     }
 
     companion object {
-        private const val MIN_SPLASH_MS = 1_200L
         private const val SPLASH_CACHE_MS = 60_000L
 
         fun normalizeHex(hex: String): String? {

@@ -6,6 +6,8 @@ import com.meta.vpn.ui.home.formatSpeedCompact
 import com.meta.vpn.ui.home.formatSpeedPair
 import com.meta.vpn.ui.home.formatTimer
 import com.meta.vpn.ui.home.loginErrorMessage
+import com.meta.vpn.ui.home.rippleRingPhase
+import com.meta.vpn.ui.home.rippleRingScale
 import com.meta.vpn.ui.home.serverDisplayName
 import com.meta.vpn.ui.home.toFa
 import org.junit.Assert.assertEquals
@@ -60,6 +62,29 @@ class LoginHomeTest {
     fun serverDisplayName_countryDashLabel() {
         assertEquals("آلمان – laada-ipfind", serverDisplayName("آلمان", "laada-ipfind"))
         assertEquals("laada-ipfind", serverDisplayName("", "laada-ipfind"))
+    }
+
+    @Test
+    fun rippleRingPhase_matchesOldStaggeredDelays() {
+        // Ring 0 starts at phase 0; ring 1 is 800 ms behind (2/3 through
+        // its cycle at t=0); ring 2 is 1600 ms behind (1/3 through).
+        assertEquals(0f, rippleRingPhase(0f, 0), 0.001f)
+        assertEquals(2f / 3f, rippleRingPhase(0f, 1), 0.001f)
+        assertEquals(1f / 3f, rippleRingPhase(0f, 2), 0.001f)
+        // Half a cycle in: ring 0 at 0.5, ring 1 wrapped to 1/6.
+        assertEquals(0.5f, rippleRingPhase(0.5f, 0), 0.001f)
+        assertEquals(1f / 6f, rippleRingPhase(0.5f, 1), 0.001f)
+        // A full cycle wraps back to the start.
+        assertEquals(0f, rippleRingPhase(1f, 0), 0.001f)
+    }
+
+    @Test
+    fun rippleRingScale_growsFromStartSizeToFull() {
+        assertEquals(192f / 288f, rippleRingScale(0f, 0), 0.001f)
+        assertEquals(240f / 288f, rippleRingScale(0f, 1), 0.001f)
+        assertEquals(1f, rippleRingScale(0f, 2), 0.001f)
+        assertEquals(1f, rippleRingScale(1f, 0), 0.001f)
+        assertEquals(1f, rippleRingScale(1f, 2), 0.001f)
     }
 
     @Test

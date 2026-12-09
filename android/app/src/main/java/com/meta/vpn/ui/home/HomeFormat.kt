@@ -51,6 +51,24 @@ fun formatSpeedPair(downBytesPerSec: Long, upBytesPerSec: Long): String =
 /** Measured ping while disconnected: `{ms}ms`, Persian digits. */
 fun formatPing(ms: Long): String = "${toFa(ms)}ms"
 
+/**
+ * Ripple-ring animation math (Home power button, perf 2026-12-09).
+ * One global progress float (0..1 over a 2400 ms cycle) drives all
+ * three rings; ring [index] (0..2) is staggered by `index * 800` ms,
+ * exactly like the old per-ring `delayMillis`. Pure functions so the
+ * phase/scale math is unit-testable (see LoginHomeTest).
+ */
+fun rippleRingPhase(progress: Float, index: Int): Float {
+    val elapsedMs = progress * 2400f - index * 800f
+    return ((elapsedMs % 2400f) + 2400f) % 2400f / 2400f
+}
+
+/** Ring scale at [phase]: starts at (192 + 48·index)/288, grows to 1. */
+fun rippleRingScale(phase: Float, index: Int): Float {
+    val startScale = (192f + index * 48f) / 288f
+    return startScale + (1f - startScale) * phase
+}
+
 /** Server display name: `{Country} – {label}` (en dash, SPEC §2.3). */
 fun serverDisplayName(countryName: String, label: String): String =
     if (countryName.isBlank()) label else "$countryName – $label"
