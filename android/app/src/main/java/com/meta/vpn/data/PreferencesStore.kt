@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.util.UUID
@@ -59,6 +60,13 @@ class PreferencesStore(private val context: Context) {
         val KEY_SPLIT_BYPASS = stringPreferencesKey("meta-vpn-split-bypass")
         // FCM
         val KEY_FCM_TOKEN = stringPreferencesKey("meta-vpn-fcm-token")
+        // Last-known-good servers (bug-3 fix, 2026-12-09): the raw
+        // GET /servers response JSON + the epoch-ms it was fetched, so
+        // the Servers screen and Home can render the list instantly
+        // while a background refresh runs. Real panel data only —
+        // never fabricated; an empty/absent cache means "no data yet".
+        val KEY_CACHED_SERVERS = stringPreferencesKey("meta-vpn-cached-servers")
+        val KEY_CACHED_SERVERS_AT = longPreferencesKey("meta-vpn-cached-servers-at")
     }
 
     private val dataStore get() = context.composeDataStore
@@ -164,6 +172,22 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { if (token == null) it.remove(KEY_FCM_TOKEN) else it[KEY_FCM_TOKEN] = token }
     }
     suspend fun getFcmToken(): String? = fcmToken.first()
+
+    // -- Cached servers (bug-3 fix) --------------------------------------
+    val cachedServersJson: Flow<String?> get() = dataStore.data.map { it[KEY_CACHED_SERVERS] }
+    val cachedServersAt: Flow<Long?> get() = dataStore.data.map { it[KEY_CACHED_SERVERS_AT] }
+
+    suspend fun setCachedServers(json: String?, fetchedAtMs: Long) {
+        dataStore.edit {
+            if (json == null) {
+                it.remove(KEY_CACHED_SERVERS)
+                it.remove(KEY_CACHED_SERVERS_AT)
+            } else {
+                it[KEY_CACHED_SERVERS] = json
+                it[KEY_CACHED_SERVERS_AT] = fetchedAtMs
+            }
+        }
+    }
 }
 
 /** The four tunnel toggles, same names/semantics as www/app.js. */

@@ -541,6 +541,33 @@ class AllScreensScreenshotTest {
         capture("servers-error-light")
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun servers_cached_refreshing_360() {
+        // Bug-3 fix (2026-12-09): the cached list renders instantly
+        // while the background refresh runs — the thin progress bar
+        // under the header must be visible over the populated list,
+        // never a bare spinner. (The 360dp qualifier: the default
+        // w411dp capture renders this screen's LazyColumn blank —
+        // pre-existing harness quirk, same for servers-light/dark —
+        // while the 360dp capture renders the list.)
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(populatedServers().copy(isRefreshing = true))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        // Default capture (waitIdle = true): the refreshing animations
+        // never idle, so waitForIdle times out — but the clock-pumping
+        // while waiting is what lets the LazyColumn lay its items out
+        // for the draw (waitIdle = false + 3 pumped frames captured
+        // the list blank). ScreenshotKit swallows the timeout.
+        capture("servers-cached-refreshing-360")
+    }
+
     // -- Settings ----------------------------------------------------------
 
     @Test

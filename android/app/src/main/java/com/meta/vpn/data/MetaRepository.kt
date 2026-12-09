@@ -1,13 +1,21 @@
 package com.meta.vpn.data
 
+import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
 import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.data.api.MetaApiClient
+import com.meta.vpn.data.api.MetaApiService
 import com.meta.vpn.data.api.NotificationItem
+import com.meta.vpn.data.api.ServersResponse
 import com.meta.vpn.data.api.SplashSetting
 import java.io.IOException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeout
 import retrofit2.Response
 
 /**
@@ -71,8 +79,20 @@ data class NotificationsResult(
 class MetaRepository(
     private val api: MetaApiClient,
     private val prefs: PreferencesStore,
+    // Test seam (default = the client's live service): unit tests
+    // inject a fake MetaApiService so the cache/loading logic can be
+    // verified without the network. Production always uses the default.
+    private val service: MetaApiService = api.service,
 ) {
-    private val service get() = api.service
+    /** Lenient Gson for the cached-servers JSON (same settings as the client). */
+    private val cacheGson = GsonBuilder().setLenient().create()
+
+    /** In-memory splash memo (60 s, like AppViewModel + the web client). */
+    @Volatile
+    private var splashCache: SplashSetting? = null
+
+    @Volatile
+    private var splashCacheAt = 0L
 
     // -- internals --------------------------------------------------------
     private suspend fun <T> call(block: suspend () -> Response<T>): T {
@@ -177,10 +197,46 @@ class MetaRepository(
     }
 
     // -- servers ------------------------------------------------------------
-    suspend fun fetchServers(suggestedIdFromSplash: String? = null): ServerList {
-        val data = call { service.servers() }
+    /**
+     * Last-known-good server list from DataStore (bug-3 fix, 2026-12-09):
+     * the raw GET /servers JSON, re-mapped exactly like a fresh fetch.
+     * Null when nothing was ever cached (or the cache is corrupt — a
+     * bad cache must never crash the list). Screens render this
+     * INSTANTLY and refresh in the background; the cache is real panel
+     * data from the last successful fetch, never fabricated.
+     */
+    fun cachedServers(): Flow<ServerList?> =
+        prefs.cachedServersJson.map { json ->
+            if (json.isNullOrBlank()) return@map null
+            runCatching {
+                val data = cacheGson.fromJson(json, ServersResponse::class.java)
+                mapServers(data.categories.orEmpty(), null)
+            }.getOrNull()?.takeIf { it.leaves.isNotEmpty() }
+        }
+
+    /**
+     * Network refresh of the server list. BOUNDED (bug-3 fix): the
+     * whole fetch — including the repository's one retry — is capped
+     * at [SERVERS_FETCH_TIMEOUT_MS], so a stalled connection can never
+     * hold the spinner forever; a timeout surfaces as ApiException
+     * ("network") like any other failure. On success the raw response
+     * is persisted as the new cache before returning.
+     */
+    suspend fun refreshServers(suggestedIdFromSplash: String? = null): ServerList {
+        val data = try {
+            withTimeout(SERVERS_FETCH_TIMEOUT_MS) { call { service.servers() } }
+        } catch (e: TimeoutCancellationException) {
+            throw ApiException("network", 0, "به سرور متصل نشد")
+        }
+        runCatching {
+            prefs.setCachedServers(cacheGson.toJson(data), System.currentTimeMillis())
+        }
         return mapServers(data.categories.orEmpty(), suggestedIdFromSplash)
     }
+
+    /** Network-only fetch (kept for existing callers): same as [refreshServers]. */
+    suspend fun fetchServers(suggestedIdFromSplash: String? = null): ServerList =
+        refreshServers(suggestedIdFromSplash)
 
     /**
      * Same flattening as applyServerData() in www/app.js: folders with
@@ -403,10 +459,45 @@ class MetaRepository(
     }
 
     suspend fun fetchSplash(): SplashSetting {
-        return call { service.fetchSplash() }.setting ?: SplashSetting()
+        // Bug-3 fix: memoize 60 s (same TTL as AppViewModel + the web
+        // client). Startup already fetches splash, so the Servers/Home
+        // loads that follow are cache hits instead of a second network
+        // round-trip serialized in front of the server list.
+        val now = System.currentTimeMillis()
+        val cached = splashCache
+        if (cached != null && now - splashCacheAt < SPLASH_CACHE_MS) return cached
+        val fresh = call { service.fetchSplash() }.setting ?: SplashSetting()
+        splashCache = fresh
+        splashCacheAt = now
+        return fresh
+    }
+
+    /**
+     * Re-points a mapped list at the splash's suggested server (pure).
+     * Used when the splash answer lands AFTER the list is already
+     * shown: the /servers flag / first-real fallback applied first,
+     * the splash id only refines it when it names a real leaf.
+     */
+    fun withSuggestedServer(list: ServerList, splashId: String): ServerList {
+        val target = list.leaves.find { it.id == splashId && !it.placeholder }
+            ?: return list
+        if (target.id == list.suggestedId) return list
+        return list.copy(
+            leaves = list.leaves.map { it.copy(pinned = it.id == target.id) },
+            suggestedId = target.id,
+        )
     }
 
     companion object {
+        /**
+         * Whole-fetch cap for GET /servers (bug-3 fix): 15 s OkHttp
+         * timeouts × the repository's one retry = 30 s worst case.
+         * A fetch slower than this is a failed refresh, not a reason
+         * to keep the user on a spinner — the cached list stays up.
+         */
+        const val SERVERS_FETCH_TIMEOUT_MS = 30_000L
+        private const val SPLASH_CACHE_MS = 60_000L
+
         // Country flags + regions, copied from www/app.js (COUNTRY_FLAGS /
         // COUNTRY_REGIONS). The panel may send a flag emoji in `image`;
         // a URL there is not a flag.

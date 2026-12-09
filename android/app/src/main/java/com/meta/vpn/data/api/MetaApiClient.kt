@@ -2,6 +2,7 @@ package com.meta.vpn.data.api
 
 import com.google.gson.GsonBuilder
 import com.meta.vpn.data.PreferencesStore
+import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -43,6 +44,16 @@ class MetaApiClient(
     }
 
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
+        // Bug-3 fix (2026-12-09): the client previously relied on
+        // OkHttp's 10 s defaults with NO explicit bound anywhere in
+        // the app, and the repository retried once — so one stalled
+        // endpoint could hold a screen for ~20 s, and three sequential
+        // endpoints (splash → servers → ads) for ~60 s of bare
+        // spinner. Timeouts are explicit now (15 s connect/read/write);
+        // the repository additionally caps the whole servers fetch.
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .addInterceptor(authInterceptor)
         .apply {
             // Debug-only body logging; release builds stay silent (and
