@@ -11,6 +11,14 @@ android/local.properties
 android/app/*.apk
 *.apk
 
+# Release signing — NEVER commit a keystore or its passwords. The
+# dedicated Meta VPN keystore lives outside this repo; CI signs from
+# GitHub secrets (META_RELEASE_KEYSTORE_BASE64 et al.).
+*.keystore
+*.jks
+release-signing.env
+*.keystore.passwords
+
 # Logs
 *.log
 npm-debug.log*

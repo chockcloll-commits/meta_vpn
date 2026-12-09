@@ -4,6 +4,18 @@
 # artifact. No secrets are needed: this is a debug build, unsigned.
 # A release (signed) build is a later step, once a keystore exists.
 #
+# Release signing: the real APK is signed with the DEDICATED Meta VPN
+# key (never the debug key). The keystore lives OUTSIDE this repo and is
+# never committed. CI signs from four repository secrets — set them under
+# Settings → Secrets and variables → Actions before dispatching a release:
+#   META_RELEASE_KEYSTORE_BASE64 — base64 -w0 of the release keystore file
+#   META_RELEASE_STORE_PASSWORD  — keystore password
+#   META_RELEASE_KEY_ALIAS       — meta-vpn-release
+#   META_RELEASE_KEY_PASSWORD    — key password
+# Dispatch manually (Actions → Android APK (debug) → Run workflow) with
+# build_release: true. Push builds always stay debug-only; the owner takes
+# the real (signed) APK build when he says so.
+#
 # NOTE: the repo carries text files only. The binary assets the Android
 # project references (launcher icons, splash screens, Gradle wrapper jar)
 # are generated on the runner by the steps below, so the build does not
@@ -15,6 +27,11 @@ on:
   push:
     branches: [main, tunnel/native-vpn]
   workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Build the signed release APK with the dedicated release key (needs the four META_RELEASE_* secrets)'
+        type: boolean
+        default: false
 
 jobs:
   # sing-box core (libbox.aar) built from the pinned source tag — no
@@ -313,4 +330,41 @@ jobs:
         with:
           name: meta-vpn-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Set up release signing key (manual release builds only)
+        # Runs only on manual dispatch with build_release: true. The
+        # keystore is decoded from the META_RELEASE_KEYSTORE_BASE64 secret
+        # into the build tree (gitignored) and never committed.
+        if: ${{ inputs.build_release }}
+        env:
+          META_RELEASE_KEYSTORE_BASE64: ${{ secrets.META_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$META_RELEASE_KEYSTORE_BASE64" ]; then
+            echo "META_RELEASE_KEYSTORE_BASE64 secret is not set — add the four META_RELEASE_* secrets first (see the workflow header)."
+            exit 1
+          fi
+          echo "$META_RELEASE_KEYSTORE_BASE64" | base64 -d > android/app/meta-vpn-release.keystore
+          echo "META_RELEASE_STORE_FILE=$PWD/android/app/meta-vpn-release.keystore" >> $GITHUB_ENV
+
+      - name: Build signed release APK
+        if: ${{ inputs.build_release }}
+        env:
+          META_RELEASE_STORE_PASSWORD: ${{ secrets.META_RELEASE_STORE_PASSWORD }}
+          META_RELEASE_KEY_ALIAS: ${{ secrets.META_RELEASE_KEY_ALIAS }}
+          META_RELEASE_KEY_PASSWORD: ${{ secrets.META_RELEASE_KEY_PASSWORD }}
+        run: cd android && unset ANDROID_SDK_ROOT && ./gradlew assembleRelease --stacktrace
+
+      - name: Verify release signature (apksigner)
+        if: ${{ inputs.build_release }}
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload signed release APK
+        if: ${{ inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-vpn-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

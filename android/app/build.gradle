@@ -1,8 +1,35 @@
 apply plugin: 'com.android.application'
 
+// Release signing with the DEDICATED Meta VPN key (never the debug key).
+// Keystore: ~/workspace/goals/meta-vpn-android-app/hidden_files/
+//   meta-vpn-release.keystore (alias meta-vpn-release, RSA 2048, valid to
+//   2051-12-03, SHA-256 fingerprint in hidden_files/tunnel/TUNNEL-LOG.md).
+//   It lives OUTSIDE the repo and is NEVER committed.
+// Credentials come from environment variables (CI: GitHub secrets) or
+// gradle.properties — never hardcoded here:
+//   META_RELEASE_STORE_FILE, META_RELEASE_STORE_PASSWORD,
+//   META_RELEASE_KEY_ALIAS, META_RELEASE_KEY_PASSWORD.
+// If no keystore is configured, the release build stays unsigned (debug
+// builds and CI debug runs are unaffected); signing applies only when the
+// configured store file actually exists.
+def metaReleaseStore = System.getenv('META_RELEASE_STORE_FILE') ?: findProperty('META_RELEASE_STORE_FILE')
+def metaReleaseStorePassword = System.getenv('META_RELEASE_STORE_PASSWORD') ?: findProperty('META_RELEASE_STORE_PASSWORD')
+def metaReleaseKeyAlias = System.getenv('META_RELEASE_KEY_ALIAS') ?: findProperty('META_RELEASE_KEY_ALIAS') ?: 'meta-vpn-release'
+def metaReleaseKeyPassword = System.getenv('META_RELEASE_KEY_PASSWORD') ?: findProperty('META_RELEASE_KEY_PASSWORD')
+
 android {
     namespace "com.meta.vpn"
     compileSdk rootProject.ext.compileSdkVersion
+    signingConfigs {
+        release {
+            if (metaReleaseStore) {
+                storeFile file(metaReleaseStore)
+                storePassword metaReleaseStorePassword
+                keyAlias metaReleaseKeyAlias
+                keyPassword metaReleaseKeyPassword
+            }
+        }
+    }
     defaultConfig {
         applicationId "com.meta.vpn"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -20,6 +47,9 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (metaReleaseStore && file(metaReleaseStore).exists()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
