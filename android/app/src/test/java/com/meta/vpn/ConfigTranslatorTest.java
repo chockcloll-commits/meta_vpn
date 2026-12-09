@@ -684,6 +684,258 @@ public class ConfigTranslatorTest {
     }
 
     // ------------------------------------------------------------------
+    // Served matrix (2026-12-09, Issue 1) — every combination the live
+    // panel serves (65 links, 13 classes). Synthetic fixtures only.
+    // ------------------------------------------------------------------
+
+    // Synthetic mlkem768 seed, same shape as GenMatrixConfig's: 32 zero
+    // bytes as 43-char base64url. The core parses it; the key is dummy.
+    private static final String MLKEM_SEED = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    private static final String ENC_NATIVE =
+            "mlkem768x25519plus.native.0rtt." + MLKEM_SEED;
+
+    @Test
+    public void matrixUriVlessXhttpReality() throws Exception {
+        String uri = "vless://" + UUID + "@" + HOST + ":443"
+                + "?type=xhttp&security=reality&sni=www.microsoft.com&fp=chrome"
+                + "&pbk=" + PBK + "&sid=ab12&path=%2Fxhttp&host=cdn.example.test#Test";
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        JSONObject stream = proxy.getJSONObject("streamSettings");
+        assertEquals("xhttp", stream.getString("network"));
+        assertEquals("reality", stream.getString("security"));
+        assertEquals(PBK, stream.getJSONObject("realitySettings").getString("publicKey"));
+        assertEquals("/xhttp", stream.getJSONObject("xhttpSettings").getString("path"));
+        assertEquals("cdn.example.test", stream.getJSONObject("xhttpSettings").getString("host"));
+        assertEquals("none", proxyUser(proxy).getString("encryption"));
+        ConfigTranslator.validate(
+                ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD));
+    }
+
+    @Test
+    public void matrixUriVlessHttpupgradeEncryptionPassthrough() throws Exception {
+        // The translator used to hard-code encryption "none" and drop
+        // the URI's encryption param — the 7 served mlkem768 servers
+        // would then handshake plain and die. The param must survive.
+        String uri = "vless://" + UUID + "@" + HOST + ":443"
+                + "?type=httpupgrade&security=none&encryption=" + ENC_NATIVE + "&path=%2Fup#Test";
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertEquals(ENC_NATIVE, proxyUser(proxy).getString("encryption"));
+        JSONObject stream = proxy.getJSONObject("streamSettings");
+        assertEquals("httpupgrade", stream.getString("network"));
+        assertEquals("none", stream.getString("security"));
+        assertEquals("/up", stream.getJSONObject("httpupgradeSettings").getString("path"));
+        ConfigTranslator.validate(
+                ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD));
+    }
+
+    @Test
+    public void matrixUriVlessTcpRealityAndVision() throws Exception {
+        String base = "vless://" + UUID + "@" + HOST + ":443"
+                + "?type=tcp&security=reality&sni=www.microsoft.com&fp=chrome"
+                + "&pbk=" + PBK + "&sid=ab12";
+        JSONObject plain = findOutbound(new JSONObject(ConfigTranslator.toXrayConfig(
+                base + "#Test", new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertEquals("reality", plain.getJSONObject("streamSettings").getString("security"));
+        assertEquals("none", proxyUser(plain).getString("encryption"));
+        // Same, with the xtls-rprx-vision flow: allowed (REALITY is a
+        // TLS-grade layer underneath Vision).
+        JSONObject vision = findOutbound(new JSONObject(ConfigTranslator.toXrayConfig(
+                base + "&flow=xtls-rprx-vision#Test", new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertEquals("xtls-rprx-vision", proxyUser(vision).getString("flow"));
+        assertEquals("reality", vision.getJSONObject("streamSettings").getString("security"));
+    }
+
+    @Test
+    public void matrixUriVlessPlainTcpAndWsEmitStreamSettings() throws Exception {
+        // Plain TCP with no query params used to produce NO streamSettings
+        // at all (the old null return) — the phone then failed with the
+        // transport-security error. The translator now always emits it.
+        JSONObject tcp = findOutbound(new JSONObject(ConfigTranslator.toXrayConfig(
+                "vless://" + UUID + "@" + HOST + ":443#Test",
+                new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertTrue("plain TCP must carry streamSettings", tcp.has("streamSettings"));
+        assertEquals("tcp", tcp.getJSONObject("streamSettings").getString("network"));
+        assertEquals("none", tcp.getJSONObject("streamSettings").getString("security"));
+        assertEquals("none", proxyUser(tcp).getString("encryption"));
+
+        JSONObject ws = findOutbound(new JSONObject(ConfigTranslator.toXrayConfig(
+                "vless://" + UUID + "@" + HOST + ":443?type=ws&security=none&path=%2Fws&host=example.test#Test",
+                new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertEquals("ws", ws.getJSONObject("streamSettings").getString("network"));
+        assertEquals("none", ws.getJSONObject("streamSettings").getString("security"));
+        assertEquals("/ws", ws.getJSONObject("streamSettings").getJSONObject("wsSettings").getString("path"));
+        ConfigTranslator.validate(ConfigTranslator.toXrayConfig(
+                "vless://" + UUID + "@" + HOST + ":443?type=ws&security=none&path=%2Fws&host=example.test#Test",
+                new ConfigTranslator.Options(), TUN_FD));
+    }
+
+    @Test
+    public void matrixUriVlessXhttpTls() throws Exception {
+        String uri = "vless://" + UUID + "@" + HOST + ":443"
+                + "?type=xhttp&security=tls&sni=example.test&fp=chrome&path=%2Fxhttp&host=example.test#Test";
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        JSONObject stream = proxy.getJSONObject("streamSettings");
+        assertEquals("xhttp", stream.getString("network"));
+        assertEquals("tls", stream.getString("security"));
+        assertEquals("example.test", stream.getJSONObject("tlsSettings").getString("serverName"));
+        assertEquals("/xhttp", stream.getJSONObject("xhttpSettings").getString("path"));
+    }
+
+    @Test
+    public void matrixUriVmessTcpNone() throws Exception {
+        JSONObject vmess = new JSONObject()
+                .put("v", "2").put("ps", "Test").put("add", HOST).put("port", "443")
+                .put("id", UUID).put("aid", "0").put("net", "tcp").put("type", "none")
+                .put("host", "").put("path", "").put("tls", "none").put("scy", "auto");
+        String uri = "vmess://" + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(vmess.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject proxy = findOutbound(
+                new JSONObject(ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD)), "proxy");
+        assertEquals("vmess", proxy.getString("protocol"));
+        JSONObject stream = proxy.getJSONObject("streamSettings");
+        assertEquals("tcp", stream.getString("network"));
+        assertEquals("none", stream.getString("security"));
+        ConfigTranslator.validate(ConfigTranslator.toXrayConfig(uri, new ConfigTranslator.Options(), TUN_FD));
+    }
+
+    @Test
+    public void matrixJsonVlessPlainTcpAndWsNoSecurity() throws Exception {
+        // JSON path, plain TCP + security none (6 served) — was failing
+        // on the phone under core v26.11.9.
+        JSONObject tcpStream = new JSONObject().put("network", "tcp").put("security", "none");
+        String tcpOut = ConfigTranslator.toXrayConfig(
+                xrayWithProxy("vless", vlessSettings("tcp"), tcpStream),
+                new ConfigTranslator.Options(), TUN_FD);
+        JSONObject tcpProxy = findOutbound(new JSONObject(tcpOut), "proxy");
+        assertEquals("none", tcpProxy.getJSONObject("streamSettings").getString("security"));
+        ConfigTranslator.validate(tcpOut);
+
+        // JSON path, WS with NO security key at all (3 served) — the
+        // exact shape of the failing server (Germany, taghvim365-m1).
+        JSONObject wsStream = new JSONObject()
+                .put("network", "ws")
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/ws-path")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        String wsOut = ConfigTranslator.toXrayConfig(
+                xrayWithProxy("vless", vlessSettings("tcp"), wsStream),
+                new ConfigTranslator.Options(), TUN_FD);
+        JSONObject wsProxy = findOutbound(new JSONObject(wsOut), "proxy");
+        assertEquals("ws", wsProxy.getJSONObject("streamSettings").getString("network"));
+        assertFalse("365-m1 shape has no security key",
+                wsProxy.getJSONObject("streamSettings").has("security"));
+        ConfigTranslator.validate(wsOut);
+    }
+
+    @Test
+    public void matrixJsonVlessWsTlsAndTcpTlsVision() throws Exception {
+        JSONObject wsStream = new JSONObject()
+                .put("network", "ws").put("security", "tls")
+                .put("tlsSettings", new JSONObject().put("serverName", "example.test"))
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/ws-path")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        String wsOut = ConfigTranslator.toXrayConfig(
+                xrayWithProxy("vless", vlessSettings("tcp"), wsStream),
+                new ConfigTranslator.Options(), TUN_FD);
+        assertEquals("tls", findOutbound(new JSONObject(wsOut), "proxy")
+                .getJSONObject("streamSettings").getString("security"));
+
+        // TCP + TLS + xtls-rprx-vision flow (3 served).
+        JSONObject visionSettings = new JSONObject().put("vnext", new JSONArray()
+                .put(new JSONObject().put("address", HOST).put("port", 443)
+                        .put("users", new JSONArray().put(new JSONObject()
+                                .put("id", UUID).put("encryption", "none")
+                                .put("flow", "xtls-rprx-vision")))));
+        JSONObject tlsStream = new JSONObject()
+                .put("network", "tcp").put("security", "tls")
+                .put("tlsSettings", new JSONObject().put("serverName", "example.test"));
+        String visionOut = ConfigTranslator.toXrayConfig(
+                xrayWithProxy("vless", visionSettings, tlsStream),
+                new ConfigTranslator.Options(), TUN_FD);
+        JSONObject visionProxy = findOutbound(new JSONObject(visionOut), "proxy");
+        assertEquals("xtls-rprx-vision", proxyUser(visionProxy).getString("flow"));
+        assertEquals("tls", visionProxy.getJSONObject("streamSettings").getString("security"));
+        ConfigTranslator.validate(visionOut);
+    }
+
+    // ------------------------------------------------------------------
+    // Combination guard — genuinely unbuildable combinations fail loudly
+    // in Java with the combination named, never on the phone.
+    // ------------------------------------------------------------------
+
+    @Test
+    public void guardRealityOverWsThrows() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws").put("security", "reality")
+                .put("realitySettings", new JSONObject()
+                        .put("serverName", "www.microsoft.com").put("publicKey", PBK)
+                        .put("shortId", "").put("fingerprint", "chrome"))
+                .put("wsSettings", new JSONObject().put("path", "/ws"));
+        assertGuardFails(xrayWithProxy("vless", vlessSettings("tcp"), stream),
+                "REALITY", "ws");
+    }
+
+    @Test
+    public void guardRealityOverHttpupgradeThrows() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "httpupgrade").put("security", "reality")
+                .put("realitySettings", new JSONObject()
+                        .put("serverName", "www.microsoft.com").put("publicKey", PBK)
+                        .put("shortId", "").put("fingerprint", "chrome"))
+                .put("httpupgradeSettings", new JSONObject().put("path", "/up"));
+        assertGuardFails(xrayWithProxy("vless", vlessSettings("tcp"), stream),
+                "REALITY", "httpupgrade");
+    }
+
+    @Test
+    public void guardVisionWithoutTlsOrRealityThrows() {
+        // Vision over plain TCP: the core accepts the config but the
+        // dial fails cryptically at first use — reject it here instead.
+        assertGuardFails("vless://" + UUID + "@" + HOST + ":443"
+                        + "?type=tcp&security=none&flow=xtls-rprx-vision#Test",
+                "xtls-rprx-vision", "TLS");
+        // Same over XHTTP with no security.
+        assertGuardFails("vless://" + UUID + "@" + HOST + ":443"
+                        + "?type=xhttp&security=none&flow=xtls-rprx-vision#Test",
+                "xtls-rprx-vision", "TLS");
+    }
+
+    @Test
+    public void guardBadVlessEncryptionThrows() {
+        assertGuardFails("vless://" + UUID + "@" + HOST + ":443"
+                        + "?type=tcp&security=none&encryption=not-a-real-encryption#Test",
+                "encryption", "not-a-real-encryption");
+    }
+
+    @Test
+    public void guardUnknownSecurityThrows() {
+        assertGuardFails("vless://" + UUID + "@" + HOST + ":443"
+                        + "?type=tcp&security=bogus#Test",
+                "security", "bogus");
+    }
+
+    private static void assertGuardFails(String payload, String... needles) {
+        try {
+            ConfigTranslator.toXrayConfig(payload, new ConfigTranslator.Options(), TUN_FD);
+            fail("guard should have thrown for: " + payload);
+        } catch (IllegalArgumentException e) {
+            for (String needle : needles) {
+                assertTrue("guard error must name \"" + needle + "\": " + e.getMessage(),
+                        e.getMessage().contains(needle));
+            }
+        }
+    }
+
+    private static JSONObject proxyUser(JSONObject proxy) throws Exception {
+        return proxy.getJSONObject("settings").getJSONArray("vnext")
+                .getJSONObject(0).getJSONArray("users").getJSONObject(0);
+    }
+
+    // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
 

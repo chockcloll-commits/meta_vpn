@@ -32,11 +32,38 @@ import javax.crypto.spec.SecretKeySpec;
  * returns the URI unchanged).</p>
  *
  * <p>Output: an Xray-core JSON config string for the Go wrapper
- * ({@code metavpn/xraymobile}, Xray-core v26.11.9) with a TUN inbound,
- * DNS, direct/block/dns outbounds and the app's routing rules (ad-block,
- * .ir direct). The {@code proxy} outbound from an Xray JSON input is
- * taken AS-IS — it is already valid Xray; share URIs are parsed into
- * Xray-shaped outbound JSON.</p>
+ * ({@code metavpn/xraymobile}, Xray-core v26.6.27 — PINNED, see below)
+ * with a TUN inbound, DNS, direct/block/dns outbounds and the app's
+ * routing rules (ad-block, .ir direct). The {@code proxy} outbound from
+ * an Xray JSON input is taken AS-IS — it is already valid Xray; share
+ * URIs are parsed into Xray-shaped outbound JSON.</p>
+ *
+ * <p><b>Core pin (2026-12-09): Xray-core v26.6.27, NOT the latest
+ * v26.11.9.</b> Upstream added {@code validateOutboundTransportSecurity}
+ * in v26.7.11 (verified in source: absent in v26.6.27, present in
+ * v26.7.11, v26.9.30 and v26.11.9 — and present in Alpha's core too, so
+ * no core-version choice explains Alpha): it rejects VLESS (and Trojan)
+ * without TLS or other encryption to a public address at config-build
+ * time. The panel serves plain VLESS servers (10 of 65 served links:
+ * plain TCP and plain WebSocket, JSON and URI forms), and no
+ * translator-side emission can satisfy that check without inventing
+ * TLS/Reality/encryption the server does not have — {@code "security":
+ * "none"} leaves the core's SecurityType empty, so it does not satisfy
+ * it either (verified in
+ * {@code infra/conf/transport_internet.go}, {@code StreamConfig.Build}
+ * {@code case "", "none":} does nothing). The only real VLESS
+ * encryption the core accepts is {@code mlkem768x25519plus.*}, which
+ * requires the server to hold the seed — the 7 served servers that have
+ * it carry it in their URI ({@code encryption=} param, passed through
+ * here); the plain ones have none. So the pin to the last release
+ * without the check is what makes plain VLESS load. Trade-off, stated
+ * plainly: v26.6.27 predates upstream's removal of three compromised
+ * root CAs (v26.10.21) and the default MPTCP disable (v26.10.31); the
+ * MPTCP one does not apply to this app (no listening sockets, no
+ * socks/http inbound), the roots one is a narrow TLS-trust regression.
+ * Follow-up: when a fork of xray-core with only that check removed
+ * exists, switch the replace to the fork at v26.11.9+ and re-pin (see
+ * {@code xray-mobile/go.mod}).</p>
  *
  * <p>Two things about the generated config that differ from the previous
  * core's output:</p>
@@ -335,6 +362,15 @@ public final class ConfigTranslator {
         } else {
             proxy = translateUri(payload);
         }
+        // Loud guard, both paths: combinations xray-core genuinely
+        // cannot build (REALITY over the wrong transport, XTLS Vision
+        // without TLS/REALITY, an encryption string the core cannot
+        // parse, an unknown security name) fail HERE with the combination
+        // named, never on the phone as a cryptic core error. Plain VLESS
+        // / plain Trojan are deliberately NOT rejected — the pinned core
+        // (v26.6.27, pre-validator) loads them, and the server defines
+        // whether the connection then works.
+        validateProxyCombination(proxy);
         return buildXrayConfig(proxy, options);
     }
 
@@ -439,6 +475,85 @@ public final class ConfigTranslator {
     }
 
     // ------------------------------------------------------------------
+    // Combination guard — runs on the built proxy outbound (both paths)
+    // ------------------------------------------------------------------
+
+    /**
+     * Rejects combinations xray-core genuinely cannot build, with the
+     * combination named in the error. Source: xray-core
+     * {@code infra/conf/transport_internet.go} ({@code StreamConfig.Build}:
+     * REALITY only over tcp/splithttp/grpc, unknown security names are
+     * rejected) and {@code proxy/vless/outbound/outbound.go} (XTLS Vision
+     * needs a TLS/REALITY connection underneath — without one the dial
+     * fails cryptically at first use, so it is rejected here instead),
+     * plus {@code infra/conf/vless.go} (a VLESS {@code encryption} value
+     * that is neither {@code "none"} nor {@code mlkem768x25519plus.*} is
+     * rejected at build as "unsupported encryption").
+     *
+     * <p>Plain VLESS / plain Trojan (security {@code none}, no TLS, no
+     * encryption, public address) are deliberately NOT rejected: the
+     * pinned core v26.6.27 predates the transport-security validator, so
+     * they load, and whether the connection then works is the server's
+     * business — never an unsupported-config error.</p>
+     *
+     * @throws IllegalArgumentException naming the exact combination.
+     */
+    private static void validateProxyCombination(JSONObject proxy) {
+        String protocol = proxy.optString("protocol", "");
+        JSONObject stream = proxy.optJSONObject("streamSettings");
+        String network = stream == null
+                ? "tcp" : firstNonEmpty(stream.optString("network", ""), "tcp");
+        String security = stream == null
+                ? "none" : firstNonEmpty(stream.optString("security", ""), "none");
+        String combo = protocol + " over " + network + " with security " + security;
+
+        if (!"none".equals(security) && !"tls".equals(security) && !"reality".equals(security)) {
+            throw new IllegalArgumentException(
+                    "Unsupported stream security \"" + security + "\" for " + combo
+                            + " (supported: none, tls, reality)");
+        }
+        if ("reality".equals(security)
+                && !"tcp".equals(network) && !"xhttp".equals(network)
+                && !"splithttp".equals(network) && !"grpc".equals(network)) {
+            throw new IllegalArgumentException(
+                    "REALITY is not supported over " + network + " for " + combo
+                            + " (xray-core supports REALITY only over tcp, xhttp and grpc)");
+        }
+        if ("vless".equals(protocol)) {
+            String flow = "";
+            String encryption = "";
+            try {
+                JSONObject settings = proxy.optJSONObject("settings");
+                if (settings != null) {
+                    JSONArray vnext = settings.optJSONArray("vnext");
+                    if (vnext != null && vnext.length() > 0) {
+                        JSONArray users = vnext.optJSONObject(0).optJSONArray("users");
+                        if (users != null && users.length() > 0) {
+                            JSONObject user = users.optJSONObject(0);
+                            flow = user.optString("flow", "");
+                            encryption = user.optString("encryption", "");
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Missing user fields: the core will report it at load.
+            }
+            if ((flow.startsWith("xtls-rprx-vision"))
+                    && !"tls".equals(security) && !"reality".equals(security)) {
+                throw new IllegalArgumentException(
+                        "VLESS flow \"" + flow + "\" requires TLS or REALITY, got " + combo);
+            }
+            if (!encryption.isEmpty() && !"none".equals(encryption)
+                    && !encryption.startsWith("mlkem768x25519plus.")) {
+                throw new IllegalArgumentException(
+                        "Unsupported VLESS encryption \"" + truncate(encryption, 40) + "\" for "
+                                + combo + " (xray-core accepts only \"none\" or "
+                                + "\"mlkem768x25519plus.*\")");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Share-URI input — parsed into Xray-shaped outbound JSON
     // ------------------------------------------------------------------
 
@@ -485,7 +600,14 @@ public final class ConfigTranslator {
         try {
             JSONObject user = new JSONObject();
             user.put("id", uuid);
-            user.put("encryption", "none");
+            // The URI's encryption param, NOT always "none": the 7
+            // served servers that speak VLESS encryption carry
+            // encryption=mlkem768x25519plus.* — the server holds the
+            // seed, and emitting "none" here would make the client send
+            // a plain handshake the server rejects (dead server that
+            // looks like a translator bug). Plain servers omit the param
+            // and get "none".
+            user.put("encryption", firstNonEmpty(q.get("encryption"), "none"));
             String flow = q.get("flow");
             if (flow != null && !flow.isEmpty()) {
                 user.put("flow", flow);
@@ -500,10 +622,13 @@ public final class ConfigTranslator {
             out.put("tag", PROXY_TAG);
             out.put("protocol", "vless");
             out.put("settings", settings);
-            JSONObject stream = xrayStreamSettings(q, host);
-            if (stream != null) {
-                out.put("streamSettings", stream);
-            }
+            // Always emit streamSettings, even for plain TCP + security
+            // none: an absent streamSettings and an explicit
+            // {"network":"tcp","security":"none"} behave the same in the
+            // pinned core, but the explicit form states what the server
+            // actually is and keeps the proxy shape uniform for the
+            // combination guard (and for core.New proof per combination).
+            out.put("streamSettings", xrayStreamSettings(q, host));
             return out;
         } catch (JSONException e) {
             throw new IllegalArgumentException("Failed to build vless outbound: " + e.getMessage());
@@ -735,16 +860,15 @@ public final class ConfigTranslator {
 
     /**
      * Builds Xray {@code streamSettings} from the common share-link
-     * query params (vless). Returns null when there is nothing to set
-     * (plain TCP, no security).
+     * query params (vless). Always returns a streamSettings object —
+     * including {@code {"network":"tcp","security":"none"}} for plain
+     * TCP — so the proxy shape is uniform and the combination guard
+     * sees the real security (an absent streamSettings hid it).
      */
     private static JSONObject xrayStreamSettings(Map<String, String> q, String host)
             throws JSONException {
         String security = firstNonEmpty(q.get("security"), "none");
         String type = firstNonEmpty(q.get("type"), "tcp");
-        if ("none".equals(security) && "tcp".equals(type)) {
-            return null;
-        }
         JSONObject stream = new JSONObject();
         stream.put("network", type);
         stream.put("security", security);
