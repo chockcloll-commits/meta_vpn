@@ -107,7 +107,8 @@ jobs:
           # with no @version uses the go.mod pins.
           # -target android/arm,android/arm64: arm64-v8a + armeabi-v7a
           # only — every real phone; x86/x86_64 (emulator/PC) are not
-          # shipped. ONE universal APK, no ABI splits.
+          # shipped. The AAR feeds both the universal APK and the
+          # per-ABI split APKs (see build.gradle `splits`).
           # -s -w: strip Go symbol table + DWARF from the .so (safe — no
           # runtime need for them; smaller .so before compression).
           # -extldflags -Wl,-z,max-page-size=16384: the NDK r28 default
@@ -125,7 +126,7 @@ jobs:
             -o "$GITHUB_WORKSPACE/xray.aar" \
             metavpn/xraymobile
           ls -la "$GITHUB_WORKSPACE/xray.aar"
-          unzip -l "$GITHUB_WORKSPACE/xray.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a)/libxray\.so'
+          unzip -l "$GITHUB_WORKSPACE/xray.aar" | grep -E 'jni/(arm64-v8a|armeabi-v7a)/libgojni\.so'
           echo "sha256=$(sha256sum "$GITHUB_WORKSPACE/xray.aar" | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
       - name: Upload xray.aar
