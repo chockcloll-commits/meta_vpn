@@ -6,6 +6,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -13,12 +18,20 @@ import android.os.Looper;
 
 import androidx.activity.result.ActivityResult;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
+
+import javax.net.SocketFactory;
 
 /**
  * MetaVpn — Capacitor bridge to the native tunnel ({@link MetaVpnService}).
@@ -39,6 +52,18 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  *       reload; resolves once the reload has been dispatched to the service
  *       (the reload itself runs on the service executor within
  *       milliseconds; no JS behaviour gates on the exact moment).</li>
+ *   <li>{@code getInstalledApps()} → {@code {apps:[{package, label}]}},
+ *       launchable apps (own package excluded) for the split-tunneling
+ *       picker.</li>
+ *   <li>{@code setSplitBypass({packages:[...]})} → stores the bypass list;
+ *       resolves {@code {applied:true, reconnecting:bool}} — when the
+ *       tunnel is up the service reconnects to rebuild the TUN with the
+ *       new list.</li>
+ *   <li>{@code ping({config})} → decrypts the /connect blob natively,
+ *       dials the proxy's host:port on the UNDERLYING network (never
+ *       through the TUN) and resolves {@code {ms, host, port}}; rejects
+ *       {@code ping_failed} / {@code ping_no_endpoint} on failure — a
+ *       failed probe is reported as no ping, never a made-up number.</li>
  *   <li>Event {@code "vpnStatus"} with the getStatus shape, on state change
  *       and every 1 s tick while connected.</li>
  * </ul>
@@ -52,6 +77,7 @@ public class MetaVpnPlugin extends Plugin {
 
     private static final long CONNECT_TIMEOUT_MS = 30_000L;
     private static final long DISCONNECT_TIMEOUT_MS = 5_000L;
+    private static final int PING_TIMEOUT_MS = 3_000;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private BroadcastReceiver statusReceiver;
@@ -212,6 +238,165 @@ public class MetaVpnPlugin extends Plugin {
                 prefs.getBoolean("kill_switch", false));
         MetaVpnService.setOptions(getContext(), adblock, directIr, killSwitch);
         call.resolve();
+    }
+
+    // ------------------------------------------------------------------
+    // Split tunneling
+    // ------------------------------------------------------------------
+
+    /**
+     * Launchable installed apps for the split-tunneling picker
+     * (own package excluded — the app always bypasses itself). Runs
+     * off the main thread: PackageManager queries are slow. The
+     * manifest's &lt;queries&gt; block is what makes other apps visible
+     * here without QUERY_ALL_PACKAGES.
+     */
+    @PluginMethod
+    public void getInstalledApps(PluginCall call) {
+        new Thread(() -> {
+            try {
+                PackageManager pm = getContext().getPackageManager();
+                String own = getContext().getPackageName();
+                List<ApplicationInfo> installed =
+                        pm.getInstalledApplications(PackageManager.GET_META_DATA);
+                ArrayList<JSObject> out = new ArrayList<>();
+                for (ApplicationInfo app : installed) {
+                    if (app == null || app.packageName == null
+                            || app.packageName.equals(own)) {
+                        continue;
+                    }
+                    // Only apps the user can launch generate traffic
+                    // worth bypassing; services with no launcher entry
+                    // are hidden rather than listed un-bypassable.
+                    if (pm.getLaunchIntentForPackage(app.packageName) == null) {
+                        continue;
+                    }
+                    CharSequence label = pm.getApplicationLabel(app);
+                    JSObject o = new JSObject();
+                    o.put("package", app.packageName);
+                    o.put("label", label != null ? label.toString() : app.packageName);
+                    out.add(o);
+                }
+                out.sort((a, b) -> a.getString("label", "")
+                        .compareToIgnoreCase(b.getString("label", "")));
+                JSObject result = new JSObject();
+                result.put("apps", new org.json.JSONArray(out));
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Could not list installed apps", "apps_failed");
+            }
+        }).start();
+    }
+
+    /**
+     * Stores a split-tunneling bypass list. If the tunnel is up, the
+     * service reconnects (same server/config) to rebuild the TUN with
+     * the new list; otherwise the list applies at the next connect.
+     * Resolves {applied:true, reconnecting:bool}.
+     */
+    @PluginMethod
+    public void setSplitBypass(PluginCall call) {
+        JSArray packages = call.getArray("packages");
+        ArrayList<String> list = new ArrayList<>();
+        if (packages != null) {
+            for (int i = 0; i < packages.length(); i++) {
+                Object v = packages.opt(i);
+                if (v != null) {
+                    list.add(String.valueOf(v));
+                }
+            }
+        }
+        boolean wasRunning =
+                MetaVpnService.STATE_CONNECTED.equals(MetaVpnService.currentState())
+                        || MetaVpnService.STATE_CONNECTING.equals(MetaVpnService.currentState());
+        MetaVpnService.setSplitBypass(getContext(), list);
+        JSObject result = new JSObject();
+        result.put("applied", true);
+        result.put("reconnecting", wasRunning);
+        call.resolve(result);
+    }
+
+    // ------------------------------------------------------------------
+    // Real ping — TCP connect time to the proxy host:port
+    // ------------------------------------------------------------------
+
+    /**
+     * Measures real latency to the selected server: the encrypted
+     * /connect blob is decrypted natively, the proxy endpoint is
+     * extracted from it, and a TCP connect is timed on the UNDERLYING
+     * network. Resolves {ms, host, port}; rejects ping_failed /
+     * ping_no_endpoint — a failed probe is reported as no ping, never
+     * a made-up number.
+     */
+    @PluginMethod
+    public void ping(PluginCall call) {
+        String config = call.getString("config");
+        if (config == null || config.isEmpty()) {
+            call.reject("No server config provided", "missing_config");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String decrypted = ConfigTranslator.decryptInfo(config);
+                String[] endpoint = ConfigTranslator.proxyEndpoint(decrypted);
+                if (endpoint == null) {
+                    call.reject("Could not determine the server address", "ping_no_endpoint");
+                    return;
+                }
+                String host = endpoint[0];
+                int port = Integer.parseInt(endpoint[1]);
+                long ms = tcpPing(host, port);
+                JSObject result = new JSObject();
+                result.put("ms", ms);
+                result.put("host", host);
+                result.put("port", port);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Ping failed", "ping_failed");
+            }
+        }).start();
+    }
+
+    /**
+     * TCP connect time to host:port on the UNDERLYING network — never
+     * through the TUN (a probe routed into the tunnel would dial the
+     * proxy through itself). Prefers a non-VPN transport (Wi-Fi /
+     * cellular / Ethernet); falls back to a plain socket when no
+     * underlying network is visible (e.g. while disconnected). Returns
+     * whole milliseconds; throws on timeout/failure.
+     */
+    private long tcpPing(String host, int port) throws Exception {
+        ConnectivityManager cm = (ConnectivityManager) getContext()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        SocketFactory factory = null;
+        if (cm != null) {
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null) {
+                    continue;
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue;
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    factory = network.getSocketFactory();
+                    break;
+                }
+            }
+        }
+        Socket socket = factory != null ? factory.createSocket() : new Socket();
+        long start = System.nanoTime();
+        try {
+            socket.connect(new InetSocketAddress(host, port), PING_TIMEOUT_MS);
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+        return Math.max(1, (System.nanoTime() - start) / 1_000_000L);
     }
 
     // ------------------------------------------------------------------

@@ -13,6 +13,8 @@ import javax.crypto.spec.SecretKeySpec;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -730,6 +732,66 @@ public class ConfigTranslatorTest {
             assertTrue("error must say the protocol is no longer supported: " + e.getMessage(),
                     e.getMessage().contains("no longer supported"));
         }
+    }
+
+    // ------------------------------------------------------------------
+    // proxyEndpoint — the host:port a real latency probe must dial
+    // ------------------------------------------------------------------
+
+    @Test
+    public void proxyEndpointFromVlessUri() {
+        String[] ep = ConfigTranslator.proxyEndpoint(
+                "vless://" + UUID + "@" + HOST + ":443?security=tls&sni=example.com#test");
+        assertNotNull(ep);
+        assertEquals(HOST, ep[0]);
+        assertEquals("443", ep[1]);
+    }
+
+    @Test
+    public void proxyEndpointFromTrojanUri() {
+        String[] ep = ConfigTranslator.proxyEndpoint(
+                "trojan://password@" + HOST + ":8443?sni=example.com#test");
+        assertNotNull(ep);
+        assertEquals(HOST, ep[0]);
+        assertEquals("8443", ep[1]);
+    }
+
+    @Test
+    public void proxyEndpointFromShadowsocksUri() {
+        String ss = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("aes-256-gcm:secret@" + HOST + ":8388").getBytes(StandardCharsets.UTF_8));
+        String[] ep = ConfigTranslator.proxyEndpoint("ss://" + ss + "#test");
+        assertNotNull(ep);
+        assertEquals(HOST, ep[0]);
+        assertEquals("8388", ep[1]);
+    }
+
+    @Test
+    public void proxyEndpointFromXrayJson() {
+        String xray = new JSONObject()
+                .put("outbounds", new JSONArray()
+                        .put(new JSONObject()
+                                .put("tag", "proxy")
+                                .put("protocol", "vmess")
+                                .put("settings", new JSONObject().put("vnext", new JSONArray()
+                                        .put(new JSONObject()
+                                                .put("address", HOST)
+                                                .put("port", 2096)
+                                                .put("users", new JSONArray()
+                                                        .put(new JSONObject().put("id", UUID))))))))
+                .toString();
+        String[] ep = ConfigTranslator.proxyEndpoint(xray);
+        assertNotNull(ep);
+        assertEquals(HOST, ep[0]);
+        assertEquals("2096", ep[1]);
+    }
+
+    @Test
+    public void proxyEndpointReturnsNullForGarbage() {
+        assertNull(ConfigTranslator.proxyEndpoint(null));
+        assertNull(ConfigTranslator.proxyEndpoint(""));
+        assertNull(ConfigTranslator.proxyEndpoint("not a uri at all"));
+        assertNull(ConfigTranslator.proxyEndpoint("wireguard://unsupported"));
     }
 
     private static void assertValidateFails(String config) {

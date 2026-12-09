@@ -118,7 +118,7 @@ const Tunnel = {
   },
   connect(opts) {
     const p = this._plugin();
-    if (!p) return Promise.reject({ code: 'no_native', message: 'تونل واقعی در نسخهٔ بعد فعال می‌شود' });
+    if (!p) return Promise.reject({ code: 'no_native', message: 'تونل واقعی فقط در اپ اندروید کار می‌کند' });
     return p.connect(opts);
   },
   disconnect() {
@@ -140,6 +140,25 @@ const Tunnel = {
     const p = this._plugin();
     if (!p) return Promise.resolve();
     return p.setOptions(opts);
+  },
+  getInstalledApps() {
+    const p = this._plugin();
+    if (!p) return Promise.reject({ code: 'no_native' });
+    return p.getInstalledApps();
+  },
+  setSplitBypass(packages) {
+    const p = this._plugin();
+    if (!p) return Promise.reject({ code: 'no_native' });
+    return p.setSplitBypass({ packages });
+  },
+  /* Real latency probe: the encrypted /connect blob goes to native,
+     which decrypts it, dials the proxy host:port on the underlying
+     network and returns {ms}. Rejects on failure — a failed probe is
+     reported as no ping, never a made-up number. */
+  pingConfig(config) {
+    const p = this._plugin();
+    if (!p) return Promise.reject({ code: 'no_native' });
+    return p.ping({ config });
   },
   onStatus(cb) {
     try {
@@ -639,8 +658,8 @@ function applyServerData(categories, suggestedIdFromSplash) {
         // Meta display names (2026-12-09): the API sends «Country · Label»
         // (e.g. «آلمان · laada-ipfind»); the row shows the label as the
         // title and the country as the subtitle, so split on « · » and keep
-        // the last part. Names without « · » (placeholders, standalone
-        // nodes) keep their full name.
+        // the last part. Names without « · » (standalone nodes) keep
+        // their full name.
         const displayName = node.name || '';
         const city = displayName.includes(' · ') ? displayName.split(' · ').pop() : displayName;
         servers.push({
@@ -657,10 +676,16 @@ function applyServerData(categories, suggestedIdFromSplash) {
         // A suggested standalone node is itself the suggestion.
         if (!flaggedId) flaggedId = String(folder.id);
       }
-      if (kids.length > 0) {
+      // Placeholder leaves («سرور ۱/۲» — no config, cannot connect) are
+      // hidden entirely: they are not real servers, and listing them
+      // greyed-out was a fake entry in the list. A country whose only
+      // children are placeholders disappears with them.
+      const realKids = kids.filter((k) => !k.is_placeholder);
+      if (realKids.length > 0) {
+        country.servers = realKids.length;
         countries.push(country);
-        kids.forEach((k) => addNode(k, false));
-      } else if (folder.link) {
+        realKids.forEach((k) => addNode(k, false));
+      } else if (folder.link && !folder.is_placeholder) {
         // Standalone node (no children, has a link): its own one-node group.
         countries.push(country);
         addNode(folder, false);
@@ -721,6 +746,8 @@ const state = {
   homeBannerId: null,       // banner id currently rendered on Home, or null
   lastConfig: null,          // encrypted config from /connect (handed to the native tunnel)
   liveSpeed: { down: 0, up: 0 }, // bytes/s from the native tunnel status stream
+  pingByServer: {},         // server id → measured TCP latency (ms), real probes only
+  pingAt: {},               // server id → timestamp of the last probe (60 s cache)
   connectedSeconds: 0,
   timerId: null,
   connectTimeoutId: null,
@@ -1409,12 +1436,17 @@ function renderHomeServerCard() {
   // the user's own pick. (The old «هوشمند (کمترین تأخیر)» claimed a
   // measured lowest latency the app never measured.)
   if (chipEl) chipEl.textContent = server.id === state.suggestedServerId ? 'پیشنهادی متا' : 'انتخاب شما';
-  // No latency is shown until the tunnel measures it for real: the chip
-  // below only carries the live up/down speed while connected (renderSpeed),
-  // and stays hidden while disconnected — the old «—» was a fake ping.
-  if (pingWrap) pingWrap.classList.toggle('hidden', state.homeState !== 'connected');
-  if (pingEl) pingEl.textContent = state.homeState === 'connected' ? 'متصل' : '';
-  if (subEl) subEl.textContent = 'تونل مستقیم ابری • پایداری ۹۹.۹٪';
+  // The chip shows the measured latency (ms) once a real probe has
+  // run for the selected server, or the live up/down speed while
+  // connected (renderSpeed owns the text then). While nothing has been
+  // measured the chip stays hidden — never a fake number.
+  const pingMs = state.pingByServer[server.id];
+  if (pingWrap) pingWrap.classList.toggle('hidden',
+    state.homeState !== 'connected' && pingMs == null);
+  if (pingEl && state.homeState !== 'connected') {
+    pingEl.textContent = pingMs != null ? `${faNum(pingMs)}ms` : '';
+  }
+  if (subEl) subEl.textContent = 'تونل مستقیم ابری';
 }
 
 /* Real connect — /connect returns the (encrypted) config in `info`, and
@@ -1445,7 +1477,7 @@ async function startConnect() {
       // Web preview: config received, but no native tunnel to run it.
       state.homeState = 'disconnected';
       renderHome();
-      showToast('تنظیمات اتصال دریافت شد؛ تونل واقعی در نسخهٔ بعد فعال می‌شود');
+      showToast('تنظیمات اتصال دریافت شد؛ تونل فقط در اپ اندروید کار می‌کند');
       return;
     }
     const server = SERVERS.find((s) => s.id === state.selectedServerId);
@@ -1459,6 +1491,9 @@ async function startConnect() {
       adblock: s.adblock, directIr: s.directIr, killSwitch: s.killSwitch, autoConnect: s.autoConnect,
     });
     setConnected();
+    // Measure the connected server's latency with the same blob —
+    // no second /connect call.
+    measurePing(state.selectedServerId, res.info);
   } catch (e) {
     state.homeState = 'disconnected';
     renderHome();
@@ -1467,11 +1502,41 @@ async function startConnect() {
     } else if (e && e.code === 'network') {
       showToast('به سرور متصل نشد؛ اینترنت را بررسی کنید');
     } else if (e && e.code === 'no_native') {
-      showToast('تنظیمات اتصال دریافت شد؛ تونل واقعی در نسخهٔ بعد فعال می‌شود');
+      showToast('تنظیمات اتصال دریافت شد؛ تونل فقط در اپ اندروید کار می‌کند');
     } else {
       showToast(e && e.message ? e.message : 'اتصال ناموفق بود؛ دوباره تلاش کنید');
     }
   }
+}
+
+/* Real ping — TCP connect time to the selected server's proxy
+   host:port, measured natively from the /connect blob (the host:port
+   lives only in that encrypted blob; the server list carries no
+   address). One probe per server per 60 s, only on select/connect —
+   never a loop, never a fake number: a failed probe leaves the ping
+   hidden. In the web preview there is no native plugin, so nothing is
+   ever shown. */
+async function measurePing(serverId, configOverride) {
+  if (!Tunnel.available || !serverId) return;
+  const now = Date.now();
+  if (state.pingAt[serverId] && now - state.pingAt[serverId] < 60_000) return;
+  state.pingAt[serverId] = now; // reserve the slot so a concurrent call skips
+  try {
+    let config = configOverride;
+    if (!config) {
+      const res = await apiConnect(serverId);
+      if (!res || !res.info) { delete state.pingAt[serverId]; return; }
+      config = res.info;
+    }
+    const r = await Tunnel.pingConfig(config);
+    if (r && typeof r.ms === 'number') {
+      state.pingByServer[serverId] = Math.round(r.ms);
+      renderHome();
+      renderServers();
+    } else {
+      delete state.pingAt[serverId];
+    }
+  } catch (e) { delete state.pingAt[serverId]; /* probe failed — leave hidden */ }
 }
 
 /* Connected: the 1 s interval ticks the timer and polls native status for
@@ -1524,6 +1589,95 @@ function renderSpeed() {
   const pingEl = document.getElementById('home-server-ping');
   if (!pingEl || state.homeState !== 'connected') return;
   pingEl.textContent = `↓ ${formatSpeed(state.liveSpeed.down)}  ↑ ${formatSpeed(state.liveSpeed.up)}`;
+}
+
+/* ---------- split tunneling (real, 2026-12-09) ----------
+   The bypass list lives per-device only (localStorage mirror + native
+   prefs, which the service reads at TUN establish time) — no panel
+   change. Checking an app applies on the next connect; if the tunnel
+   is up, the native service rebuilds the TUN with the new list
+   (reconnect, same server/config). */
+let splitApps = [];    // [{package, label}] from the native PackageManager
+let splitBypass = [];  // package names chosen by the user
+
+function splitBypassStored() {
+  try {
+    const raw = localStorage.getItem('meta-vpn-split-bypass');
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((p) => typeof p === 'string') : [];
+  } catch (e) { return []; }
+}
+
+function updateSplitRow() {
+  const sub = document.getElementById('split-tunneling-sub');
+  if (!sub) return;
+  const n = splitBypass.length;
+  sub.textContent = n === 0
+    ? 'دور زدن فیلترشکن برای اپ‌های بانکی و ایرانی (.ir)'
+    : `دور زدن فیلترشکن برای اپ‌های بانکی و ایرانی (.ir) • ${faNum(n)} اپ انتخاب شده`;
+}
+
+async function openSplitTunneling() {
+  showScreen('split');
+  splitBypass = splitBypassStored();
+  const emptyEl = document.getElementById('split-empty');
+  const listEl = document.getElementById('split-list');
+  if (!Tunnel.available) {
+    // Web preview: no PackageManager — say so honestly, no fake list.
+    if (emptyEl) {
+      emptyEl.classList.remove('hidden');
+      emptyEl.textContent = 'لیست اپ‌های نصب‌شده فقط در اپ اندروید در دسترس است.';
+    }
+    if (listEl) listEl.innerHTML = '';
+    return;
+  }
+  if (emptyEl) emptyEl.classList.add('hidden');
+  try {
+    const r = await Tunnel.getInstalledApps();
+    splitApps = (r && r.apps) || [];
+    renderSplitList();
+  } catch (e) {
+    if (emptyEl) {
+      emptyEl.classList.remove('hidden');
+      emptyEl.textContent = 'دریافت لیست اپ‌ها ممکن نشد؛ دوباره تلاش کنید.';
+    }
+  }
+}
+
+function renderSplitList() {
+  const listEl = document.getElementById('split-list');
+  if (!listEl) return;
+  const q = ((document.getElementById('split-search') || {}).value || '').trim().toLowerCase();
+  const apps = splitApps.filter((a) => !q
+    || a.label.toLowerCase().includes(q) || a.package.toLowerCase().includes(q));
+  if (apps.length === 0) {
+    listEl.innerHTML = '<p class="text-center text-[12px] text-on-surface-variant py-6">اپی با این مشخصات یافت نشد</p>';
+    return;
+  }
+  listEl.innerHTML = apps.map((a) => {
+    const on = splitBypass.includes(a.package);
+    return `<label class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] cursor-pointer">
+      <span class="flex items-center gap-3 min-w-0">
+        <span class="flex flex-col min-w-0 text-right">
+          <span class="font-semibold text-[14px] text-on-surface truncate">${escapeHtml(a.label)}</span>
+          <span class="text-[11px] text-on-surface-variant truncate" dir="ltr">${escapeHtml(a.package)}</span>
+        </span>
+      </span>
+      <input type="checkbox" data-split-app="${escapeHtml(a.package)}" ${on ? 'checked' : ''} class="w-5 h-5 accent-[var(--mv-primary)] shrink-0">
+    </label>`;
+  }).join('');
+}
+
+async function onSplitToggle(pkg, on) {
+  splitBypass = splitBypassStored();
+  if (on && !splitBypass.includes(pkg)) splitBypass.push(pkg);
+  if (!on) splitBypass = splitBypass.filter((p) => p !== pkg);
+  try { localStorage.setItem('meta-vpn-split-bypass', JSON.stringify(splitBypass)); } catch (e) { /* ignore */ }
+  updateSplitRow();
+  try {
+    const r = await Tunnel.setSplitBypass(splitBypass);
+    if (r && r.reconnecting) showToast('در حال اعمال — اتصال دوباره برقرار می‌شود');
+  } catch (e) { /* stored locally; applies at the next connect */ }
 }
 
 /* ---------- auto-connect (native app only) ----------
@@ -2193,24 +2347,9 @@ function serverRow(server, opts = {}) {
   const country = countryOf(server);
   const selected = server.id === state.selectedServerId;
   const connected = selected && state.homeState === 'connected';
-  // Placeholder servers («سرور ۱/۲» — no config yet, needs an app update)
-  // render greyed and disabled, with their description instead of the
-  // country line; the tap guard below shows a message instead of connecting.
-  if (server.placeholder) {
-    return `
-  <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right opacity-60 cursor-not-allowed bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08]">
-    <span class="flex items-center gap-3 min-w-0">
-      <span class="w-10 h-10 rounded-xl bg-surface-container dark:bg-white/[0.06] border border-[#bbcac0]/40 dark:border-white/[0.08] flex items-center justify-center text-[18px] shrink-0">${country.flag}</span>
-      <span class="flex flex-col min-w-0 text-right">
-        <span class="font-semibold text-[14px] text-[#131e1a] dark:text-white truncate">${server.city}</span>
-        <span class="text-[11px] text-[#6c7a72] dark:text-slate-400 truncate">${server.description || 'به‌زودی فعال می‌شود'}</span>
-      </span>
-    </span>
-    <span class="flex items-center gap-2 shrink-0">
-      <span class="text-[11px] font-semibold text-[#6c7a72] dark:text-slate-400">به‌زودی</span>
-    </span>
-  </button>`;
-  }
+  // Real latency, once measured for this server — nothing while
+  // unmeasured (never a fake number).
+  const pingMs = state.pingByServer[server.id];
   return `
   <button data-server="${server.id}" class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border text-right transition-all ${selected ? 'bg-[#eaf7f0] dark:bg-[#172421] border-[var(--mv-primary)]/40' : 'bg-white dark:bg-[#111e1a] border-[#bbcac0]/50 dark:border-white/[0.08] hover:border-[var(--mv-primary)]/30'}">
     <span class="flex items-center gap-3 min-w-0">
@@ -2222,6 +2361,7 @@ function serverRow(server, opts = {}) {
     </span>
     <span class="flex items-center gap-2 shrink-0">
       ${connected ? '<span class="text-[11px] font-semibold text-[var(--mv-primary)]">متصل</span>' : ''}
+      ${pingMs != null ? `<span class="text-[11px] font-semibold text-on-surface-variant" dir="ltr">${faNum(pingMs)}ms</span>` : ''}
       <span class="material-symbols-outlined text-[18px] ${server.starred ? 'text-[#d99b26]' : 'text-[#bbcac0] dark:text-slate-500'}" data-star="${server.id}" style="font-variation-settings:'FILL' ${server.starred ? 1 : 0};">star</span>
     </span>
   </button>`;
@@ -2323,6 +2463,8 @@ function selectServer(id, opts = {}) {
   renderHome();
   renderServers();
   if (!opts.silent) showToast(`سرور ${server.city} انتخاب شد`);
+  // Measure the newly selected server's latency (cached 60 s).
+  measurePing(id);
 }
 
 function connectToServer(id) {
@@ -2417,9 +2559,21 @@ function init() {
       });
     });
   });
-  document.querySelectorAll('[data-settings-row]').forEach((row) => {
-    row.addEventListener('click', () => showToast(row.dataset.settingsRow));
+  // Split tunneling (real, 2026-12-09): the row opens the app picker;
+  // the subtitle shows the bypass count.
+  const splitRow = document.getElementById('split-tunneling-row');
+  if (splitRow) splitRow.addEventListener('click', openSplitTunneling);
+  const splitBack = document.getElementById('split-back-btn');
+  if (splitBack) splitBack.addEventListener('click', () => showScreen('settings'));
+  const splitSearch = document.getElementById('split-search');
+  if (splitSearch) splitSearch.addEventListener('input', renderSplitList);
+  const splitList = document.getElementById('split-list');
+  if (splitList) splitList.addEventListener('change', (ev) => {
+    const cb = ev.target.closest('[data-split-app]');
+    if (cb) onSplitToggle(cb.dataset.splitApp, cb.checked);
   });
+  splitBypass = splitBypassStored();
+  updateSplitRow();
 
   // WISH 30 — first-run guided tour controls + replay row (Settings).
   const tourNext = document.getElementById('tour-next');
@@ -2596,13 +2750,7 @@ function init() {
       }
       const row = ev.target.closest('[data-server]');
       // WISH 25 — tapping a server connects to it at once and goes home.
-      // Placeholder servers have no config: show a message instead.
       if (row) {
-        const srv = SERVERS.find((x) => x.id === row.dataset.server);
-        if (srv && srv.placeholder) {
-          showToast(srv.description || 'این سرور هنوز فعال نشده است؛ برنامه را به‌روزرسانی کنید');
-          return;
-        }
         connectToServer(row.dataset.server);
       }
     });

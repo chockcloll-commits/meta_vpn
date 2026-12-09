@@ -80,6 +80,7 @@ public class MetaVpnService extends VpnService {
     public static final String ACTION_STOP = "com.meta.vpn.action.STOP";
     public static final String ACTION_SET_OPTIONS = "com.meta.vpn.action.SET_OPTIONS";
     public static final String ACTION_START_STORED = "com.meta.vpn.action.START_STORED";
+    public static final String ACTION_SET_SPLIT_BYPASS = "com.meta.vpn.action.SET_SPLIT_BYPASS";
 
     public static final String EXTRA_CONFIG = "config";
     public static final String EXTRA_SERVER_NAME = "serverName";
@@ -89,6 +90,7 @@ public class MetaVpnService extends VpnService {
     public static final String EXTRA_DIRECT_IR = "directIr";
     public static final String EXTRA_KILL_SWITCH = "killSwitch";
     public static final String EXTRA_AUTOCONNECT = "autoConnect";
+    public static final String EXTRA_SPLIT_BYPASS = "splitBypass";
 
     /** Broadcast carrying the current status JSON (extra "status"). */
     public static final String STATUS_ACTION = "com.meta.vpn.VPN_STATUS";
@@ -106,6 +108,7 @@ public class MetaVpnService extends VpnService {
     private static final String KEY_KILL_SWITCH = "kill_switch";
     private static final String KEY_AUTOCONNECT = "auto_connect";
     private static final String KEY_WAS_CONNECTED = "was_connected";
+    private static final String KEY_SPLIT_BYPASS = "split_bypass";
     private static final String KEY_REPORTED_UP = "reported_up";
     private static final String KEY_REPORTED_DOWN = "reported_down";
     private static final String KEY_PENDING_UP = "pending_up";
@@ -255,6 +258,35 @@ public class MetaVpnService extends VpnService {
         context.startService(intent);
     }
 
+    /**
+     * Stores a new split-tunneling bypass list (package names whose
+     * traffic stays OUTSIDE the tunnel). The list is applied the next
+     * time the TUN is established; if the tunnel is up, the service
+     * reconnects to rebuild the TUN with the new list. The list is
+     * sanitized (see {@link SplitBypass}) — unknown packages are
+     * skipped at establish time, never fatal.
+     */
+    public static void setSplitBypass(Context context, java.util.ArrayList<String> packages) {
+        Intent intent = new Intent(context, MetaVpnService.class);
+        intent.setAction(ACTION_SET_SPLIT_BYPASS);
+        intent.putStringArrayListExtra(EXTRA_SPLIT_BYPASS, packages);
+        context.startService(intent);
+    }
+
+    /** Reads the stored bypass list (sanitized, own package excluded). */
+    static java.util.List<String> readSplitBypass(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_PERSIST, MODE_PRIVATE);
+        java.util.Set<String> stored = prefs.getStringSet(KEY_SPLIT_BYPASS, null);
+        return SplitBypass.sanitize(stored, context.getPackageName());
+    }
+
+    private void persistSplitBypass(java.util.List<String> packages) {
+        getSharedPreferences(PREFS_PERSIST, MODE_PRIVATE).edit()
+                .putStringSet(KEY_SPLIT_BYPASS,
+                        new java.util.HashSet<>(SplitBypass.sanitize(packages, getPackageName())))
+                .apply();
+    }
+
     /** Boot / system-restart path: start only if the stored flags say so. */
     public static void startFromStored(Context context) {
         Intent intent = new Intent(context, MetaVpnService.class);
@@ -336,6 +368,10 @@ public class MetaVpnService extends VpnService {
             boolean directIr = intent.getBooleanExtra(EXTRA_DIRECT_IR, false);
             boolean killSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, false);
             executor.execute(() -> handleSetOptions(adblock, directIr, killSwitch));
+        } else if (ACTION_SET_SPLIT_BYPASS.equals(action)) {
+            java.util.ArrayList<String> packages =
+                    intent.getStringArrayListExtra(EXTRA_SPLIT_BYPASS);
+            executor.execute(() -> handleApplySplitBypass(packages));
         } else if (ACTION_START_STORED.equals(action)) {
             startForegroundCompat(buildNotification("Connecting…"));
             executor.execute(() -> {
@@ -377,11 +413,21 @@ public class MetaVpnService extends VpnService {
     // ------------------------------------------------------------------
 
     private void handleStart(ConnectParams params) {
+        handleStart(params, false);
+    }
+
+    /**
+     * @param force when true, skip the "already connected with this
+     *              config" early return — used by the split-bypass
+     *              reconnect, which must rebuild the TUN with the same
+     *              server/config.
+     */
+    private void handleStart(ConnectParams params, boolean force) {
         if (params == null || params.config == null || params.config.isEmpty()) {
             failWith("No server config — reconnect from the server list.");
             return;
         }
-        if (STATE_CONNECTED.equals(sState) && currentParams != null
+        if (!force && STATE_CONNECTED.equals(sState) && currentParams != null
                 && params.config.equals(currentParams.config)) {
             return; // already on this server
         }
@@ -496,6 +542,37 @@ public class MetaVpnService extends VpnService {
         } catch (Exception e) {
             Log.e(TAG, "live reload failed", e);
             failWith("Could not apply the new settings: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Applies a new split-tunneling bypass list. The list is stored
+     * first (so a later connect / boot auto-connect picks it up); when
+     * the tunnel is up, the TUN is rebuilt with the new list — the
+     * Builder's disallowed apps are fixed at establish() time, so a
+     * live TUN cannot gain or lose bypasses without a reconnect. The
+     * reconnect reuses the current params (same server/config), so the
+     * user stays on the same server.
+     */
+    private void handleApplySplitBypass(java.util.List<String> packages) {
+        java.util.List<String> clean = SplitBypass.sanitize(packages, getPackageName());
+        persistSplitBypass(clean);
+        Log.i(TAG, "split bypass stored: " + clean.size() + " apps");
+        if (!STATE_CONNECTED.equals(sState) && !STATE_CONNECTING.equals(sState)) {
+            return; // nothing running; the list applies at the next connect
+        }
+        if (currentParams == null || currentParams.config == null) {
+            return;
+        }
+        Log.i(TAG, "split bypass changed while connected — reconnecting to rebuild the TUN");
+        try {
+            // Full restart through handleStart: it tears the old session
+            // down (same as a server switch) and re-establishes the TUN,
+            // which is where the new bypass list is applied.
+            handleStart(currentParams, true);
+        } catch (Exception e) {
+            Log.e(TAG, "split-bypass reconnect failed", e);
+            failWith("Could not apply split tunneling: " + e.getMessage());
         }
     }
 
@@ -642,6 +719,36 @@ public class MetaVpnService extends VpnService {
         });
     }
 
+    /**
+     * Network is back after a drop: if the tunnel died to ERROR (the
+     * point failed while the network was gone) and auto-connect is on
+     * for the last session, reconnect — without this, a network flap
+     * leaves the tunnel dead until the user taps connect again. Only
+     * fires when the user did not ask to stop, and shares the same
+     * debounce as the connected-restart so a flapping network does not
+     * spam reconnects.
+     */
+    private void noteNetworkAvailable() {
+        if (!STATE_ERROR.equals(sState) || userRequestedStop
+                || currentParams == null || currentParams.config == null
+                || !currentParams.autoConnect) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastResetNetworkMs < RESET_NETWORK_DEBOUNCE_MS) {
+            return;
+        }
+        lastResetNetworkMs = now;
+        Log.i(TAG, "network back after tunnel death — auto-reconnecting");
+        executor.execute(() -> {
+            if (!STATE_ERROR.equals(sState) || userRequestedStop
+                    || currentParams == null) {
+                return;
+            }
+            handleStart(currentParams, true);
+        });
+    }
+
     // ------------------------------------------------------------------
     // TUN
     // ------------------------------------------------------------------
@@ -663,6 +770,18 @@ public class MetaVpnService extends VpnService {
         // Never route our own app through the tunnel (loop prevention,
         // belt-and-braces alongside protect()).
         builder.addDisallowedApplication(getPackageName());
+        // Split tunneling: the user's bypass list is applied the same
+        // way, per app, BEFORE establish() — the Builder's disallowed
+        // apps are fixed at establish time. A package that is not
+        // installed (uninstalled since the list was saved) is skipped,
+        // never fatal — one bad entry must not kill the whole tunnel.
+        for (String pkg : readSplitBypass(this)) {
+            try {
+                builder.addDisallowedApplication(pkg);
+            } catch (Exception e) {
+                Log.w(TAG, "split bypass: cannot exclude " + pkg, e);
+            }
+        }
         ParcelFileDescriptor pfd = builder.establish();
         if (pfd == null) {
             throw new IllegalStateException("VpnService not prepared (establish() returned null)");
@@ -699,6 +818,11 @@ public class MetaVpnService extends VpnService {
             @Override
             public void onAvailable(Network network) {
                 noteNetworkChanged();
+                // Reconnect after a drop: when the network died, the
+                // point failed and the state went ERROR; a plain
+                // "network is back" otherwise leaves the tunnel dead
+                // until the user taps connect again.
+                noteNetworkAvailable();
             }
 
             @Override

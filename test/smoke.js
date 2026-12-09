@@ -1728,6 +1728,46 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   MOCK_ADS.home = null;
   MOCK_ADS.servers = null;
 
+  // 30. "Everything real" audit (2026-12-09): no fake numbers, no
+  // placeholders pretending to be features, no next-version toasts.
+  // A placeholder child joins the mock Germany group — it must be
+  // hidden entirely (not rendered greyed-out, not counted).
+  MOCK_SERVERS.categories[0].servers[0].children.push(
+    { id: 13, name: 'فرانکفورت ۰۳', is_placeholder: true },
+  );
+  const dom30 = freshDom();
+  const win30 = dom30.window; const doc30 = win30.document;
+  await sleep(200);
+  check('audit: no fake ۹۹.۹٪ stability claim on Home',
+    !doc30.getElementById('home-server-sub').textContent.includes('۹۹.۹')
+    && !doc30.body.textContent.includes('۹۹.۹'));
+  check('audit: placeholder server is hidden (not rendered, not counted)',
+    doc30.querySelector('[data-server="13"]') === null
+    && doc30.getElementById('servers-count').textContent.includes('۳ سرور')
+    && doc30.querySelectorAll('#country-list [data-server]').length === 2);
+  check('audit: ping chip hidden while nothing measured (no fake latency)',
+    doc30.getElementById('home-server-ping-wrap').classList.contains('hidden'));
+  check('audit: connection-history row is gone (was a next-version placeholder)',
+    !doc30.body.textContent.includes('تاریخچه اتصال'));
+  check('audit: no "next version" promise remains in the app',
+    !doc30.body.textContent.includes('نسخهٔ بعد'));
+  // Split tunneling opens its real page; in the preview (no native
+  // plugin) it says honestly that the app list needs the Android app.
+  doc30.querySelector('[data-nav="settings"]').dispatchEvent(new win30.Event('click', { bubbles: true, cancelable: true }));
+  doc30.getElementById('split-tunneling-row').dispatchEvent(new win30.Event('click', { bubbles: true }));
+  await sleep(50);
+  check('split: settings row opens the real split-tunneling page',
+    doc30.getElementById('screen-split').classList.contains('active'));
+  check('split: preview shows the honest "Android app only" note, no fake app list',
+    !doc30.getElementById('split-empty').classList.contains('hidden')
+    && doc30.getElementById('split-empty').textContent.includes('فقط در اپ اندروید')
+    && doc30.getElementById('split-list').children.length === 0);
+  check('split: row subtitle shows the off state (no bypass selected)',
+    doc30.getElementById('split-tunneling-sub').textContent.includes('دور زدن فیلترشکن'));
+  doc30.getElementById('split-back-btn').dispatchEvent(new win30.Event('click', { bubbles: true }));
+  check('split: back returns to Settings',
+    doc30.getElementById('screen-settings').classList.contains('active'));
+
   mockFetch.connectInfo = null;
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);

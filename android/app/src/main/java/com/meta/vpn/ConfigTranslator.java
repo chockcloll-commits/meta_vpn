@@ -325,6 +325,55 @@ public final class ConfigTranslator {
         return buildXrayConfig(proxy, options);
     }
 
+    /**
+     * Extracts the proxy server's {host, port} from a decrypted
+     * /connect payload (Xray JSON or share URI) — the endpoint a real
+     * latency probe must dial. Reuses the same parsers as
+     * {@link #toXrayConfig}, so the endpoint is always the one the
+     * tunnel would actually use. Returns null when no endpoint can be
+     * determined (never throws — a missing endpoint is a missing ping,
+     * not a crash).
+     */
+    public static String[] proxyEndpoint(String decryptedPayload) {
+        if (decryptedPayload == null || decryptedPayload.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            String payload = decryptedPayload.trim();
+            JSONObject proxy = payload.startsWith("{")
+                    ? translateXrayJson(payload)
+                    : translateUri(payload);
+            JSONObject settings = proxy.optJSONObject("settings");
+            if (settings == null) {
+                return null;
+            }
+            String protocol = proxy.optString("protocol", "");
+            JSONObject first = null;
+            if ("vless".equals(protocol) || "vmess".equals(protocol)) {
+                JSONArray vnext = settings.optJSONArray("vnext");
+                if (vnext != null && vnext.length() > 0) {
+                    first = vnext.optJSONObject(0);
+                }
+            } else if ("trojan".equals(protocol) || "shadowsocks".equals(protocol)) {
+                JSONArray servers = settings.optJSONArray("servers");
+                if (servers != null && servers.length() > 0) {
+                    first = servers.optJSONObject(0);
+                }
+            }
+            if (first == null) {
+                return null;
+            }
+            String host = first.optString("address", "");
+            int port = first.optInt("port", 0);
+            if (host.isEmpty() || port <= 0 || port > 65535) {
+                return null;
+            }
+            return new String[]{host, String.valueOf(port)};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------
     // Xray JSON input — the proxy outbound is taken AS-IS
     // ------------------------------------------------------------------
