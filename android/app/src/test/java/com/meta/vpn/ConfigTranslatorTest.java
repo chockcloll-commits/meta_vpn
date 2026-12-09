@@ -515,6 +515,78 @@ public class ConfigTranslatorTest {
         assertTrue("directIr on must add a direct route rule", foundDirect);
     }
 
+    // xray-core app/router rejects a routing rule with no effective
+    // fields at core.New ("this rule has no effective fields") — the
+    // owner's phone hit exactly that on the bare catch-all rule, which
+    // parses fine. Every variant the app can emit must carry an
+    // effective field on every rule, and the catch-all must match all
+    // traffic via network tcp,udp.
+    @Test
+    public void routingRulesAlwaysHaveEffectiveFields() throws Exception {
+        String uri = "trojan://synthetic-pass@" + HOST + ":443?sni=example.test";
+        java.io.File dir = new java.io.File(
+                System.getProperty("java.io.tmpdir"),
+                "meta-vpn-geodata-rules-test-" + System.nanoTime());
+        assertTrue(dir.mkdirs());
+        try {
+            new java.io.FileOutputStream(new java.io.File(dir, "geoip.dat")).close();
+            new java.io.FileOutputStream(new java.io.File(dir, "geosite.dat")).close();
+            ConfigTranslator.Options[] variants = {
+                    new ConfigTranslator.Options(false, false),
+                    new ConfigTranslator.Options(true, false),
+                    new ConfigTranslator.Options(false, true),
+                    new ConfigTranslator.Options(true, true),
+                    new ConfigTranslator.Options(false, true, dir.getAbsolutePath()),
+                    new ConfigTranslator.Options(true, true, dir.getAbsolutePath()),
+            };
+            for (ConfigTranslator.Options opts : variants) {
+                String out = ConfigTranslator.toXrayConfig(uri, opts, TUN_FD);
+                JSONObject cfg = new JSONObject(out);
+                JSONArray rules = cfg.getJSONObject("routing").getJSONArray("rules");
+                assertTrue("routing must have rules", rules.length() > 0);
+                for (int i = 0; i < rules.length(); i++) {
+                    assertRuleHasEffectiveField(rules.getJSONObject(i), i);
+                }
+                JSONObject last = rules.getJSONObject(rules.length() - 1);
+                assertEquals("catch-all must go to the proxy",
+                        "proxy", last.optString("outboundTag"));
+                assertEquals("catch-all must match all traffic",
+                        "tcp,udp", last.optString("network"));
+            }
+        } finally {
+            new java.io.File(dir, "geoip.dat").delete();
+            new java.io.File(dir, "geosite.dat").delete();
+            dir.delete();
+        }
+    }
+
+    private static void assertRuleHasEffectiveField(JSONObject rule, int index) {
+        String[] fields = {"domain", "domains", "ip", "port", "network",
+                "source", "sourceIP", "sourcePort", "user", "inboundTag",
+                "protocol", "attrs", "localIP", "localPort", "process",
+                "localOS", "geoip", "geosite", "vlessRoute"};
+        for (String f : fields) {
+            if (!rule.has(f)) {
+                continue;
+            }
+            Object v = rule.opt(f);
+            if (v instanceof JSONArray && ((JSONArray) v).length() > 0) {
+                return;
+            }
+            if (v instanceof JSONObject && ((JSONObject) v).length() > 0) {
+                return;
+            }
+            if (v instanceof String && !((String) v).isEmpty()) {
+                return;
+            }
+            if (v != null && !(v instanceof JSONArray) && !(v instanceof JSONObject)
+                    && !(v instanceof String)) {
+                return;
+            }
+        }
+        fail("routing rule " + index + " has no effective fields: " + rule);
+    }
+
     @Test
     public void geodataFilesAddGeoipGeositeRules() throws Exception {
         java.io.File dir = new java.io.File(

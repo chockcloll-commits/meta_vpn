@@ -41,6 +41,22 @@ import (
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/transport/internet"
+
+	// Feature registration (blank imports — init only): core.New
+	// creates inbound/outbound handlers through app/proxyman/inbound
+	// and app/proxyman/outbound, whose config creators are registered
+	// in their init() functions. Nothing else in this package's import
+	// graph imports them (in xray-core only main/distro/all does), so
+	// without these two imports core.New fails with
+	// "*proxyman.InboundConfig is not registered" right after the
+	// router is built — the fourth consecutive phone failure, caught
+	// here by the core.New tests before it ever reached the phone.
+	// The proxy protocol packages (tun, vmess, vless, trojan,
+	// shadowsocks, freedom, blackhole, dns) and the app features
+	// (router, dns, stats, policy, dispatcher, geodata) are already
+	// pulled in transitively via infra/conf.
+	_ "github.com/xtls/xray-core/app/proxyman/inbound"
+	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 )
 
 // Version returns the bundled Xray-core version, e.g. "26.11.9".
@@ -67,7 +83,7 @@ type XrayPoint struct {
 	// consulted by the single dialer controller registered in
 	// SetProtector; swapping it never re-registers the controller, so
 	// the process-global controller list does not grow.
-	protector          SocketProtector
+	protector           SocketProtector
 	controllerInstalled bool
 
 	instance *core.Instance

@@ -1092,10 +1092,18 @@ public final class ConfigTranslator {
                 rules.put(irRule);
             }
             // Catch-all: anything unmatched goes through the proxy.
+            // "network": "tcp,udp" is REQUIRED, not decoration: xray-core
+            // app/router (BuildCondition) rejects a rule with no
+            // effective fields at instance creation ("this rule has no
+            // effective fields") — a bare {"type", "field", "outboundTag"}
+            // parses fine (LoadJSONConfig passes) and then fails
+            // core.New on the phone. tcp,udp matches all TUN traffic.
             JSONObject finalRule = new JSONObject();
             finalRule.put("type", "field");
+            finalRule.put("network", "tcp,udp");
             finalRule.put("outboundTag", PROXY_TAG);
             rules.put(finalRule);
+            assertRulesHaveEffectiveFields(rules);
             routing.put("rules", rules);
             config.put("routing", routing);
 
@@ -1110,6 +1118,61 @@ public final class ConfigTranslator {
             return false;
         }
         return new File(options.ruleSetDir, fileName).isFile();
+    }
+
+    /**
+     * Match fields xray-core's router counts as effective
+     * (app/router BuildCondition adds one matcher per field; a rule
+     * with none is rejected at core.New with "this rule has no
+     * effective fields"). Every rule the translator emits must carry
+     * at least one non-empty field from this set — the guard makes an
+     * empty rule impossible at config-build time instead of failing
+     * on the phone at instance creation.
+     */
+    private static final java.util.Set<String> RULE_MATCH_FIELDS =
+            new java.util.HashSet<>(Arrays.asList(
+                    "domain", "domains", "ip", "port", "network",
+                    "source", "sourceIP", "sourcePort", "user",
+                    "inboundTag", "protocol", "attrs", "localIP",
+                    "localPort", "process", "localOS", "geoip",
+                    "geosite", "vlessRoute"));
+
+    private static void assertRulesHaveEffectiveFields(JSONArray rules) {
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject rule = rules.optJSONObject(i);
+            if (rule == null) {
+                throw new IllegalArgumentException("Routing rule " + i + " is not an object");
+            }
+            boolean effective = false;
+            for (String field : RULE_MATCH_FIELDS) {
+                if (rule.has(field)) {
+                    Object v = rule.opt(field);
+                    if (v instanceof JSONArray) {
+                        if (((JSONArray) v).length() > 0) {
+                            effective = true;
+                            break;
+                        }
+                    } else if (v instanceof JSONObject) {
+                        if (((JSONObject) v).length() > 0) {
+                            effective = true;
+                            break;
+                        }
+                    } else if (v instanceof String) {
+                        if (!((String) v).isEmpty()) {
+                            effective = true;
+                            break;
+                        }
+                    } else if (v != null) {
+                        effective = true;
+                        break;
+                    }
+                }
+            }
+            if (!effective) {
+                throw new IllegalArgumentException(
+                        "Routing rule " + i + " has no effective fields: " + rule);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
