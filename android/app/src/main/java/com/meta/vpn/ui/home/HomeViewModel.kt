@@ -9,11 +9,14 @@ import com.meta.vpn.MetaVpnService
 import com.meta.vpn.data.ApiException
 import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.ServerList
 import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.tunnel.TunnelException
 import com.meta.vpn.ui.BaseViewModel
+import com.meta.vpn.ui.servers.ServerConnectDelegate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,9 +25,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One-shot toast hand-off from Login → Home (welcome / settings-sync). */
 object HomeToastHandoff {
@@ -82,7 +87,7 @@ data class HomeUiState(
  * should share ONE HomeViewModel instance between the Home and Servers
  * graph entries so a server tap lands here.
  */
-class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
+class HomeViewModel(private val container: AppContainer) : BaseViewModel(), ServerConnectDelegate {
 
     private val repository: MetaRepository get() = container.repository
     private val bridge: TunnelBridge get() = container.tunnelBridge
@@ -161,7 +166,11 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
             // 1. Real tunnel state FIRST (bug-5 rule) — before any
             //    assumption about being disconnected.
             adoptBridgeState(bridge.getStatus(), restored = true)
-            // 2. Server list, then 3. auto-connect (once), 4. house ad slot.
+            // 2. Server list, cache-first (bug-3 fix): the cached list
+            //    renders at once and the refresh runs behind it, so
+            //    3. auto-connect can run against the cache immediately
+            //    (and retries after the refresh lands, once per launch),
+            //    then 4. the house ad slot.
             // The Home banner is owned by the Messages agent's
             // `com.meta.vpn.ui.messages.HomeBanner` (shared MessagesViewModel),
             // not by this ViewModel.
@@ -291,12 +300,14 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
      * select silently (no `سرور … انتخاب شد` toast), measure its ping,
      * and connect — disconnecting first if already connected.
      *
-     * This is the ONE connect path: the Servers screen delegates here.
-     * [onConnectResult] receives the fetched `/connect` blob on success
-     * (so the caller can reuse it for a ping probe with no second
-     * `/connect` call) or null on any failure.
+     * This is the ONE connect path: the Servers screen delegates here
+     * (see [ServerConnectDelegate]). The `/connect` blob it reports
+     * back is reused for this server's ping probe (no second
+     * `/connect` call); the in-flight flag clears on any outcome
+     * (success or failure) so a failed tap never leaves the list
+     * unresponsive.
      */
-    fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)? = null) {
+    override fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?) {
         viewModelScope.launch {
             selectServer(serverId)
             if (_ui.value.connection == HomeConnectionState.CONNECTED) {
@@ -404,36 +415,73 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
 
     // -- Servers --------------------------------------------------------------
 
+    /**
+     * Cache-first server load (bug-3 fix, 2026-12-09): the
+     * last-known-good list renders INSTANTLY from DataStore — the
+     * suggested-server card stops showing «سروری در دسترس نیست» while
+     * the network is still working — and the network refresh runs in
+     * the background, never blocking this call, so auto-connect can
+     * run against the cached list immediately. A failed refresh with
+     * no cache clears the spinner + toasts, exactly like before.
+     */
     private suspend fun loadServers() {
         if (screenshotFrozen) return
-        _ui.update { it.copy(serversLoading = true) }
-        try {
-            val splashSuggested = try {
-                repository.fetchSplash().suggestedServerId?.let(::idString)
-            } catch (_: Exception) {
-                null
-            }
-            val list = repository.fetchServers(splashSuggested)
-            leaves = list.leaves.filter { !it.placeholder }
-            countries = list.countries
-            suggestedId = list.suggestedId
-            val lastId = prefs.lastServerId.firstOrNull()
-            val target = leaves.find { it.id == lastId }
-                ?: leaves.find { it.id == list.suggestedId }
-                ?: leaves.firstOrNull()
-            val selected = target?.let { toSelectedServer(it) }
-            if (!screenshotFrozen) {
-                _ui.update {
-                    it.copy(serversLoading = false, selectedServer = selected)
+        val cached = runCatching { repository.cachedServers().first() }.getOrNull()
+        if (cached != null && cached.leaves.isNotEmpty()) {
+            applyServers(cached)
+            _ui.update { it.copy(serversLoading = false) }
+        } else {
+            _ui.update { it.copy(serversLoading = true) }
+        }
+        viewModelScope.launch {
+            try {
+                val list = repository.refreshServers()
+                if (!screenshotFrozen) applyServers(list)
+                // Splash refinement (best effort, short bound): the
+                // splash id only re-points the suggested server.
+                val splashId = withTimeoutOrNull(REFINE_WAIT_MS) {
+                    runCatching { repository.fetchSplash() }.getOrNull()
+                        ?.suggestedServerId?.let(::idString)
                 }
-                refreshChipText()
-                selected?.let { measurePing(it.id) }
+                if (splashId != null && !screenshotFrozen) {
+                    val refined = repository.withSuggestedServer(
+                        ServerList(countries, leaves, suggestedId),
+                        splashId,
+                    )
+                    if (refined.suggestedId != suggestedId) applyServers(refined)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (cached == null && !screenshotFrozen) {
+                    _ui.update { it.copy(serversLoading = false) }
+                    showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+                }
+            } finally {
+                if (!screenshotFrozen) _ui.update { it.copy(serversLoading = false) }
             }
-        } catch (_: Exception) {
-            if (!screenshotFrozen) {
-                _ui.update { it.copy(serversLoading = false) }
-                showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+            // The refresh may have been the first list this launch:
+            // retry auto-connect against it (once-per-launch guard).
+            if (!screenshotFrozen) maybeAutoConnect()
+        }
+    }
+
+    /** Applies a fetched/cached list: leaves, selection, chip, ping. */
+    private suspend fun applyServers(list: ServerList) {
+        leaves = list.leaves.filter { !it.placeholder }
+        countries = list.countries
+        suggestedId = list.suggestedId
+        val lastId = prefs.lastServerId.firstOrNull()
+        val target = leaves.find { it.id == lastId }
+            ?: leaves.find { it.id == list.suggestedId }
+            ?: leaves.firstOrNull()
+        val selected = target?.let { toSelectedServer(it) }
+        if (!screenshotFrozen) {
+            _ui.update {
+                it.copy(serversLoading = false, selectedServer = selected)
             }
+            refreshChipText()
+            selected?.let { measurePing(it.id) }
         }
     }
 
@@ -459,7 +507,6 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
     private suspend fun maybeAutoConnect() {
         if (screenshotFrozen) return
         if (autoConnectTried) return
-        autoConnectTried = true
         if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
         val toggles = try {
             prefs.getToggles()
@@ -472,11 +519,16 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
             false
         }
         if (!toggles.autoConnect || !wasConnected || leaves.isEmpty()) return
+        // Bug-3 fix: the attempt is only consumed once there is a list
+        // to connect to — with cache-first loading the first call can
+        // run before the refresh lands (empty leaves), and the
+        // post-refresh retry must still get its chance.
+        autoConnectTried = true
         val lastId = prefs.lastServerId.firstOrNull()
         val target = leaves.find { it.id == lastId }
             ?: leaves.find { it.id == suggestedId }
             ?: return
-        connectToServer(target.id)
+        connectToServer(target.id, null)
     }
 
     // -- Ping (SPEC §2.3.3) -----------------------------------------------------
@@ -545,6 +597,12 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel() {
 
     companion object {
         private const val PING_CACHE_MS = 60_000L
+        /**
+         * How long the fresh list waits for the splash refinement
+         * (bug-3 fix): the list is already on screen by then, so a
+         * slow splash must never hold anything up.
+         */
+        private const val REFINE_WAIT_MS = 5_000L
     }
 }
 

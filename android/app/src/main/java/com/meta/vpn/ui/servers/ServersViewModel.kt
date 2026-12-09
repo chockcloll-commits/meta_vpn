@@ -9,11 +9,15 @@ import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.PreferencesStore
 import com.meta.vpn.data.ServerCountry
 import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.ServerList
 import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.ui.BaseViewModel
-import com.meta.vpn.ui.home.HomeViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,6 +27,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Minimal contract the Servers screen needs from Home: the ONE
+ * connect path ([HomeViewModel.connectToServer]). An interface (not
+ * the concrete HomeViewModel) so unit tests can pass a fake delegate
+ * without booting Home's network-driven init.
+ */
+fun interface ServerConnectDelegate {
+    fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?)
+}
 
 /**
  * Servers screen state. One immutable snapshot; ping updates replace
@@ -77,13 +92,18 @@ sealed interface ServersEvent {
 /**
  * Servers ViewModel (SPEC §2.4).
  *
- * Load: GET /servers (+ splash suggested_server_id) and the `servers`
- * ad slot. Selected server = last server when still listed, else the
- * suggested server. First country expanded by default.
+ * Load (bug-3 fix, 2026-12-09): CACHE FIRST, then a parallel
+ * background refresh. The last-known-good list (DataStore) renders
+ * INSTANTLY on open — the user never waits on the wire for a list
+ * they already had — while GET /servers (+ splash + ads, in
+ * parallel, never serialized) refreshes behind a thin progress bar.
+ * The servers fetch is bounded (repository timeout); a failed
+ * refresh keeps the cached list + a toast, and only a failure with
+ * NO cache shows the error state with retry.
  *
  * Connect (row tap / featured «اتصال» / auto-connect card): delegated
- * to the ONE connect path, [HomeViewModel.connectToServer] on the
- * shared Home instance (select silently, go Home, disconnect first
+ * to the ONE connect path, [ServerConnectDelegate.connectToServer] on
+ * the shared Home instance (select silently, go Home, disconnect first
  * when connected, then POST /connect → bridge.connect). The
  * `/connect` blob it reports back is reused for the ping probe — no
  * second /connect call. Ping is measured on select/connect only
@@ -97,7 +117,7 @@ class ServersViewModel(
     private val repository: MetaRepository,
     private val bridge: TunnelBridge,
     private val prefs: PreferencesStore,
-    private val homeViewModel: HomeViewModel,
+    private val homeViewModel: ServerConnectDelegate,
 ) : BaseViewModel() {
 
     private val _state = MutableStateFlow(ServersUiState())
@@ -140,66 +160,100 @@ class ServersViewModel(
 
     // -- loading ------------------------------------------------------------
 
+    /** The in-flight load; a new load (retry / pull-to-refresh) cancels the old one. */
+    private var loadJob: Job? = null
+
     fun retryLoad() = load(initial = true)
 
     /** User-initiated refresh: refresh button + pull-to-refresh. */
     fun refresh() = load(initial = false, userInitiated = true)
 
+    /**
+     * Cache-first load (bug-3 fix, 2026-12-09).
+     *
+     * 1. The last-known-good list renders INSTANTLY from DataStore —
+     *    no network, no spinner — with a refresh indicator while the
+     *    background refresh runs. Only when there is NO cache does
+     *    the screen show the full loading spinner, and that wait is
+     *    bounded by the repository's servers-fetch timeout.
+     * 2. The refresh fetches servers + splash + ads IN PARALLEL
+     *    (never serialized): the fresh list applies the moment the
+     *    servers fetch lands; the splash id only refines the
+     *    suggested server afterwards (short bound, best effort —
+     *    the /servers flag / first-real fallback already picked one),
+     *    and the ad slot likewise. A failed refresh keeps the cached
+     *    list + an honest toast; only a failure with no cache at all
+     *    shows the error state with retry.
+     */
     private fun load(initial: Boolean, userInitiated: Boolean = false) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             if (screenshotFrozen) return@launch
-            if (initial) {
+            val cached = runCatching { repository.cachedServers().first() }.getOrNull()
+            if (cached != null && cached.leaves.isNotEmpty()) {
+                applyList(cached)
+                _state.update { it.copy(isLoading = false, isRefreshing = true, loadError = false) }
+                _state.value.selectedServerId?.let { measurePing(it) }
+            } else if (initial) {
                 _state.update { it.copy(isLoading = true, loadError = false) }
             } else {
                 _state.update { it.copy(isRefreshing = true) }
             }
             try {
-                // Splash suggested_server_id (public endpoint, best
-                // effort — the /servers flag / first-real fallback in
-                // the repository covers a failed splash fetch).
-                val splashId = runCatching {
-                    splashIdString(repository.fetchSplash().suggestedServerId)
-                }.getOrNull()
-                val list = repository.fetchServers(splashId)
-                val ad = runCatching { repository.fetchAds()["servers"] }
-                    .getOrNull()
-                    ?.takeIf { slot ->
-                        slot.enabled == true &&
-                            (!slot.title.isNullOrBlank() || !slot.text.isNullOrBlank() ||
-                                !slot.image.isNullOrBlank() || !slot.link.isNullOrBlank())
+                coroutineScope {
+                    val servers = async { repository.refreshServers() }
+                    val splash = async { runCatching { repository.fetchSplash() }.getOrNull() }
+                    val ads = async { runCatching { repository.fetchAds()["servers"] }.getOrNull() }
+                    val list = servers.await()
+                    if (!screenshotFrozen) {
+                        applyList(list)
+                        _state.update {
+                            it.copy(isLoading = false, isRefreshing = true, loadError = false)
+                        }
                     }
-                val prev = _state.value
-                val knownIds = list.countries.map { it.id }.toSet()
-                var expanded = prev.expandedIds.intersect(knownIds)
-                if (expanded.isEmpty() && list.countries.isNotEmpty()) {
-                    expanded = setOf(list.countries.first().id)
-                }
-                val lastServer = runCatching { prefs.lastServerId.first() }.getOrNull()
-                val selected = when {
-                    prev.selectedServerId != null &&
-                        list.leaves.any { it.id == prev.selectedServerId } -> prev.selectedServerId
-                    lastServer != null &&
-                        list.leaves.any { it.id == lastServer } -> lastServer
-                    else -> list.suggestedId
-                }
-                if (!screenshotFrozen) {
-                    _state.update {
-                        it.copy(
-                            isLoading = false,
-                            isRefreshing = false,
-                            loadError = false,
-                            countries = list.countries,
-                            leaves = list.leaves,
-                            suggestedId = list.suggestedId,
-                            selectedServerId = selected,
-                            expandedIds = expanded,
-                            adSlot = ad,
+                    // Splash refinement (best effort, short bound).
+                    val splashId = withTimeoutOrNull(REFINE_WAIT_MS) {
+                        splash.await()?.suggestedServerId?.let(::splashIdString)
+                    }
+                    if (splashId != null && !screenshotFrozen) {
+                        val current = _state.value
+                        val refined = repository.withSuggestedServer(
+                            ServerList(current.countries, current.leaves, current.suggestedId),
+                            splashId,
                         )
+                        if (refined.suggestedId != current.suggestedId) {
+                            _state.update {
+                                it.copy(
+                                    leaves = refined.leaves,
+                                    suggestedId = refined.suggestedId,
+                                )
+                            }
+                        }
                     }
-                    if (userInitiated) emitToast(MSG_LIST_REFRESHED)
-                    // Measure the selected server's real ping (select path).
-                    selected?.let { measurePing(it) }
+                    // Ad-slot refinement (best effort, short bound).
+                    val ad = withTimeoutOrNull(REFINE_WAIT_MS) { ads.await() }
+                        ?.takeIf { slot ->
+                            slot.enabled == true &&
+                                (!slot.title.isNullOrBlank() || !slot.text.isNullOrBlank() ||
+                                    !slot.image.isNullOrBlank() || !slot.link.isNullOrBlank())
+                        }
+                    if (!screenshotFrozen) {
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                isRefreshing = false,
+                                loadError = false,
+                                adSlot = ad,
+                            )
+                        }
+                        if (userInitiated) emitToast(MSG_LIST_REFRESHED)
+                        // Measure the selected server's real ping (select path).
+                        _state.value.selectedServerId?.let { measurePing(it) }
+                    }
                 }
+            } catch (e: CancellationException) {
+                // A superseding load cancelled this one — never swallow it.
+                throw e
             } catch (_: Exception) {
                 if (!screenshotFrozen) {
                     val hadData = _state.value.leaves.isNotEmpty()
@@ -213,6 +267,37 @@ class ServersViewModel(
                     if (hadData) emitToast(MSG_NETWORK)
                 }
             }
+        }
+    }
+
+    /**
+     * Applies a fetched/cached list to the state. Selected server =
+     * last server when still listed, else the suggested server.
+     * First country expanded by default.
+     */
+    private suspend fun applyList(list: ServerList) {
+        val prev = _state.value
+        val knownIds = list.countries.map { it.id }.toSet()
+        var expanded = prev.expandedIds.intersect(knownIds)
+        if (expanded.isEmpty() && list.countries.isNotEmpty()) {
+            expanded = setOf(list.countries.first().id)
+        }
+        val lastServer = runCatching { prefs.lastServerId.first() }.getOrNull()
+        val selected = when {
+            prev.selectedServerId != null &&
+                list.leaves.any { it.id == prev.selectedServerId } -> prev.selectedServerId
+            lastServer != null &&
+                list.leaves.any { it.id == lastServer } -> lastServer
+            else -> list.suggestedId
+        }
+        _state.update {
+            it.copy(
+                countries = list.countries,
+                leaves = list.leaves,
+                suggestedId = list.suggestedId,
+                selectedServerId = selected,
+                expandedIds = expanded,
+            )
         }
     }
 
@@ -339,12 +424,19 @@ class ServersViewModel(
         const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
         const val MSG_LIST_REFRESHED = "لیست سرورها به‌روز شد"
         private const val PING_CACHE_MS = 60_000L
+        /**
+         * How long the fresh list waits for the splash / ad
+         * refinements (bug-3 fix): the list is already on screen by
+         * then, so a slow splash/ads must never hold the refresh
+         * indicator — 5 s is plenty for a (usually cached) splash.
+         */
+        private const val REFINE_WAIT_MS = 5_000L
     }
 }
 
 class ServersViewModelFactory(
     private val container: AppContainer,
-    private val homeViewModel: HomeViewModel,
+    private val homeViewModel: ServerConnectDelegate,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {

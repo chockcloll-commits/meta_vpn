@@ -46,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -159,6 +160,18 @@ fun ServersScreen(
                         ServersList(state = state, viewModel = viewModel)
                     }
                 }
+            }
+            // Bug-3 fix: the cached list renders instantly while the
+            // background refresh runs — this thin bar says so. (The
+            // pull-to-refresh indicator alone only shows during a
+            // pull gesture, not during the automatic refresh on open.)
+            if (state.isRefreshing) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = 448.dp),
+                )
             }
             if (toast != null) {
                 ServersToast(
