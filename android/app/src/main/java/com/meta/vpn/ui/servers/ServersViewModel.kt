@@ -59,7 +59,7 @@ data class ServersUiState(
     val expandedIds: Set<String> = emptySet(),
     val search: String = "",
     val region: ServerRegion = ServerRegion.ALL,
-    /** Measured ping per server id (ms) — real TCP-connect timing only. */
+    /** Measured ping per server id (ms) — real ICMP echo timing only. */
     val pings: Map<String, Long> = emptyMap(),
     /** True while the tunnel reports connected (bridge status flow). */
     val isConnected: Boolean = false,

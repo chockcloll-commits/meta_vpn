@@ -6,16 +6,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.result.ActivityResultLauncher
 import com.meta.vpn.ConfigTranslator
 import com.meta.vpn.MetaVpnService
-import java.net.InetSocketAddress
-import java.net.Socket
-import javax.net.SocketFactory
+import java.net.NetworkInterface
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,9 +40,9 @@ import org.json.JSONObject
  * Semantics mirror the plugin contract 1:1 (see MetaVpnPlugin.java
  * header — connect resolves when the first TrafficAvailable status
  * arrives, 30 s timeout; disconnect resolves when down, 5 s timeout
- * then resolves anyway; ping measures a real TCP connect on the
- * UNDERLYING network, never through the TUN; a failed probe is
- * reported as no ping, never a made-up number).
+ * then resolves anyway; ping is a real ICMP echo request (system
+ * ping binary) on the UNDERLYING network, never through the TUN; a
+ * failed probe is reported as no ping, never a made-up number).
  *
  * The encrypted `config` blob is passed through untouched — decryption
  * + protocol translation happen in native code so the AES key never
@@ -338,11 +337,20 @@ open class TunnelBridge(context: Context) {
     data class PingResult(val ms: Long, val host: String, val port: Int)
 
     /**
-     * Real latency to the selected server: the encrypted /connect blob
-     * is decrypted natively, the proxy endpoint is extracted, and a TCP
-     * connect is timed on the UNDERLYING network. Throws
+     * Real ICMP echo latency to the selected server (item 4,
+     * 2026-12-10): the encrypted /connect blob is decrypted natively,
+     * the proxy endpoint is extracted, and the system ping binary
+     * sends one ICMP echo request — no TCP fallback, ever. Throws
      * TunnelException("ping_no_endpoint") / ("ping_failed") — a failed
      * probe is reported as no ping, never a made-up number.
+     *
+     * The probe stays on the UNDERLYING network, never through the
+     * TUN (a probe routed into the tunnel would dial the proxy
+     * through itself): while the VPN is up it is bound with
+     * `ping -I <iface>` to the underlying non-tun interface, and if
+     * no such interface can be determined it reports NO ping rather
+     * than a tunnel-routed result. While the VPN is down the default
+     * route IS the underlying network, so plain ping is fine.
      */
     suspend open fun ping(config: String): PingResult = withContext(Dispatchers.IO) {
         if (config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
@@ -352,7 +360,18 @@ open class TunnelBridge(context: Context) {
                 ?: throw TunnelException("ping_no_endpoint", "Could not determine the server address")
             val host = endpoint[0]
             val port = endpoint[1].toInt()
-            val ms = tcpPing(host, port)
+            val vpnUp = MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTED ||
+                MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTING
+            val iface = if (vpnUp) {
+                pickUnderlyingInterface(enumerateInterfaces())
+                    ?: throw TunnelException(
+                        "ping_failed",
+                        "No underlying network interface while the VPN is up",
+                    )
+            } else {
+                null
+            }
+            val ms = icmpPing(host, iface)
             PingResult(ms, host, port)
         } catch (e: TunnelException) {
             throw e
@@ -362,39 +381,48 @@ open class TunnelBridge(context: Context) {
     }
 
     /**
-     * TCP connect time to host:port on the UNDERLYING network — never
-     * through the TUN (a probe routed into the tunnel would dial the
-     * proxy through itself). Prefers a non-VPN transport (Wi-Fi /
-     * cellular / Ethernet); falls back to a plain socket when no
-     * underlying network is visible (e.g. while disconnected).
+     * One ICMP echo request via the system ping binary (argument
+     * array — NO shell: the host comes from a decrypted server
+     * config and is never concatenated into a shell string). The
+     * binary missing, ICMP blocked, or no `time=` in the output all
+     * mean NO ping — never a TCP fallback.
      */
-    private fun tcpPing(host: String, port: Int): Long {
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        var factory: SocketFactory? = null
-        if (cm != null) {
-            for (network in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(network) ?: continue
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                ) {
-                    factory = network.socketFactory
-                    break
-                }
-            }
+    private fun icmpPing(host: String, iface: String?): Long {
+        val output = try {
+            runPingCommand(buildPingCommand(host, iface))
+        } catch (e: TunnelException) {
+            throw e
+        } catch (_: Exception) {
+            throw TunnelException("ping_failed", "Ping failed")
         }
-        val socket = factory?.createSocket() ?: Socket()
-        val start = System.nanoTime()
+        return parsePingOutput(output)
+            ?: throw TunnelException("ping_failed", "Ping failed")
+    }
+
+    /** Runs the ping binary and returns its combined output. */
+    private fun runPingCommand(cmd: List<String>): String {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
         try {
-            socket.connect(InetSocketAddress(host, port), PING_TIMEOUT_MS)
+            if (!proc.waitFor(PING_TIMEOUT_MS + 2_000L, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                throw TunnelException("ping_failed", "Ping timed out")
+            }
+            return proc.inputStream.bufferedReader().readText()
         } finally {
             try {
-                socket.close()
+                proc.inputStream.close()
             } catch (_: Exception) {
             }
         }
-        return maxOf(1, (System.nanoTime() - start) / 1_000_000L)
+    }
+
+    /** All interfaces as plain data (see [NetIf]). */
+    private fun enumerateInterfaces(): List<NetIf> = try {
+        Collections.list(NetworkInterface.getNetworkInterfaces()).map {
+            NetIf(it.name, it.isUp, it.isLoopback)
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 
     companion object {
@@ -405,8 +433,49 @@ open class TunnelBridge(context: Context) {
         // leave the pre-start state before treating "no change" as the
         // same-config early return (already on this server).
         private const val STATE_CHANGE_GRACE_MS = 2_000L
-        private const val PING_TIMEOUT_MS = 3_000
     }
+}
+
+/**
+ * One network interface, as seen for ping binding. Plain data instead
+ * of `NetworkInterface`, so the pick is unit-testable without Android.
+ */
+internal data class NetIf(val name: String, val isUp: Boolean, val isLoopback: Boolean)
+
+/** Ping timeout (ms); the binary's `-W` takes whole seconds. */
+internal const val PING_TIMEOUT_MS = 3_000
+
+/**
+ * Real ICMP echo latency, item 4 (2026-12-10). Pure helpers —
+ * unit-tested on the host JVM (PingTest); only the process run itself
+ * is Android-dependent.
+ */
+
+/** Parses `time=X ms` from ping output; null when there is no echo reply. */
+internal fun parsePingOutput(output: String): Long? {
+    val match = Regex("""time=([0-9]+(?:\.[0-9]+)?)\s*ms""").find(output) ?: return null
+    val ms = match.groupValues[1].toDoubleOrNull() ?: return null
+    return maxOf(1, ms.roundToLong())
+}
+
+/**
+ * The underlying non-tun interface to bind the probe to: the first
+ * interface that is up, not loopback, and not a `tun*` device. Null
+ * when none can be determined — the caller reports NO ping then,
+ * rather than a tunnel-routed result.
+ */
+internal fun pickUnderlyingInterface(ifs: List<NetIf>): String? =
+    ifs.firstOrNull { it.isUp && !it.isLoopback && !it.name.startsWith("tun") }?.name
+
+/** Argument array for the system ping binary — NO shell. */
+internal fun buildPingCommand(host: String, iface: String?): List<String> {
+    val cmd = mutableListOf("ping", "-c", "1", "-W", (PING_TIMEOUT_MS / 1000).toString())
+    if (iface != null) {
+        cmd += "-I"
+        cmd += iface
+    }
+    cmd += host
+    return cmd
 }
 
 /** Tunnel failure, with the same `code` vocabulary the web UI keyed its toasts on. */
