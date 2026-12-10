@@ -2,6 +2,7 @@ package com.meta.vpn
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -13,8 +14,10 @@ import com.meta.vpn.ui.AppViewModel
 import com.meta.vpn.ui.MetaNavHost
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.theme.AccentKey
+import com.meta.vpn.ui.theme.BrandMint
 import com.meta.vpn.ui.theme.MetaTheme
 import com.meta.vpn.ui.theme.ThemeMode
+import com.meta.vpn.ui.theme.metaColorScheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,6 +105,130 @@ class SplashHoldThemeTest {
             val ta = context.theme.obtainStyledAttributes(style, attrs)
             assertFalse("windowActionBar must be false for style $style", ta.getBoolean(0, true))
             assertTrue("windowNoTitle must be true for style $style", ta.getBoolean(1, false))
+            ta.recycle()
+        }
+    }
+
+    // -- Bug 2 round 2: OS splash == branded splash first frame ------------
+    // 2026-12-10: Arshia's phone (POCO X3 NFC, MIUI, dark mode) showed a
+    // flat dark-green screen (#007348) + the big launcher icon as a mint
+    // tile — nothing like the branded splash. The launch theme pointed
+    // the icon at @mipmap/ic_launcher (tile + M) and set only the
+    // library splash attrs, with no values-night twin. These tests pin
+    // the theme to the branded first frame: background = the Compose
+    // splash gradient's top stop, icon = the M alone, icon background =
+    // the same mint — in both attr forms (library + android:) and in
+    // night mode. Robolectric cannot render the true OS splash, so
+    // identity of the resolved values IS the proof: both sides read
+    // one shared constant (@color/splash_background == BrandMint) and
+    // one shared drawable (R.drawable.splash_icon, the MLogo geometry).
+
+    @Test
+    fun launchSplash_matchesBrandedFirstFrame() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // One constant, both sides: the @color resource must carry the
+        // same value as the Kotlin constant the branded splash paints.
+        assertEquals(
+            "R.color.splash_background must equal BrandMint — the launch " +
+                "theme and the Compose splash gradient share this value",
+            BrandMint.toArgb(),
+            context.getColor(R.color.splash_background),
+        )
+        // The branded splash gradient starts at primaryContainer, in
+        // BOTH themes (the splash is mint in light and dark alike).
+        assertEquals(
+            "branded splash gradient top (light) must be BrandMint",
+            BrandMint.toArgb(),
+            metaColorScheme(AccentKey.MINT, "#2dbe8c", dark = false)
+                .primaryContainer.toArgb(),
+        )
+        assertEquals(
+            "branded splash gradient top (dark) must be BrandMint",
+            BrandMint.toArgb(),
+            metaColorScheme(AccentKey.MINT, "#2dbe8c", dark = true)
+                .primaryContainer.toArgb(),
+        )
+        // The launch theme, library attrs (what core-splashscreen reads):
+        val libAttrs = intArrayOf(
+            androidx.core.splashscreen.R.attr.windowSplashScreenBackground,
+            androidx.core.splashscreen.R.attr.windowSplashScreenAnimatedIcon,
+            androidx.core.splashscreen.R.attr.windowSplashScreenIconBackgroundColor,
+        )
+        context.theme.obtainStyledAttributes(
+            R.style.AppTheme_NoActionBarLaunch, libAttrs,
+        ).let { ta ->
+            assertEquals(
+                "windowSplashScreenBackground must read @color/splash_background",
+                R.color.splash_background, ta.getResourceId(0, 0),
+            )
+            assertEquals(
+                "windowSplashScreenAnimatedIcon must be the M-alone drawable, " +
+                    "not @mipmap/ic_launcher (the launcher icon carries a tile)",
+                R.drawable.splash_icon, ta.getResourceId(1, 0),
+            )
+            assertEquals(
+                "windowSplashScreenIconBackgroundColor must read " +
+                    "@color/splash_background",
+                R.color.splash_background, ta.getResourceId(2, 0),
+            )
+            ta.recycle()
+        }
+        // The platform attrs (what AOSP 31+ and MIUI read directly —
+        // the library's values-v31 bridge is not something to rely on
+        // for every renderer; the app sets them explicitly so no
+        // resolver path can ever see an unset/default value):
+        val platformAttrs = intArrayOf(
+            android.R.attr.windowSplashScreenBackground,
+            android.R.attr.windowSplashScreenAnimatedIcon,
+            android.R.attr.windowSplashScreenIconBackgroundColor,
+        )
+        context.theme.obtainStyledAttributes(
+            R.style.AppTheme_NoActionBarLaunch, platformAttrs,
+        ).let { ta ->
+            assertEquals(
+                "android:windowSplashScreenBackground must read " +
+                    "@color/splash_background",
+                R.color.splash_background, ta.getResourceId(0, 0),
+            )
+            assertEquals(
+                "android:windowSplashScreenAnimatedIcon must be the " +
+                    "M-alone drawable",
+                R.drawable.splash_icon, ta.getResourceId(1, 0),
+            )
+            assertEquals(
+                "android:windowSplashScreenIconBackgroundColor must read " +
+                    "@color/splash_background",
+                R.color.splash_background, ta.getResourceId(2, 0),
+            )
+            ta.recycle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "night")
+    fun launchSplash_night_matchesDay() {
+        // The night twin (values-night/styles.xml) must carry IDENTICAL
+        // splash values: without it a night-mode lookup falls back to a
+        // default — on MIUI that is its forced-dark derivation (or plain
+        // black, cf. bootsplash #390).
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val attrs = intArrayOf(
+            androidx.core.splashscreen.R.attr.windowSplashScreenBackground,
+            androidx.core.splashscreen.R.attr.windowSplashScreenAnimatedIcon,
+            androidx.core.splashscreen.R.attr.windowSplashScreenIconBackgroundColor,
+            android.R.attr.windowSplashScreenBackground,
+            android.R.attr.windowSplashScreenAnimatedIcon,
+            android.R.attr.windowSplashScreenIconBackgroundColor,
+        )
+        context.theme.obtainStyledAttributes(
+            R.style.AppTheme_NoActionBarLaunch, attrs,
+        ).let { ta ->
+            assertEquals(R.color.splash_background, ta.getResourceId(0, 0))
+            assertEquals(R.drawable.splash_icon, ta.getResourceId(1, 0))
+            assertEquals(R.color.splash_background, ta.getResourceId(2, 0))
+            assertEquals(R.color.splash_background, ta.getResourceId(3, 0))
+            assertEquals(R.drawable.splash_icon, ta.getResourceId(4, 0))
+            assertEquals(R.color.splash_background, ta.getResourceId(5, 0))
             ta.recycle()
         }
     }

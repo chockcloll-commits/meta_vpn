@@ -76,11 +76,46 @@
         <item name="windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="windowSplashScreenBackground">#2dbe8c</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="windowSplashScreenIconBackgroundColor">#2dbe8c</item>
-        <item name="android:statusBarColor">#2dbe8c</item>
-        <item name="android:navigationBarColor">#2dbe8c</item>
-        <item name="android:windowBackground">#2dbe8c</item>
+        <!-- BUG 2 ROUND 2 (2026-12-10): the OS splash must BE the branded
+             splash's first frame, not merely near it. What Arshia's phone
+             showed (POCO X3 NFC, MIUI, dark mode, 02:09): a flat dark-green
+             screen (#007348) + the big launcher icon as a mint squircle
+             tile — no title, no dots, nothing like the branded splash.
+             Root cause (see hidden_files/fix-system-splash-LOG.md):
+             (a) the icon was @mipmap/ic_launcher — the whole launcher
+             icon, tile and all — while the branded splash draws the bare
+             M (MLogo, no tile); (b) only the LIBRARY attrs were set
+             (windowSplashScreenBackground etc.) — the android:-prefixed
+             platform attrs were never set, so any renderer that reads
+             the theme's android: attrs directly (MIUI does) never saw
+             our values; (c) there was no values-night variant, so a
+             night-mode lookup could fall back to a default/dark colour
+             (cf. bootsplash #390: MIUI + night mode -> black background).
+             The background and the icon background both read
+             @color/splash_background — the same value the Compose splash
+             gradient starts at (BrandMint in Theme.kt) — and the icon is
+             now @drawable/splash_icon, the M alone at exactly the branded
+             M's size. The icon background stays mint on purpose: on AOSP
+             it is a mint circle on a mint background, i.e. invisible;
+             on MIUI it keeps the icon tile mint, which is also what
+             MIUI's forced-dark background is derived from — dropping it
+             risks MIUI falling back to black (bootsplash #390).
+             HONEST LIMIT: on MIUI/HyperOS in dark mode the system
+             FORCES the splash background dark (a dark Monet derivation
+             of the mint, #007348 here) and no app-side API can stop it
+             — only Xposed modules can. So on that phone the OS splash
+             background will still be dark green, not mint; what this
+             fix removes is every OTHER difference (tile, icon, all
+             theme values), and the OS splash is visible only until the
+             first Compose frame. -->
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/splash_background</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_background</item>
+        <item name="android:statusBarColor">@color/splash_background</item>
+        <item name="android:navigationBarColor">@color/splash_background</item>
+        <item name="android:windowBackground">@color/splash_background</item>
     </style>
 </resources>

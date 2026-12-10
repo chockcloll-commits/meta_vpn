@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- BUG 2 round 2 (2026-12-10): single source of truth for the branded
+         splash's first-frame background. The Compose splash gradient starts
+         at primaryContainer, which is BrandMint in Theme.kt (both the light
+         and the dark mint scheme); the launch theme reads the same value
+         here. SplashHoldThemeTest pins the two together, so neither side
+         can drift apart again. -->
+    <color name="splash_background">#2DBE8C</color>
+</resources>

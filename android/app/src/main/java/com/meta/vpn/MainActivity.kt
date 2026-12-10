@@ -34,21 +34,21 @@ import kotlinx.coroutines.launch
  * the plugin's Capacitor bridge is gone with BridgeActivity, and the
  * system bars are painted by MetaTheme instead.
  *
- * Splash: the launch theme (AppTheme.NoActionBarLaunch, mint) shows
- * until the first Compose frame is drawn, then the NavHost splash
- * route takes over while any remaining work runs (BUG 2 fix,
- * 2026-12-09: the system splash used to be held until startupDone,
- * so the user only ever saw the flat system splash — mint + launcher
- * M — and the branded Compose splash never visibly painted. The
- * branded splash paints underneath from the first frame and its
- * gradient top (#2DBE8C) matches the system splash background, so
- * the handoff is seamless). The branded splash route then holds for
- * its minimum visible beat AND startupDone, with a 5 s failsafe cap
- * so a hung startup can never pin any splash. There is no fixed
- * splash time on the work itself: the old build held the system
- * splash a fixed ~2 s on top of a ~1.2 s in-app floor and serial
- * network calls, i.e. ~4–6 s of splash before the app was
- * interactive (perf, 2026-12-09).
+ * Splash: the launch theme (AppTheme.NoActionBarLaunch) is aligned to
+ * the branded splash's first frame (background = the gradient top,
+ * BrandMint; icon = the bare M, @drawable/splash_icon — see
+ * hidden_files/fix-system-splash-LOG.md) and is released on the first
+ * Compose frame, when the NavHost splash route takes over while any
+ * remaining work runs. The alignment is exact wherever the OS honours
+ * the theme; on MIUI/HyperOS in dark mode the system forces its own
+ * dark splash background and no app-side value can stop it, so there
+ * the handoff is close but not seamless — do NOT claim otherwise.
+ * The branded splash route then holds for its minimum visible beat
+ * AND startupDone, with a 5 s failsafe cap so a hung startup can never
+ * pin any splash. There is no fixed splash time on the work itself:
+ * the old build held the system splash a fixed ~2 s on top of a
+ * ~1.2 s in-app floor and serial network calls, i.e. ~4–6 s of splash
+ * before the app was interactive (perf, 2026-12-09).
  */
 class MainActivity : ComponentActivity() {
 
@@ -92,13 +92,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             // BUG 2: release the system splash on the first Compose
             // frame, not on startupDone. The branded splash route
-            // paints underneath from that frame (its gradient top
-            // #2DBE8C == the system splash background, and the M sits
-            // centred in both), so the handoff is a seamless reveal
-            // of the branded splash instead of the flat system splash
-            // sitting on screen for the whole startup. The
-            // startupDone / 5 s paths below stay as backups: if this
-            // SideEffect somehow never ran, they still release it.
+            // paints underneath from that frame (its gradient top is
+            // BrandMint, the same value the launch theme sets as the
+            // system splash background, and the M is the same bare
+            // mark in both), so the handoff is a reveal of the branded
+            // splash instead of the flat system splash sitting on
+            // screen for the whole startup. (MIUI dark-mode caveat:
+            // there the system forces its own dark background — see
+            // fix-system-splash-LOG.md — so the reveal is close, not
+            // seamless, on that phone.) The startupDone / 5 s paths
+            // below stay as backups: if this SideEffect somehow never
+            // ran, they still release it.
             SideEffect { keepSplash = false }
 
             val themeMode by appViewModel.themeMode.collectAsState()

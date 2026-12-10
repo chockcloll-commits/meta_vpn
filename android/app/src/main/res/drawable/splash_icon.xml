@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BUG 2 round 2 (2026-12-10): the M mark ALONE — the same mark the
+     branded Compose splash draws (MLogo, 48x48 viewBox: polyline
+     M11 39V13L24 27L37 13V39, stroke 6.5, dot at (24, 28.5) r=2.6).
+     The launch theme used to point at @mipmap/ic_launcher, i.e. the
+     full launcher icon: a mint squircle tile + white M. The branded
+     splash has NO tile — the M floats bare on the gradient — so the OS
+     splash showed a big tile the branded splash never has.
+
+     Geometry: the 48-box is centred in a 144 viewport (offset +48), so
+     the M spans 26/144 of the drawable. The system scales the icon to
+     a 288dp box (240dp with an icon background), so the M renders
+     52dp wide with a 13dp stroke — exactly the branded M's size
+     (96dp MLogo box: M 52dp wide, 13dp stroke, 5.2dp dot). Solid
+     white: the branded M's gradient (white -> 55% alpha) is a subtle
+     fade a flat icon cannot carry, and a solid mark survives every
+     renderer's vector support. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="144dp"
+    android:height="144dp"
+    android:viewportWidth="144"
+    android:viewportHeight="144">
+    <path
+        android:pathData="M59,87 L59,61 L72,75 L85,61 L85,87"
+        android:strokeWidth="6.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M69.4,76.5 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0"
+        android:fillColor="#FFFFFF" />
+</vector>
