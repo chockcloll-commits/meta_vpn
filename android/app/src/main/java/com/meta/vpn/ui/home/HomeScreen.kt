@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +34,6 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -65,12 +63,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
 import com.meta.vpn.ui.messages.HomeBanner
@@ -78,8 +76,10 @@ import com.meta.vpn.ui.messages.MessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
 import com.meta.vpn.ui.theme.mix
 import com.meta.vpn.ui.theme.relativeLuminance
+import com.meta.vpn.ui.tour.TourAnchor
 import com.meta.vpn.ui.tour.tourAnchor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Home graph extension for the coordinator's NavHost — the NavHost /
@@ -97,6 +97,8 @@ fun NavGraphBuilder.homeGraph(
     onNavigateToSettings: () -> Unit,
     homeViewModel: HomeViewModel? = null,
     messagesViewModel: MessagesViewModel? = null,
+    /** App-level session profile (carries `expiry_date` for the banner). */
+    profile: StateFlow<AuthUser?>? = null,
 ) {
     composable(Routes.HOME) {
         HomeScreen(
@@ -106,6 +108,7 @@ fun NavGraphBuilder.homeGraph(
             onNavigateToSettings = onNavigateToSettings,
             homeViewModel = homeViewModel,
             messagesViewModel = messagesViewModel,
+            profile = profile,
         )
     }
 }
@@ -118,6 +121,8 @@ fun HomeScreen(
     onNavigateToSettings: () -> Unit,
     homeViewModel: HomeViewModel? = null,
     messagesViewModel: MessagesViewModel? = null,
+    /** App-level session profile (carries `expiry_date` for the banner). */
+    profile: StateFlow<AuthUser?>? = null,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: HomeViewModel = homeViewModel
@@ -182,6 +187,22 @@ fun HomeScreen(
                     }
                 }
 
+                // 1b. Subscription-expiry banner: ONLY when the session
+                // profile carries an expiry_date within 3 days (real
+                // days remaining, Persian digits). No expiry / far off
+                // → nothing renders here at all. Tap shows the
+                // reseller note as a toast — Meta never sells
+                // directly, so there is no payment / top-up action.
+                val profileValue = profile?.collectAsState()?.value
+                val daysRemaining = profileValue?.expiryDate?.let(::daysUntilExpiry)
+                if (shouldShowExpiryBanner(daysRemaining)) {
+                    ExpiryBanner(
+                        daysRemaining = daysRemaining!!,
+                        onClick = { toast = MSG_RESELLER_RENEW },
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
+
                 // 2. Status pill: dot + text + • + timer. The timer is
                 // collected INSIDE StatusPill (its own StateFlow) so the
                 // 1 s tick recomposes the pill only, never this screen.
@@ -228,7 +249,7 @@ fun HomeScreen(
                     selectedServer = ui.selectedServer,
                     serversLoading = ui.serversLoading,
                     serversLoadError = ui.serversLoadError,
-                    chipText = viewModel.chipText,
+                    stats = viewModel.stats,
                     onCardClick = onNavigateToServers,
                     onRetryServers = { viewModel.retryServers() },
                 )
@@ -306,7 +327,8 @@ private fun homeCopy(connection: HomeConnectionState): HomeCopy = when (connecti
     HomeConnectionState.CONNECTED -> HomeCopy(
         pillText = "متصل",
         title = "متصل",
-        subtitle = "تونل امن و رمزنگاری‌شده فعال است",
+        // No subtitle under «متصل» (removed 2026-12-10, Arshia).
+        subtitle = "",
         buttonLabel = "متصل",
     )
 }
@@ -544,10 +566,9 @@ private fun PowerButton(
     }
 
     Box(
-        // Tour step 0 target (SPEC §2.11): the overlay's highlight
-        // ring is drawn around these bounds. No screen reported an
-        // anchor before this fix, so the ring could never appear.
-        modifier = Modifier.size(288.dp).tourAnchor(0),
+        // Tour target (SPEC §2.11): the overlay's highlight ring is
+        // drawn around these bounds — the LAST tour step (power).
+        modifier = Modifier.size(288.dp).tourAnchor(TourAnchor.POWER),
         contentAlignment = Alignment.Center,
     ) {
         // 3 concentric rings (192/240/288dp), centred exactly on the
@@ -728,20 +749,40 @@ private fun SelectedServerSection(
     selectedServer: SelectedServer?,
     serversLoading: Boolean,
     serversLoadError: Boolean,
-    chipText: kotlinx.coroutines.flow.StateFlow<String?>,
+    stats: kotlinx.coroutines.flow.StateFlow<HomeStats>,
     onCardClick: () -> Unit,
     onRetryServers: () -> Unit,
 ) {
     // Collected here (not in HomeScreen) so the 1 s bridge tick
-    // recomposes this section's chip only.
-    val chip by chipText.collectAsState()
+    // recomposes this section's values only.
+    val statsValue by stats.collectAsState()
     Column(modifier = Modifier.fillMaxWidth()) {
+        // 1. Two large stat cards: download / upload, big readable
+        // numbers. Live speed only while connected — otherwise «—»,
+        // never a fake number.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            StatCard(
+                label = "دانلود ↓",
+                value = statsValue.download ?: "—",
+                modifier = Modifier.weight(1f),
+            )
+            StatCard(
+                label = "آپلود ↑",
+                value = statsValue.upload ?: "—",
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        // 2. «سرور انتخابی» label (+ suggested / your-pick tag).
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "موقعیت سرور انتخابی",
+                text = "سرور انتخابی",
                 // www: 12sp medium.
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                 color = MaterialTheme.colorScheme.onSurface,
@@ -761,6 +802,12 @@ private fun SelectedServerSection(
             }
         }
         Spacer(Modifier.height(8.dp))
+        // 3. Server card: flag tile + FULL name + ping chip + chevron.
+        // The name wraps onto as many lines as it needs — it is never
+        // truncated or squeezed (the old single-row layout clipped it
+        // to «انگلیس – ان...» at 360dp). No subtitle line: the
+        // «تونل مستقیم ابری» line was identical for every server
+        // (removed 2026-12-10, Arshia).
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -815,72 +862,58 @@ private fun SelectedServerSection(
                 }
                 return@Card
             }
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Flag tile (44dp, www: gradient tile).
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.surfaceContainer,
-                                    MaterialTheme.colorScheme.surfaceContainerHighest,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Flag tile (44dp, www: gradient tile).
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.surfaceContainer,
+                                        MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    ),
                                 ),
+                                RoundedCornerShape(10.dp),
                             ),
-                            RoundedCornerShape(10.dp),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = selectedServer?.flag ?: "—",
-                        fontSize = 22.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                // Name/subtitle column: min-width 0, ellipsis — the chip
-                // must never push the name out (bug-4 rule).
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(start = 12.dp, end = 8.dp),
-                ) {
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = selectedServer?.flag ?: "—",
+                            fontSize = 22.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                     Text(
                         text = selectedServer?.displayName ?: "سروری در دسترس نیست",
                         style = MaterialTheme.typography.titleMedium,
                         fontSize = 15.sp,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 12.dp, end = 8.dp),
                     )
-                    Text(
-                        text = if (selectedServer == null) {
-                            "هنوز سروری از سمت متا اضافه نشده است"
-                        } else {
-                            "تونل مستقیم ابری"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Icon(
+                        imageVector = Icons.Filled.ChevronLeft,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-                // Speed/ping chip (shrink-0, max ~45% of the card width).
-                // Shown ONLY: live speed while connected, measured ping
-                // while disconnected — never a fake number. www style:
-                // primary-tinted bg + border, speed icon, 12sp semibold
-                // primary text.
-                // `chip` is a delegated property (collectAsState) so it
-                // cannot be smart-cast after the null check — capture it
-                // in a local val first (perf merge 3e56d26 broke this).
-                val chipValue = chip
-                if (chipValue != null) {
-                    val isSpeed = chipValue.contains("B/s")
+                // Ping chip: the measured ping only — shown whenever a
+                // measurement exists (connected or not), hidden when
+                // nothing was ever measured. Never a fake number.
+                val pingValue = statsValue.ping
+                if (pingValue != null) {
+                    Spacer(Modifier.height(10.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(8.dp),
@@ -888,41 +921,101 @@ private fun SelectedServerSection(
                             1.dp,
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
                         ),
-                        modifier = Modifier.widthIn(max = 160.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        Text(
+                            text = pingValue,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            if (isSpeed) {
-                                Icon(
-                                    imageVector = Icons.Filled.Speed,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Spacer(Modifier.size(6.dp))
-                            }
-                            Text(
-                                text = chipValue,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        )
                     }
                 }
-                Icon(
-                    imageVector = Icons.Filled.ChevronLeft,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
             }
+        }
+    }
+}
+
+/** One large stat card (download / upload): label + big value. */
+@Composable
+private fun StatCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * Subscription-expiry banner (2026-12-10): a pretty accent-themed
+ * strip shown ONLY when the subscription expires within 3 days.
+ * Tap shows the reseller note — Meta never sells directly, so there
+ * is no payment / top-up action.
+ */
+@Composable
+private fun ExpiryBanner(
+    daysRemaining: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("expiryBanner"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = expiryBannerText(daysRemaining),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 8.dp),
+            )
         }
     }
 }
@@ -987,6 +1080,8 @@ private fun animationsEnabled(): Boolean {
         ) != 0f
     }
 }
+
+private const val MSG_RESELLER_RENEW = "برای تمدید اشتراک با فروشندهٔ خود تماس بگیرید"
 
 private fun openUrl(context: Context, url: String) {
     try {

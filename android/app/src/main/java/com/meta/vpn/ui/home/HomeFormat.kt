@@ -51,6 +51,42 @@ fun formatSpeedPair(downBytesPerSec: Long, upBytesPerSec: Long): String =
 /** Measured ping while disconnected: `{ms}ms`, Persian digits. */
 fun formatPing(ms: Long): String = "${toFa(ms)}ms"
 
+/** Ping chip text on the Home server card: `پینگ ۴۲ms`. */
+fun formatPingChip(ms: Long): String = "پینگ ${formatPing(ms)}"
+
+/**
+ * Days from [today] until the subscription [expiryDate] (panel
+ * `expiry_date`, usually `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`; a
+ * full ISO instant is also accepted). Null when there is no expiry
+ * date or it cannot be parsed — the banner stays hidden then, never
+ * a fake number. Negative = already expired.
+ */
+fun daysUntilExpiry(expiryDate: String?, today: java.time.LocalDate = java.time.LocalDate.now()): Int? {
+    val raw = expiryDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val expiry: java.time.LocalDate = try {
+        java.time.LocalDate.parse(raw.take(10))
+    } catch (_: Exception) {
+        try {
+            java.time.Instant.parse(raw).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        } catch (_: Exception) {
+            return null
+        }
+    }
+    return (expiry.toEpochDay() - today.toEpochDay()).toInt()
+}
+
+/** The expiry banner shows only when expiry is within 3 days (expired included). */
+fun shouldShowExpiryBanner(daysRemaining: Int?): Boolean =
+    daysRemaining != null && daysRemaining <= 3
+
+/** Banner text for a real remaining-days value (Persian digits). */
+fun expiryBannerText(daysRemaining: Int): String = when {
+    daysRemaining < 0 -> "اشتراکت تموم شده"
+    daysRemaining == 0 -> "اشتراکت امروز تموم می‌شه"
+    daysRemaining == 1 -> "اشتراکت فردا تموم می‌شه"
+    else -> "اشتراکت ${toFa(daysRemaining.toLong())} روز دیگه تموم می‌شه"
+}
+
 /**
  * Ripple-ring animation math (Home power button, perf 2026-12-09).
  * One global progress float (0..1 over a 2400 ms cycle) drives all
