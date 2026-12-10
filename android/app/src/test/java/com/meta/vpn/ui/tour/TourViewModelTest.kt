@@ -45,26 +45,58 @@ class TourViewModelTest {
         assertEquals(0, vm.state.value.stepIndex)
         assertTrue(vm.state.value.owed)
         assertTrue(vm.state.value.active)
-        assertEquals("برای اتصال، دکمه‌ی پاور را بزنید", vm.state.value.currentStep?.text)
+        // Step 1 is the THEME step now (tour reordered 2026-12-10:
+        // themes first, power last) — and its anchor is the theme
+        // control, not the step index.
+        assertEquals("تم و رنگ اکسنت را از اینجا عوض کنید", vm.state.value.currentStep?.text)
+        assertEquals("settings", vm.state.value.currentStep?.route)
+        assertEquals(TourAnchor.THEME, vm.state.value.currentStep?.anchor)
     }
 
     @Test
-    fun `next walks the three steps then finishes`() = runTest {
+    fun `next walks the four steps in order then finishes`() = runTest {
         val store = FakeTourStore()
         val vm = TourViewModel(store)
         vm.startTour()
+        // 0: themes first (Settings, theme anchor).
+        assertEquals(0, vm.state.value.stepIndex)
+        assertEquals("settings", vm.state.value.currentStep?.route)
+        assertEquals(TourAnchor.THEME, vm.state.value.currentStep?.anchor)
         vm.next()
+        // 1: servers (first pinned row anchor).
         assertEquals(1, vm.state.value.stepIndex)
         assertEquals("servers", vm.state.value.currentStep?.route)
+        assertEquals(TourAnchor.SERVERS_ROW, vm.state.value.currentStep?.anchor)
         vm.next()
+        // 2: the two new header buttons (same screen, new anchor).
         assertEquals(2, vm.state.value.stepIndex)
-        assertEquals("settings", vm.state.value.currentStep?.route)
+        assertEquals("servers", vm.state.value.currentStep?.route)
+        assertEquals(TourAnchor.HEADER_BUTTONS, vm.state.value.currentStep?.anchor)
+        vm.next()
+        // 3: connect button LAST (Home, power anchor).
+        assertEquals(3, vm.state.value.stepIndex)
+        assertEquals("home", vm.state.value.currentStep?.route)
+        assertEquals(TourAnchor.POWER, vm.state.value.currentStep?.anchor)
         assertTrue(vm.state.value.isLastStep)
         vm.next()
         assertEquals(-1, vm.state.value.stepIndex)
         assertFalse(vm.state.value.owed)
         assertEquals(listOf(true), store.setDoneCalls)
         assertTrue(vm.state.value.done)
+    }
+
+    @Test
+    fun `tour has four steps with decoupled anchors`() {
+        assertEquals(4, TOUR_STEPS.size)
+        // Step index != anchor index: the order changed, the targets did not.
+        assertEquals(
+            listOf(TourAnchor.THEME, TourAnchor.SERVERS_ROW, TourAnchor.HEADER_BUTTONS, TourAnchor.POWER),
+            TOUR_STEPS.map { it.anchor },
+        )
+        assertEquals(
+            listOf("settings", "servers", "servers", "home"),
+            TOUR_STEPS.map { it.route },
+        )
     }
 
     @Test

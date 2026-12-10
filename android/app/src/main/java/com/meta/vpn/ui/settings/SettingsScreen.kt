@@ -71,6 +71,7 @@ import com.meta.vpn.ui.theme.AccentKey
 import com.meta.vpn.ui.theme.ThemeMode
 import com.meta.vpn.ui.theme.relativeLuminance
 import com.meta.vpn.ui.theme.toMetaColor
+import com.meta.vpn.ui.tour.TourAnchor
 import com.meta.vpn.ui.tour.tourAnchor
 
 /**
@@ -168,16 +169,15 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     SettingsCard {
-                        // Theme segmented control. Tour step 2 target
-                        // (SPEC §2.11) — nothing reported an anchor
-                        // before this fix, so the ring could never appear.
+                        // Theme segmented control. Tour target
+                        // (SPEC §2.11) — the FIRST tour step.
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .tourAnchor(2),
+                                .tourAnchor(TourAnchor.THEME),
                         ) {
                             for ((mode, label, icon) in listOf(
                                 Triple(ThemeMode.SYSTEM, "سیستم", Icons.Filled.BrightnessAuto),

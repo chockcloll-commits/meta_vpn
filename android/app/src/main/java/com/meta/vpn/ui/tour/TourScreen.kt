@@ -64,13 +64,21 @@ import kotlin.math.roundToInt
  * navigations.
  *
  * Highlight ring: the target screens report their target bounds
- * through [LocalTourAnchors] (see [Modifier.tourAnchor]). Home
- * reports the power button for step 0, Servers the first pinned row
- * for step 1, Settings the theme segmented control for step 2. When
- * a target has not reported (yet), the tour still works — dim + card,
- * no ring — and the ring appears as soon as the target lays out
+ * through [LocalTourAnchors] (see [Modifier.tourAnchor]), keyed by
+ * [TourAnchor] — NOT by step index (the 4 steps reordered 2026-12-10,
+ * so step N and anchor N are different things). Home reports the
+ * power button, Servers the first pinned row and the header buttons,
+ * Settings the theme segmented control. When a target has not
+ * reported (yet), the tour still works — dim + card, no ring — and
+ * the ring appears as soon as the target lays out
  * (`onGloballyPositioned` re-fires on scroll / resize / rotation, so
  * the ring tracks the target).
+ *
+ * Ring proof: the screenshot gate renders EVERY step with a reported
+ * target rect (tour-step0..3) — a step whose test passes null bounds
+ * proves nothing about its ring (that is how the old theme step
+ * shipped a tour-step2-dark.png with no ring: the harness never
+ * supplied bounds for it, while the step-0 test did).
  */
 
 // -- Anchor registry (shared between the tour host and the target screens) --
@@ -78,12 +86,13 @@ import kotlin.math.roundToInt
 /** Holds the latest root-relative bounds per tour step, reported by the target screens. */
 class TourAnchorState {
     private val _bounds = androidx.compose.runtime.mutableStateMapOf<Int, Rect>()
-    fun report(stepIndex: Int, bounds: Rect) {
-        _bounds[stepIndex] = bounds
+    /** Report [bounds] for a [TourAnchor] id (NOT a step index). */
+    fun report(anchor: Int, bounds: Rect) {
+        _bounds[anchor] = bounds
     }
-    fun boundsFor(stepIndex: Int): Rect? = _bounds[stepIndex]
-    fun clear(stepIndex: Int) {
-        _bounds.remove(stepIndex)
+    fun boundsFor(anchor: Int): Rect? = _bounds[anchor]
+    fun clear(anchor: Int) {
+        _bounds.remove(anchor)
     }
 }
 
@@ -92,17 +101,18 @@ val LocalTourAnchors =
 
 /**
  * Attach to a tour step's target (power button, first pinned row,
- * theme segmented control). Reports the target's root-relative bounds
- * so the overlay can draw the highlight ring around it. The bounds
- * are in the window root's coordinates — the overlay host must live
- * in the same root `Box` as the NavHost for them to line up.
+ * theme segmented control, Servers header buttons). Reports the
+ * target's root-relative bounds so the overlay can draw the highlight
+ * ring around it. The bounds are in the window root's coordinates —
+ * the overlay host must live in the same root `Box` as the NavHost
+ * for them to line up. [anchor] is a [TourAnchor] id, NOT a step index.
  */
 @Composable
-fun Modifier.tourAnchor(stepIndex: Int): Modifier {
+fun Modifier.tourAnchor(anchor: Int): Modifier {
     val anchors = LocalTourAnchors.current
     if (anchors == null) return this
     return this.onGloballyPositioned { coords: LayoutCoordinates ->
-        anchors.report(stepIndex, coords.boundsInRoot())
+        anchors.report(anchor, coords.boundsInRoot())
     }
 }
 
@@ -114,7 +124,7 @@ fun Modifier.tourAnchor(stepIndex: Int): Modifier {
  * known, bottom card with step label, dots, text and
  * «رد کردن» / «بعدی» / «تمام».
  *
- * @param stepIndex current step (0..2); [onNext] advances or finishes
+ * @param stepIndex current step (0..3); [onNext] advances or finishes
  *   on the last step; [onSkip] finishes immediately.
  */
 @Composable
@@ -361,7 +371,7 @@ fun TourOverlayHost(
     if (currentRoute != expectedRoute) return
     TourOverlay(
         stepIndex = state.stepIndex,
-        targetBounds = anchors?.boundsFor(state.stepIndex),
+        targetBounds = anchors?.boundsFor(state.currentStep?.anchor ?: -1),
         onNext = { viewModel.next() },
         onSkip = { viewModel.skip() },
         modifier = modifier,
