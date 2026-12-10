@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,7 +142,11 @@ fun HomeScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    // testTag "homeContent": BottomNavInsetsTest measures this root's
+    // bottom edge to prove Scaffold's innerPadding does not double-apply
+    // the navigationBars inset (content bottom == root bottom minus
+    // exactly the bottom-bar height).
+    Box(modifier = modifier.fillMaxSize().testTag("homeContent")) {
         Column(modifier = Modifier.fillMaxSize()) {
             HomeHeader(
                 onProfileClick = onNavigateToProfile,
