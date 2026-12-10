@@ -3,6 +3,7 @@ package com.meta.vpn
 import com.meta.vpn.data.ServerCountry
 import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.ui.servers.ServerRegion
+import com.meta.vpn.ui.servers.ServersUiState
 import com.meta.vpn.ui.servers.faDigits
 import com.meta.vpn.ui.servers.faNum
 import com.meta.vpn.ui.servers.featuredTitleCity
@@ -160,5 +161,78 @@ class ServersFilteringTest {
         assertEquals(1, groups.size)
         assertTrue(groups[0].visibleLeaves.isEmpty())
         assertEquals(1, groups[0].totalCount)
+    }
+
+    // -- pinned section: starred servers go to the top (item 6) ---------
+
+    private fun pinnedState(
+        leaves: List<ServerLeaf>,
+        starredIds: Set<String>,
+        search: String = "",
+        region: ServerRegion = ServerRegion.ALL,
+    ) = ServersUiState(
+        countries = listOf(country("de", "آلمان", "europe")),
+        leaves = leaves,
+        starredIds = starredIds,
+        search = search,
+        region = region,
+    )
+
+    @Test
+    fun pinnedLeaves_starredFirstThenSuggested() {
+        // List order: suggested (pinned) first, starred second and
+        // third — the pinned section must still show starred on top,
+        // in stable list order, then the suggested server.
+        val state = pinnedState(
+            leaves = listOf(
+                leaf("1", "de", "a", pinned = true),
+                leaf("2", "de", "b"),
+                leaf("3", "de", "c"),
+            ),
+            starredIds = setOf("3", "2"),
+        )
+        assertEquals(listOf("2", "3", "1"), state.pinnedLeaves.map { it.id })
+    }
+
+    @Test
+    fun pinnedLeaves_starredAlonePinsWithoutSuggested() {
+        val state = pinnedState(
+            leaves = listOf(leaf("1", "de", "a"), leaf("2", "de", "b")),
+            starredIds = setOf("2"),
+        )
+        assertEquals(listOf("2"), state.pinnedLeaves.map { it.id })
+    }
+
+    @Test
+    fun pinnedLeaves_suggestedAloneUnchanged() {
+        val state = pinnedState(
+            leaves = listOf(leaf("1", "de", "a", pinned = true), leaf("2", "de", "b")),
+            starredIds = emptySet(),
+        )
+        assertEquals(listOf("1"), state.pinnedLeaves.map { it.id })
+    }
+
+    @Test
+    fun pinnedLeaves_starredAndSuggestedIsOneRow() {
+        val state = pinnedState(
+            leaves = listOf(leaf("1", "de", "a", pinned = true), leaf("2", "de", "b")),
+            starredIds = setOf("1"),
+        )
+        assertEquals(listOf("1"), state.pinnedLeaves.map { it.id })
+    }
+
+    @Test
+    fun pinnedLeaves_filterStillHidesNonMatchingStarred() {
+        // A starred server that does not match the search stays hidden
+        // — starring pins to the top, it does not defeat the filter.
+        val state = pinnedState(
+            leaves = listOf(
+                leaf("1", "de", "alpha", pinned = true),
+                leaf("2", "de", "beta"),
+            ),
+            starredIds = setOf("2"),
+            search = "alpha",
+        )
+        assertEquals(listOf("1"), state.pinnedLeaves.map { it.id })
     }
 }

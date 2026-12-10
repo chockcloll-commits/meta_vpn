@@ -70,16 +70,31 @@ data class ServersUiState(
 ) {
     /** The suggested leaf (exactly one, from the panel). */
     val suggestedLeaf: ServerLeaf? get() = leaves.find { it.id == suggestedId }
-    /** Pinned leaves matching the current filters. */
+    /**
+     * Pinned leaves matching the current filters, starred first.
+     *
+     * Item 6 (2026-12-10): starring used to flip only the icon —
+     * `pinned` on ServerLeaf means the SUGGESTED server, and nothing
+     * reordered the list by `starredIds`. Starred servers now pin to
+     * the top of this section (stable list order within starred),
+     * then the suggested server. A starred leaf still appears in its
+     * country group too, like the suggested one does. The filter
+     * still applies: a starred leaf that does not match the search /
+     * region stays hidden.
+     */
     val pinnedLeaves: List<ServerLeaf>
-        get() = leaves.filter {
-            it.pinned && matchesServerFilters(
-                it,
-                countries.find { c -> c.id == it.countryId },
-                search,
-                region,
-                starredIds,
-            )
+        get() {
+            val matching = leaves.filter {
+                (it.pinned || it.id in starredIds) && matchesServerFilters(
+                    it,
+                    countries.find { c -> c.id == it.countryId },
+                    search,
+                    region,
+                    starredIds,
+                )
+            }
+            // Stable sort: starred first (0), suggested after (1).
+            return matching.sortedBy { if (it.id in starredIds) 0 else 1 }
         }
 }
 
