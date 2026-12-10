@@ -13,6 +13,7 @@ import com.meta.vpn.data.api.AdsResponse
 import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.data.api.AuthUserResponse
 import com.meta.vpn.data.api.ConnectResponse
+import com.meta.vpn.data.api.InviteMineResponse
 import com.meta.vpn.data.api.LoginResponse
 import com.meta.vpn.data.api.MessagesResponse
 import com.meta.vpn.data.api.MetaApiService
@@ -101,6 +102,12 @@ class SessionRestoreTest {
             Response.success(ConnectResponse("vless://test@127.0.0.1:1#x"))
 
         override suspend fun redeem(code: String): Response<RedeemResponse> =
+            Response.success(RedeemResponse())
+
+        override suspend fun inviteMine(): Response<InviteMineResponse> =
+            Response.success(InviteMineResponse(null))
+
+        override suspend fun redeemInvite(code: String): Response<RedeemResponse> =
             Response.success(RedeemResponse())
 
         override suspend fun fetchSettings(): Response<SettingsResponse> =

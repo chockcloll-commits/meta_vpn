@@ -9,6 +9,7 @@ import com.meta.vpn.data.PreferencesStore
 import com.meta.vpn.data.api.AdsResponse
 import com.meta.vpn.data.api.AuthUserResponse
 import com.meta.vpn.data.api.ConnectResponse
+import com.meta.vpn.data.api.InviteMineResponse
 import com.meta.vpn.data.api.LoginResponse
 import com.meta.vpn.data.api.MessagesResponse
 import com.meta.vpn.data.api.MetaApiClient
@@ -120,6 +121,12 @@ class HomeFailoverTest {
             connectBehavior()
 
         override suspend fun redeem(code: String): Response<RedeemResponse> =
+            Response.success(RedeemResponse())
+
+        override suspend fun inviteMine(): Response<InviteMineResponse> =
+            Response.success(InviteMineResponse(null))
+
+        override suspend fun redeemInvite(code: String): Response<RedeemResponse> =
             Response.success(RedeemResponse())
 
         override suspend fun fetchSettings(): Response<SettingsResponse> =
