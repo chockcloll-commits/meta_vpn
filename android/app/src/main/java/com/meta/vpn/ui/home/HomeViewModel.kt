@@ -31,7 +31,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 
 /** One-shot toast hand-off from Login → Home (welcome / settings-sync). */
 object HomeToastHandoff {
@@ -153,6 +155,32 @@ class HomeViewModel(
     private var autoConnectTried = false
     private var connectedSeconds: Long = 0
 
+    /**
+     * The in-flight connect, if any (item 2, 2026-12-10): the launched
+     * job until [connectToSelected] starts, then the child job it runs
+     * in — so [disconnectNow] can cancel a pending connect no matter
+     * which launch site started it (power tap, server tap, pending
+     * drain, auto-connect). Cancelling only the launcher would leave a
+     * drain connect — which runs inside the server-load job — alive.
+     */
+    private var connectJob: Job? = null
+    /**
+     * A disconnect landed while a start was in flight (item 2): the
+     * service's start intent is already queued ahead of the stop on
+     * its single-thread executor, so the start still lands first and
+     * its CONNECTING/CONNECTED broadcasts must NOT be adopted as a
+     * live connection (no UI flip, no wasConnected write) — the queued
+     * stop tears it down right after. Cleared when the bridge reports
+     * DISCONNECTED/ERROR, or when a new connect starts.
+     */
+    private var disconnectPending = false
+    /**
+     * The user disconnected by hand this launch (item 2): auto-connect
+     * must not resurrect the tunnel afterwards (e.g. the tail of a
+     * load that was still running when the disconnect landed).
+     */
+    private var manualDisconnect = false
+
     /** The in-flight server load; a new load (retry / ensure) cancels or skips it. */
     private var serversJob: Job? = null
     /**
@@ -227,6 +255,17 @@ class HomeViewModel(
      */
     private fun adoptBridgeState(status: TunnelBridge.VpnStatus, restored: Boolean) {
         if (screenshotFrozen) return
+        if (disconnectPending) {
+            // A start the user cancelled is still landing (see
+            // [disconnectPending]): ignore its CONNECTING/CONNECTED
+            // broadcasts. Only a terminal state clears the flag — the
+            // queued stop has landed and the tunnel is really down.
+            if (status.isError || status.state == MetaVpnService.STATE_DISCONNECTED) {
+                disconnectPending = false
+            } else {
+                return
+            }
+        }
         // Live speed (1 s tick): update the chip ONLY when the raw
         // rates changed, and never touch _ui — the tick must not
         // recompose the whole Home screen. _chipText dedupes equal
@@ -322,10 +361,23 @@ class HomeViewModel(
     fun onPowerButton() {
         when (_ui.value.connection) {
             HomeConnectionState.DISCONNECTED ->
-                viewModelScope.launch { connectToSelected() }
+                launchConnect { connectToSelected() }
             HomeConnectionState.CONNECTED -> disconnectNow()
-            HomeConnectionState.CONNECTING -> Unit // Taps ignored while connecting.
+            // Item 2 (2026-12-10): a tap while connecting used to be
+            // ignored (`Unit`) — the button did nothing and the tunnel
+            // came up anyway. It is a disconnect, like any other.
+            HomeConnectionState.CONNECTING -> disconnectNow()
         }
+    }
+
+    /**
+     * Starts a connect flow as the one tracked in-flight connect; a
+     * new connect cancels any previous one (a tap supersedes a
+     * pending drain/auto-connect instead of racing it).
+     */
+    private fun launchConnect(block: suspend () -> Unit) {
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch { block() }
     }
 
     /**
@@ -341,7 +393,7 @@ class HomeViewModel(
      * unresponsive.
      */
     override fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?) {
-        viewModelScope.launch {
+        launchConnect {
             if (leaves.none { it.id == serverId }) {
                 if (leaves.isEmpty()) {
                     // Bug-3 (2026-12-10): the list is not loaded yet —
@@ -360,7 +412,7 @@ class HomeViewModel(
                     showToast(MSG_NO_SERVER)
                     onConnectResult?.invoke(null)
                 }
-                return@launch
+                return@launchConnect
             }
             val blob = connectToLeaf(serverId)
             onConnectResult?.invoke(blob)
@@ -382,6 +434,10 @@ class HomeViewModel(
             setDisconnectedUi()
             try {
                 bridge.disconnect()
+            } catch (e: CancellationException) {
+                // A disconnect cancelled the switch mid-teardown: never
+                // swallow it and carry on to connect the new server.
+                throw e
             } catch (_: Exception) {
                 // Best effort — proceed to connect anyway.
             }
@@ -389,8 +445,29 @@ class HomeViewModel(
         return connectToSelected()
     }
 
-    /** Connects to the selected server; returns the `/connect` blob on success, null otherwise. */
+    /**
+     * Connects to the selected server; returns the `/connect` blob on success, null otherwise.
+     *
+     * Runs in a child job of the caller's scope ([connectJob], item 2):
+     * a disconnect cancels this job — and with it the in-flight
+     * `repository.connect()` / `bridge.connect()` awaits — no matter
+     * which launch site started it (power tap, server tap, pending
+     * drain inside the server-load job, auto-connect). The child stays
+     * attached to its parent, so cancelling the parent (e.g. a server
+     * retry cancelling the load) still cancels the connect too.
+     */
     private suspend fun connectToSelected(): String? {
+        val childJob = Job(coroutineContext[Job])
+        connectJob = childJob
+        try {
+            return withContext(childJob) { connectToSelectedInner() }
+        } finally {
+            if (connectJob === childJob) connectJob = null
+        }
+    }
+
+    private suspend fun connectToSelectedInner(): String? {
+        disconnectPending = false
         val selected = _ui.value.selectedServer
         if (selected == null || leaves.isEmpty()) {
             if (leaves.isEmpty()) {
@@ -437,6 +514,11 @@ class HomeViewModel(
             // no second /connect call.
             measurePing(selected.id, configOverride = info)
             return info
+        } catch (e: CancellationException) {
+            // A disconnect (or a superseding connect) cancelled this
+            // attempt: never swallow it as a failure and never toast —
+            // the cancelling side already owns the UI state.
+            throw e
         } catch (e: ApiException) {
             setDisconnectedUi()
             showToast(
@@ -459,19 +541,33 @@ class HomeViewModel(
         }
     }
 
-    /** Instant UI flip; the native teardown runs in the background (SPEC §2.3.2). */
+    /**
+     * Instant UI flip + stop. Always cancels a pending connect first
+     * (item 2): the tap wins over a connect that is still handshaking
+     * — the tunnel must not come up after the user asked to stop. The
+     * service stop is requested for CONNECTED and for CONNECTING alike:
+     * while connecting, the start intent is already queued ahead of the
+     * stop on the service's single-thread executor, so the stop runs
+     * right after the start lands and tears the session down; the UI
+     * flips instantly and never waits on that teardown.
+     */
     fun disconnectNow() {
         if (_ui.value.connection == HomeConnectionState.DISCONNECTED) return
-        val wasConnected = _ui.value.connection == HomeConnectionState.CONNECTED
+        val wasConnecting = _ui.value.connection == HomeConnectionState.CONNECTING
+        // Cancel the in-flight connect before anything else, so a
+        // connect that is parked in `repository.connect()` or in
+        // `bridge.connect()`'s wait never resumes into setConnected().
+        connectJob?.cancel()
+        connectJob = null
+        manualDisconnect = true
+        if (wasConnecting) disconnectPending = true
         setDisconnectedUi()
         viewModelScope.launch { prefs.setWasConnected(false) }
-        if (wasConnected) {
-            viewModelScope.launch {
-                try {
-                    bridge.disconnect()
-                } catch (_: Exception) {
-                    // Best effort.
-                }
+        viewModelScope.launch {
+            try {
+                bridge.disconnect()
+            } catch (_: Exception) {
+                // Best effort.
             }
         }
     }
@@ -681,6 +777,7 @@ class HomeViewModel(
     private suspend fun maybeAutoConnect() {
         if (screenshotFrozen) return
         if (autoConnectTried) return
+        if (manualDisconnect) return
         if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return
         val toggles = try {
             prefs.getToggles()

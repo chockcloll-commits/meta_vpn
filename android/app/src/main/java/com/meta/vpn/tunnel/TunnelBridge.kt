@@ -48,8 +48,12 @@ import org.json.JSONObject
  * The encrypted `config` blob is passed through untouched — decryption
  * + protocol translation happen in native code so the AES key never
  * enters the Kotlin layer.
+ *
+ * Open for tests: unit tests subclass this bridge with a fake whose
+ * status flow and connect/disconnect are scripted (see
+ * HomeConnectCancelTest) — production behaviour is unchanged.
  */
-class TunnelBridge(context: Context) {
+open class TunnelBridge(context: Context) {
 
     private val appContext = context.applicationContext
 
@@ -70,7 +74,7 @@ class TunnelBridge(context: Context) {
 
     private val _status = MutableStateFlow(readStatus())
     /** Live status: state changes + the service's 1 s tick while connected. */
-    val status: StateFlow<VpnStatus> = _status.asStateFlow()
+    open val status: StateFlow<VpnStatus> = _status.asStateFlow()
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -98,7 +102,7 @@ class TunnelBridge(context: Context) {
     }
 
     /** Current status, read straight from the service (no broadcast wait). */
-    fun getStatus(): VpnStatus = readStatus().also { _status.value = it }
+    open fun getStatus(): VpnStatus = readStatus().also { _status.value = it }
 
     private fun readStatus(): VpnStatus = try {
         parseStatus(MetaVpnService.statusJson().toString())
@@ -153,7 +157,7 @@ class TunnelBridge(context: Context) {
      * the 30 s timeout fires. Throws TunnelException with the plugin's
      * codes: vpn_permission_denied, connect_timeout, connect_failed.
      */
-    suspend fun connect(params: ConnectParams) {
+    suspend open fun connect(params: ConnectParams) {
         if (params.config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
         if (MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTED) return
 
@@ -199,7 +203,7 @@ class TunnelBridge(context: Context) {
     }
 
     /** Disconnects. Resolves once the tunnel is down (or after 5 s anyway, like the plugin). */
-    suspend fun disconnect() {
+    suspend open fun disconnect() {
         if (MetaVpnService.currentState() == MetaVpnService.STATE_DISCONNECTED) return
         MetaVpnService.stop(appContext)
         withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
@@ -271,7 +275,7 @@ class TunnelBridge(context: Context) {
      * TunnelException("ping_no_endpoint") / ("ping_failed") — a failed
      * probe is reported as no ping, never a made-up number.
      */
-    suspend fun ping(config: String): PingResult = withContext(Dispatchers.IO) {
+    suspend open fun ping(config: String): PingResult = withContext(Dispatchers.IO) {
         if (config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
         try {
             val decrypted = ConfigTranslator.decryptInfo(config)
