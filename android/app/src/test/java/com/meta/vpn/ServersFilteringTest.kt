@@ -6,6 +6,7 @@ import com.meta.vpn.ui.servers.ServerRegion
 import com.meta.vpn.ui.servers.ServersUiState
 import com.meta.vpn.ui.servers.faDigits
 import com.meta.vpn.ui.servers.faNum
+import com.meta.vpn.ui.servers.featuredTitle
 import com.meta.vpn.ui.servers.featuredTitleCity
 import com.meta.vpn.ui.servers.matchesServerFilters
 import com.meta.vpn.ui.servers.visibleGroups
@@ -62,6 +63,19 @@ class ServersFilteringTest {
     fun featuredTitleCity_keepsPlainLabels() {
         assertEquals("laada-ipfind", featuredTitleCity("laada-ipfind"))
         assertEquals("آلمان", featuredTitleCity("آلمان"))
+    }
+
+    @Test
+    fun featuredTitle_noCountryDuplicationForShortNames() {
+        // Alpha-style short name: city already starts with the country.
+        assertEquals("🇩🇪 آلمان ۱- 🆑", featuredTitle("آلمان", "🇩🇪", "آلمان ۱- 🆑"))
+        assertEquals("🇬🇧 انگلیس ۵", featuredTitle("انگلیس", "🇬🇧", "انگلیس ۵"))
+    }
+
+    @Test
+    fun featuredTitle_keepsCountryPrefixForBrandOnlyCity() {
+        // Old "Country · brand" names: city is the brand only.
+        assertEquals("🇩🇪 آلمان - laada-ipfind", featuredTitle("آلمان", "🇩🇪", "laada-ipfind"))
     }
 
     // -- search ---------------------------------------------------------------

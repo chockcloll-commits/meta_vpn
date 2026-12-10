@@ -713,7 +713,7 @@ private fun FeaturedCard(
                         )
                     }
                     Text(
-                        text = "${country.flag} ${country.name} - ${featuredTitleCity(suggested.city)}",
+                        text = featuredTitle(country.name, country.flag, suggested.city),
                         // www: 15sp bold (the old 17sp titleMedium was too big).
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 15.sp,

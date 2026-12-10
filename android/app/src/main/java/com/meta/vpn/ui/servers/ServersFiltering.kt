@@ -46,6 +46,19 @@ fun faNum(value: Number): String = faDigits(value.toString())
 fun featuredTitleCity(city: String): String =
     city.replace(Regex(" ۰\\d$"), "")
 
+/**
+ * Featured-card title. With Alpha-style short names the leaf city already
+ * starts with the country name (e.g. city "آلمان ۱- 🆑"), so prefixing the
+ * country again would render "آلمان - آلمان ۱- 🆑". Show just the city
+ * then; with old "Country · brand" names the city is the brand only, so
+ * keep the "Country - brand" form.
+ */
+fun featuredTitle(countryName: String, countryFlag: String, city: String): String {
+    val titleCity = featuredTitleCity(city)
+    return if (titleCity.startsWith(countryName)) "$countryFlag $titleCity"
+    else "$countryFlag $countryName - $titleCity"
+}
+
 fun matchesServerFilters(
     leaf: ServerLeaf,
     country: ServerCountry?,
