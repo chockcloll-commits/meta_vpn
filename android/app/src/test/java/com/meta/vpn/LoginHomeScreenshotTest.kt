@@ -27,7 +27,7 @@ import org.robolectric.annotation.GraphicsMode
  * Robolectric native graphics + compose-ui-test: the REAL screen
  * composables run with REAL ViewModels (AppContainer backed by the
  * Robolectric application context; the panel is unreachable in the
- * test, so Home settles on its honest empty state and Login on its
+ * test, so Home settles on its honest error state and Login on its
  * idle form — exactly what a logged-out phone shows before any
  * network comes back).
  *
@@ -131,7 +131,10 @@ class LoginHomeScreenshotTest {
             }
         }
         // Let the (failing) server fetch settle so the shot shows the
-        // honest empty state, not the loading spinner.
+        // honest error state, not the loading spinner: the panel is
+        // unreachable in Robolectric, so this is a failed fetch — the
+        // empty state is only for a panel that truly returns zero
+        // servers (bug-3, 2026-12-10).
         Thread.sleep(6000)
         capture("home-light")
     }

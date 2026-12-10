@@ -8,9 +8,11 @@ import com.google.gson.JsonElement
 import com.meta.vpn.MetaVpnService
 import com.meta.vpn.data.ApiException
 import com.meta.vpn.data.MetaRepository
+import com.meta.vpn.data.PreferencesStore
 import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.data.ServerList
 import com.meta.vpn.data.api.AdSlot
+import com.meta.vpn.data.api.MetaApiClient
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.tunnel.TunnelException
@@ -58,6 +60,14 @@ data class HomeUiState(
     val connection: HomeConnectionState = HomeConnectionState.DISCONNECTED,
     val selectedServer: SelectedServer? = null,
     val serversLoading: Boolean = true,
+    /**
+     * The first server fetch failed with NO list at all (no cache):
+     * the card shows the honest error state with retry — never the
+     * empty state. False only when a list exists or a load is in
+     * flight; a panel that truly returns zero servers leaves this
+     * false (that is the only empty-state case).
+     */
+    val serversLoadError: Boolean = false,
     val adSlot: AdSlot? = null,
 )
 
@@ -87,12 +97,20 @@ data class HomeUiState(
  * should share ONE HomeViewModel instance between the Home and Servers
  * graph entries so a server tap lands here.
  */
-class HomeViewModel(private val container: AppContainer) : BaseViewModel(), ServerConnectDelegate {
+class HomeViewModel(
+    private val repository: MetaRepository,
+    private val bridge: TunnelBridge,
+    private val prefs: PreferencesStore,
+    private val apiClient: MetaApiClient,
+) : BaseViewModel(), ServerConnectDelegate {
 
-    private val repository: MetaRepository get() = container.repository
-    private val bridge: TunnelBridge get() = container.tunnelBridge
-    private val prefs get() = container.preferencesStore
-    private val apiClient get() = container.apiClient
+    /** Production convenience: dependencies come from the app container. */
+    constructor(container: AppContainer) : this(
+        container.repository,
+        container.tunnelBridge,
+        container.preferencesStore,
+        container.apiClient,
+    )
 
     private val _ui = MutableStateFlow(HomeUiState())
     val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
@@ -134,6 +152,21 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
     private var timerJob: Job? = null
     private var autoConnectTried = false
     private var connectedSeconds: Long = 0
+
+    /** The in-flight server load; a new load (retry / ensure) cancels or skips it. */
+    private var serversJob: Job? = null
+    /**
+     * True only while a load is genuinely fetching (flipped in the
+     * job's `finally`, BEFORE the tail — the pending-connect drain +
+     * auto-connect — so [ensureServersLoaded] called during the tail
+     * starts a fresh load instead of skipping on a finished fetch).
+     */
+    private var serversLoadInFlight = false
+    /** A power-button tap that arrived with no list yet: connect when the load lands. */
+    private var pendingPowerConnect = false
+    /** A Servers-row tap that arrived with no list yet: connect to this id when it lands. */
+    private var pendingConnectServerId: String? = null
+    private var pendingConnectCallback: ((String?) -> Unit)? = null
 
     /**
      * Screenshot-test freeze (visual gate, 2026-12-09): once a test
@@ -309,29 +342,69 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
      */
     override fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?) {
         viewModelScope.launch {
-            selectServer(serverId)
-            if (_ui.value.connection == HomeConnectionState.CONNECTED) {
-                // Await the native teardown first: TunnelBridge.connect()
-                // returns immediately while the service still reports
-                // connected, so a switch must wait for the old tunnel
-                // to actually go down.
-                setDisconnectedUi()
-                try {
-                    bridge.disconnect()
-                } catch (_: Exception) {
-                    // Best effort — proceed to connect anyway.
+            if (leaves.none { it.id == serverId }) {
+                if (leaves.isEmpty()) {
+                    // Bug-3 (2026-12-10): the list is not loaded yet —
+                    // fresh install: Home's first load ran BEFORE login
+                    // and the panel 401'd it, so `leaves` is still
+                    // empty even though the Servers screen (loaded
+                    // after login) shows the server. Refresh first and
+                    // connect when it lands, instead of the false
+                    // «no server» toast.
+                    pendingConnectServerId = serverId
+                    pendingConnectCallback = onConnectResult
+                    showToast(MSG_LOADING_SERVERS)
+                    if (_ui.value.serversLoadError) retryServers() else ensureServersLoaded()
+                } else {
+                    // List loaded, but this id is gone — honest answer.
+                    showToast(MSG_NO_SERVER)
+                    onConnectResult?.invoke(null)
                 }
+                return@launch
             }
-            val blob = connectToSelected()
+            val blob = connectToLeaf(serverId)
             onConnectResult?.invoke(blob)
         }
+    }
+
+    /**
+     * Selects [serverId] (disconnecting first if connected) and
+     * connects; returns the `/connect` blob on success, null otherwise.
+     * Shared by [connectToServer] and the pending-connect drain below.
+     */
+    private suspend fun connectToLeaf(serverId: String): String? {
+        selectServer(serverId)
+        if (_ui.value.connection == HomeConnectionState.CONNECTED) {
+            // Await the native teardown first: TunnelBridge.connect()
+            // returns immediately while the service still reports
+            // connected, so a switch must wait for the old tunnel
+            // to actually go down.
+            setDisconnectedUi()
+            try {
+                bridge.disconnect()
+            } catch (_: Exception) {
+                // Best effort — proceed to connect anyway.
+            }
+        }
+        return connectToSelected()
     }
 
     /** Connects to the selected server; returns the `/connect` blob on success, null otherwise. */
     private suspend fun connectToSelected(): String? {
         val selected = _ui.value.selectedServer
         if (selected == null || leaves.isEmpty()) {
-            showToast("سروری برای اتصال در دسترس نیست")
+            if (leaves.isEmpty()) {
+                // No list yet: refresh first and connect when it lands
+                // (bug-3, 2026-12-10) instead of the false «no server»
+                // toast. A panel that truly returns zero servers still
+                // gets the honest toast below — this branch only runs
+                // while the list was never loaded.
+                pendingPowerConnect = true
+                showToast(MSG_LOADING_SERVERS)
+                if (_ui.value.serversLoadError) retryServers() else ensureServersLoaded()
+            } else {
+                showToast(MSG_NO_SERVER)
+            }
             return null
         }
         if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return null
@@ -340,7 +413,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
             val info = repository.connect(selected.id)
             if (info.isNullOrBlank()) {
                 setDisconnectedUi()
-                showToast("سروری برای اتصال در دسترس نیست")
+                showToast(MSG_NO_SERVER)
                 return null
             }
             lastConfig = info
@@ -416,24 +489,58 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
     // -- Servers --------------------------------------------------------------
 
     /**
-     * Cache-first server load (bug-3 fix, 2026-12-09): the
-     * last-known-good list renders INSTANTLY from DataStore — the
-     * suggested-server card stops showing «سروری در دسترس نیست» while
-     * the network is still working — and the network refresh runs in
-     * the background, never blocking this call, so auto-connect can
-     * run against the cached list immediately. A failed refresh with
-     * no cache clears the spinner + toasts, exactly like before.
+     * Ensures a server list is loaded (bug-3 fix, 2026-12-10): Home
+     * is created once, at app launch — BEFORE login on a fresh
+     * install — so the `init` load runs with no token, the panel
+     * 401s it, and the list was never retried after login. HomeScreen
+     * calls this every time it enters composition, and the connect
+     * paths call it when they find no list: a no-op once a list (or
+     * a load) exists, a fresh load otherwise.
      */
-    private suspend fun loadServers() {
-        if (screenshotFrozen) return
-        val cached = runCatching { repository.cachedServers().first() }.getOrNull()
-        if (cached != null && cached.leaves.isNotEmpty()) {
-            applyServers(cached)
-            _ui.update { it.copy(serversLoading = false) }
-        } else {
-            _ui.update { it.copy(serversLoading = true) }
-        }
-        viewModelScope.launch {
+    fun ensureServersLoaded() {
+        if (leaves.isNotEmpty()) return
+        if (serversLoadInFlight) return
+        loadServers()
+    }
+
+    /** Error-card retry: cancels any in-flight load and starts fresh. */
+    fun retryServers() {
+        serversJob?.cancel()
+        loadServers()
+    }
+
+    /**
+     * Cache-first server load (bug-3 fix, 2026-12-09; states fixed
+     * 2026-12-10): the last-known-good list renders INSTANTLY from
+     * DataStore and the network refresh runs in the background, never
+     * blocking this call. The states are now honest and distinct:
+     * loading (spinner) while the first fetch is in flight, an ERROR
+     * state with retry when it fails with no list at all, and the
+     * empty state ONLY when the panel truly returns zero servers — a
+     * failed fetch must never masquerade as «no servers yet». A
+     * failed refresh with a cache keeps the cached list + a toast,
+     * exactly like before.
+     */
+    private fun loadServers() {
+        serversJob = viewModelScope.launch {
+            if (screenshotFrozen) return@launch
+            serversLoadInFlight = true
+            val cached = runCatching { repository.cachedServers().first() }.getOrNull()
+            if (cached != null && cached.leaves.isNotEmpty()) {
+                applyServers(cached)
+                if (!screenshotFrozen) {
+                    _ui.update { it.copy(serversLoading = false, serversLoadError = false) }
+                }
+            } else {
+                // Screenshot freeze (visual gate): the installed state
+                // must survive — an in-flight init load that started
+                // before setScreenshotState ran would otherwise overwrite
+                // the failed/empty capture with the loading spinner.
+                if (!screenshotFrozen) {
+                    _ui.update { it.copy(serversLoading = true, serversLoadError = false) }
+                }
+            }
+            var loadFailed = false
             try {
                 val list = repository.refreshServers()
                 if (!screenshotFrozen) applyServers(list)
@@ -453,17 +560,84 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (cached == null && !screenshotFrozen) {
-                    _ui.update { it.copy(serversLoading = false) }
-                    showToast("به سرور متصل نشد؛ اینترنت را بررسی کنید")
+                if (!screenshotFrozen && leaves.isEmpty()) {
+                    // No list at all: honest error state, NOT the empty
+                    // state — the panel may simply be unreachable (or,
+                    // on a fresh install, this load ran before login
+                    // and the token was not there yet). The error card
+                    // carries the message; no toast is needed (same
+                    // pattern as the Servers screen).
+                    loadFailed = true
+                    _ui.update { it.copy(serversLoading = false, serversLoadError = true) }
+                } else if (!screenshotFrozen) {
+                    showToast(MSG_NETWORK)
                 }
             } finally {
+                serversLoadInFlight = false
                 if (!screenshotFrozen) _ui.update { it.copy(serversLoading = false) }
+            }
+            if (screenshotFrozen) return@launch
+            // The load settled: a connect tap that waited on it gets
+            // its answer now — connect when a list exists, an honest
+            // failure otherwise (never a hang, never a false toast).
+            if (_ui.value.selectedServer != null) {
+                drainPendingConnect()
+            } else if (loadFailed) {
+                failPendingConnect(MSG_NETWORK)
+            } else {
+                // The panel truly returned zero servers.
+                failPendingConnect(MSG_NO_SERVER)
             }
             // The refresh may have been the first list this launch:
             // retry auto-connect against it (once-per-launch guard).
-            if (!screenshotFrozen) maybeAutoConnect()
+            maybeAutoConnect()
         }
+    }
+
+    /**
+     * A connect tap waited on the load that just settled: connect now
+     * that a list exists. Consumes the pending flags first so a
+     * re-entrant tap cannot double-connect.
+     */
+    private suspend fun drainPendingConnect() {
+        val pendingId = pendingConnectServerId
+        if (pendingId != null) {
+            pendingConnectServerId = null
+            val callback = pendingConnectCallback
+            pendingConnectCallback = null
+            val blob = if (leaves.any { it.id == pendingId }) {
+                connectToLeaf(pendingId)
+            } else {
+                showToast(MSG_NO_SERVER)
+                null
+            }
+            callback?.invoke(blob)
+            return
+        }
+        if (pendingPowerConnect) {
+            pendingPowerConnect = false
+            connectToSelected()
+        }
+    }
+
+    /**
+     * The load settled with no list: a waiting connect tap gets an
+     * honest answer ([message]) instead of hanging. No-op when nothing
+     * was waiting.
+     */
+    private fun failPendingConnect(message: String) {
+        var hadPending = false
+        if (pendingConnectServerId != null) {
+            pendingConnectServerId = null
+            pendingConnectCallback?.invoke(null)
+            pendingConnectCallback = null
+            hadPending = true
+        }
+        if (pendingPowerConnect) {
+            pendingPowerConnect = false
+            hadPending = true
+        }
+        if (hadPending) showToast(message)
     }
 
     /** Applies a fetched/cached list: leaves, selection, chip, ping. */
@@ -478,7 +652,7 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
         val selected = target?.let { toSelectedServer(it) }
         if (!screenshotFrozen) {
             _ui.update {
-                it.copy(serversLoading = false, selectedServer = selected)
+                it.copy(serversLoading = false, serversLoadError = false, selectedServer = selected)
             }
             refreshChipText()
             selected?.let { measurePing(it.id) }
@@ -596,6 +770,12 @@ class HomeViewModel(private val container: AppContainer) : BaseViewModel(), Serv
     }
 
     companion object {
+        /** No server to connect to (list loaded, selection empty / blob empty). */
+        const val MSG_NO_SERVER = "سروری برای اتصال در دسترس نیست"
+        /** The panel could not be reached (kept-cached-list toast + error state). */
+        const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+        /** A connect tap arrived with no list yet — a refresh is running first. */
+        const val MSG_LOADING_SERVERS = "در حال دریافت لیست سرورها…"
         private const val PING_CACHE_MS = 60_000L
         /**
          * How long the fresh list waits for the splash refinement
