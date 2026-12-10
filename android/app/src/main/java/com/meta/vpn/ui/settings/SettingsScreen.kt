@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.HelpCenter
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
@@ -79,13 +78,10 @@ import com.meta.vpn.ui.tour.tourAnchor
  *
  * MERGE NOTE for the coordinator: call [settingsGraph] from MetaNavHost
  * and REMOVE the placeholder `composable(Routes.SETTINGS)` entry there —
- * registering the same route twice crashes navigation at runtime. The
- * Licenses destination lives here too (Settings → «متن‌باز و مجوزها»).
+ * registering the same route twice crashes navigation at runtime.
  * Change-password lives in [com.meta.vpn.ui.profile.profileGraph].
  * The bottom nav itself is owned by MetaNavHost (not edited here).
  */
-const val LICENSES_ROUTE = "licenses"
-
 fun NavGraphBuilder.settingsGraph(
     appViewModel: AppViewModel,
     container: AppContainer,
@@ -96,9 +92,6 @@ fun NavGraphBuilder.settingsGraph(
             factory = SettingsViewModelFactory(container, appViewModel),
         )
         SettingsScreen(viewModel = vm, navController = navController)
-    }
-    composable(LICENSES_ROUTE) {
-        LicensesScreen(onBack = { navController.popBackStack() })
     }
 }
 
@@ -658,30 +651,6 @@ fun SettingsScreen(
                             // return path (it must come back to Settings
                             // when launched from here, not to Login).
                             onClick = { navController.navigate(Routes.TOUR) },
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        SettingsRow(
-                            title = "متن‌باز و مجوزها",
-                            subtitle = "Xray-core و سایر اجزای متن‌باز برنامه",
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Gavel,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            },
-                            endContent = {
-                                Icon(
-                                    Icons.Filled.ChevronLeft,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            onClick = { navController.navigate(LICENSES_ROUTE) },
                         )
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 16.dp),

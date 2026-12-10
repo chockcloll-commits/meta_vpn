@@ -50,7 +50,6 @@ import com.meta.vpn.ui.screens.SplashPlaceholder
 import com.meta.vpn.ui.servers.ServersScreen
 import com.meta.vpn.ui.servers.ServersUiState
 import com.meta.vpn.ui.servers.ServersViewModel
-import com.meta.vpn.ui.settings.LicensesScreen
 import com.meta.vpn.ui.settings.SettingsScreen
 import com.meta.vpn.ui.settings.SettingsViewModel
 import com.meta.vpn.ui.splittunnel.SplitTunnelScreen
@@ -1106,16 +1105,6 @@ class AllScreensScreenshotTest {
             }
         }
         capture("changepassword-light")
-    }
-
-    @Test
-    fun licenses_light() {
-        composeRule.setContent {
-            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
-                LicensesScreen(onBack = {})
-            }
-        }
-        capture("licenses-light")
     }
 
     // -- Bottom nav (real NavHost) ------------------------------------------
