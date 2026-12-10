@@ -233,20 +233,25 @@ func TestCoreNewEmptyRuleFails(t *testing.T) {
 func TestNewXrayPointServedMatrix(t *testing.T) {
 	files := []string{
 		// URI path
-		"matrix-vless-xhttp-reality-uri.json",       // 28 served
-		"matrix-vless-httpupgrade-enc-uri.json",     // 6 served
-		"matrix-vless-tcp-reality-uri.json",         // 4 served
-		"matrix-vless-xhttp-tls-uri.json",           // 3 served
-		"matrix-vless-tcp-reality-vision-uri.json",  // 2 served
-		"matrix-vless-xhttp-tls-enc-uri.json",       // 1 served
-		"matrix-vless-ws-none-uri.json",             // 1 served, was failing
-		"matrix-vmess-tcp-none-uri.json",            // 1 served
+		"matrix-vless-xhttp-reality-uri.json",      // 28 served
+		"matrix-vless-httpupgrade-enc-uri.json",    // 6 served
+		"matrix-vless-tcp-reality-uri.json",        // 4 served
+		"matrix-vless-xhttp-tls-uri.json",          // 3 served
+		"matrix-vless-tcp-reality-vision-uri.json", // 2 served
+		"matrix-vless-xhttp-tls-enc-uri.json",      // 1 served
+		"matrix-vless-ws-none-uri.json",            // 1 served, was failing
+		"matrix-vmess-tcp-none-uri.json",           // 1 served
 		// JSON path
-		"matrix-vless-ws-tls-json.json",       // 6 served
-		"matrix-vless-tcp-none-json.json",     // 6 served, was failing
-		"matrix-vless-ws-nosec-json.json",     // 3 served, was failing (365-m1 shape)
+		"matrix-vless-ws-tls-json.json",         // 6 served
+		"matrix-vless-tcp-none-json.json",       // 6 served, was failing
+		"matrix-vless-ws-nosec-json.json",       // 3 served, was failing (365-m1 shape)
 		"matrix-vless-tcp-tls-vision-json.json", // 3 served
 		"matrix-vless-xhttp-reality-json.json",  // 1 served
+		// JSON path, dialerProxy chain (2026-12-10, headline fix):
+		// the proxy dials through a freedom outbound by tag — without
+		// it the config loads yet passes 0 bytes/s on the phone.
+		"matrix-vless-ws-fragment-json.json", // 6 served (England 5 shape)
+		"matrix-vless-ws-dialer-json.json",   // 7 served (England 2 shape)
 	}
 	for _, f := range files {
 		t.Run(f, func(t *testing.T) {

@@ -312,6 +312,238 @@ public class ConfigTranslatorTest {
     }
 
     // ------------------------------------------------------------------
+    // dialerProxy chain (2026-12-10, headline fix) — the proxy dials
+    // through a freedom outbound by tag, and that outbound MUST be
+    // carried into the built config, or the tunnel loads yet passes
+    // 0 bytes/s (England 5 "fragment", England 2 "dialer": 13/13
+    // served JSON configs use dialerProxy).
+    //
+    // Fixtures mirror the REAL served shapes (verified read-only from
+    // /opt/metavpn/metavpn.sqlite, upstream_servers_json) with
+    // synthetic credentials only — TEST-NET host, made-up UUID.
+    // ------------------------------------------------------------------
+
+    /**
+     * England 5 shape (id 594, «انگلیس ۵ -🅾️»): vless over ws, proxy
+     * streamSettings.sockopt.dialerProxy = "fragment"; source also has
+     * a freedom "fragment" outbound (fragment settings), plus its own
+     * direct/block that the proxy never references.
+     */
+    @Test
+    public void xrayDialerProxyFragmentCarried() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("sockopt", new JSONObject()
+                        .put("dialerProxy", "fragment")
+                        .put("tcpKeepAliveIdle", 100)
+                        .put("mark", 255)
+                        .put("tcpNoDelay", true))
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/ws-path")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        JSONObject fragment = new JSONObject()
+                .put("tag", "fragment")
+                .put("protocol", "freedom")
+                .put("settings", new JSONObject()
+                        .put("domainStrategy", "AsIs")
+                        .put("fragment", new JSONObject()
+                                .put("packets", "1-1")
+                                .put("length", "5-50")
+                                .put("interval", "1-3")))
+                .put("streamSettings", new JSONObject()
+                        .put("sockopt", new JSONObject()
+                                .put("tcpNoDelay", true)
+                                .put("tcpKeepAliveIdle", 100)));
+        // Source direct/block the proxy never names: they must NOT be
+        // carried (the built config has its own stubs for those tags).
+        JSONObject sourceDirect = new JSONObject()
+                .put("tag", "direct").put("protocol", "freedom")
+                .put("settings", new JSONObject());
+        JSONObject sourceBlock = new JSONObject()
+                .put("tag", "block").put("protocol", "blackhole")
+                .put("settings", new JSONObject()
+                        .put("response", new JSONObject().put("type", "http")));
+        String xray = xrayWithProxyAndExtras("vless", vlessSettings("tcp"), stream,
+                fragment, sourceDirect, sourceBlock);
+        String out = ConfigTranslator.toXrayConfig(xray, new ConfigTranslator.Options(), TUN_FD);
+        JSONObject cfg = new JSONObject(out);
+
+        // The reference resolves: a freedom outbound tagged "fragment"
+        // is in the built config, verbatim, fragmentation intact.
+        JSONObject carried = findOutbound(cfg, "fragment");
+        assertEquals("freedom", carried.getString("protocol"));
+        JSONObject frag = carried.getJSONObject("settings").getJSONObject("fragment");
+        assertEquals("1-1", frag.getString("packets"));
+        assertEquals("5-50", frag.getString("length"));
+        assertEquals("1-3", frag.getString("interval"));
+        assertEquals("AsIs", carried.getJSONObject("settings").getString("domainStrategy"));
+        assertTrue(carried.getJSONObject("streamSettings")
+                .getJSONObject("sockopt").getBoolean("tcpNoDelay"));
+        // dialerProxy is NOT stripped — it is the anti-censorship
+        // behaviour these servers rely on.
+        JSONObject proxy = findOutbound(cfg, "proxy");
+        assertEquals("fragment", proxy.getJSONObject("streamSettings")
+                .getJSONObject("sockopt").getString("dialerProxy"));
+        // Unreferenced source outbounds stay behind: the built direct
+        // is the bare stub (no settings), the built block is the bare
+        // stub (no http response) — exactly one of each tag.
+        assertEquals(1, countOutbounds(cfg, "direct"));
+        assertEquals(1, countOutbounds(cfg, "block"));
+        assertFalse("built direct must be the bare stub, not the source's",
+                findOutbound(cfg, "direct").has("settings"));
+        assertFalse("built block must be the bare stub, not the source's",
+                findOutbound(cfg, "block").has("settings"));
+        assertCommonSkeleton(cfg);
+        ConfigTranslator.validate(out);
+    }
+
+    /**
+     * England 2 shape (id 597, «انگلیس ۲ 🆑»): vless over ws+tls,
+     * proxy streamSettings.sockopt.dialerProxy = "dialer"; source has
+     * a freedom "dialer" outbound with fragment settings and nothing
+     * else.
+     */
+    @Test
+    public void xrayDialerProxyDialerCarried() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("security", "tls")
+                .put("sockopt", new JSONObject().put("dialerProxy", "dialer"))
+                .put("tlsSettings", new JSONObject().put("serverName", "example.test"))
+                .put("wsSettings", new JSONObject()
+                        .put("path", "/ws-path")
+                        .put("headers", new JSONObject().put("Host", "example.test")));
+        JSONObject dialer = new JSONObject()
+                .put("tag", "dialer")
+                .put("protocol", "freedom")
+                .put("settings", new JSONObject()
+                        .put("fragment", new JSONObject()
+                                .put("packets", "1-2")
+                                .put("length", "2-27")
+                                .put("interval", "1-3")));
+        String xray = xrayWithProxyAndExtras("vless", vlessSettings("tcp"), stream, dialer);
+        String out = ConfigTranslator.toXrayConfig(xray, new ConfigTranslator.Options(), TUN_FD);
+        JSONObject cfg = new JSONObject(out);
+
+        JSONObject carried = findOutbound(cfg, "dialer");
+        assertEquals("freedom", carried.getString("protocol"));
+        JSONObject frag = carried.getJSONObject("settings").getJSONObject("fragment");
+        assertEquals("1-2", frag.getString("packets"));
+        assertEquals("2-27", frag.getString("length"));
+        assertEquals("1-3", frag.getString("interval"));
+        assertEquals("dialer", findOutbound(cfg, "proxy").getJSONObject("streamSettings")
+                .getJSONObject("sockopt").getString("dialerProxy"));
+        assertCommonSkeleton(cfg);
+        ConfigTranslator.validate(out);
+    }
+
+    /** A dialerProxy reference to a tag the source JSON does not have fails LOUDLY. */
+    @Test
+    public void xrayDialerProxyMissingTagFailsLoudly() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("sockopt", new JSONObject().put("dialerProxy", "fragment"))
+                .put("wsSettings", new JSONObject().put("path", "/ws-path"));
+        String xray = xrayWithProxy("vless", vlessSettings("tcp"), stream);
+        try {
+            ConfigTranslator.toXrayConfig(xray, new ConfigTranslator.Options(), TUN_FD);
+            fail("a dangling dialerProxy reference must fail at translate time");
+        } catch (IllegalArgumentException e) {
+            assertTrue("error must name the missing tag: " + e.getMessage(),
+                    e.getMessage().contains("fragment"));
+            assertTrue("error must name the reference: " + e.getMessage(),
+                    e.getMessage().contains("dialerProxy"));
+        }
+    }
+
+    /** References resolve transitively: a referenced outbound may itself reference another. */
+    @Test
+    public void xrayDialerProxyTransitive() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("sockopt", new JSONObject().put("dialerProxy", "fragment"))
+                .put("wsSettings", new JSONObject().put("path", "/ws-path"));
+        JSONObject fragment = new JSONObject()
+                .put("tag", "fragment")
+                .put("protocol", "freedom")
+                .put("settings", new JSONObject()
+                        .put("fragment", new JSONObject()
+                                .put("packets", "1-1")
+                                .put("length", "5-50")
+                                .put("interval", "1-3")))
+                .put("proxySettings", new JSONObject().put("tag", "hop"));
+        JSONObject hop = new JSONObject()
+                .put("tag", "hop")
+                .put("protocol", "freedom")
+                .put("settings", new JSONObject());
+        String xray = xrayWithProxyAndExtras("vless", vlessSettings("tcp"), stream,
+                fragment, hop);
+        String out = ConfigTranslator.toXrayConfig(xray, new ConfigTranslator.Options(), TUN_FD);
+        JSONObject cfg = new JSONObject(out);
+        assertEquals("freedom", findOutbound(cfg, "fragment").getString("protocol"));
+        assertEquals("freedom", findOutbound(cfg, "hop").getString("protocol"));
+        assertEquals("hop", findOutbound(cfg, "fragment")
+                .getJSONObject("proxySettings").getString("tag"));
+        ConfigTranslator.validate(out);
+    }
+
+    /** A referenced outbound colliding with a built-in tag replaces that stub — no duplicates. */
+    @Test
+    public void xrayDialerProxyBuiltinCollisionReplacesStub() throws Exception {
+        JSONObject stream = new JSONObject()
+                .put("network", "ws")
+                .put("sockopt", new JSONObject().put("dialerProxy", "direct"))
+                .put("wsSettings", new JSONObject().put("path", "/ws-path"));
+        // The source's "direct" carries a marker setting the proxy expects.
+        JSONObject sourceDirect = new JSONObject()
+                .put("tag", "direct").put("protocol", "freedom")
+                .put("settings", new JSONObject()
+                        .put("domainStrategy", "AsIs"));
+        String xray = xrayWithProxyAndExtras("vless", vlessSettings("tcp"), stream,
+                sourceDirect);
+        String out = ConfigTranslator.toXrayConfig(xray, new ConfigTranslator.Options(), TUN_FD);
+        JSONObject cfg = new JSONObject(out);
+        assertEquals("exactly one direct outbound — no duplicate tag",
+                1, countOutbounds(cfg, "direct"));
+        assertEquals("the source's direct definition wins over the bare stub",
+                "AsIs", findOutbound(cfg, "direct")
+                        .getJSONObject("settings").getString("domainStrategy"));
+        ConfigTranslator.validate(out);
+    }
+
+    /** Source JSON with a proxy plus extra outbounds (extras in source order). */
+    private static String xrayWithProxyAndExtras(String protocol, JSONObject settings,
+                                                 JSONObject stream, JSONObject... extras)
+            throws Exception {
+        JSONObject proxy = new JSONObject()
+                .put("tag", "proxy")
+                .put("protocol", protocol)
+                .put("settings", settings);
+        if (stream != null) {
+            proxy.put("streamSettings", stream);
+        }
+        JSONArray outbounds = new JSONArray().put(proxy);
+        for (JSONObject extra : extras) {
+            outbounds.put(extra);
+        }
+        return new JSONObject()
+                .put("remarks", "Test")
+                .put("outbounds", outbounds)
+                .toString();
+    }
+
+    private static int countOutbounds(JSONObject cfg, String tag) throws Exception {
+        JSONArray outbounds = cfg.getJSONArray("outbounds");
+        int count = 0;
+        for (int i = 0; i < outbounds.length(); i++) {
+            if (tag.equals(outbounds.getJSONObject(i).optString("tag"))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // ------------------------------------------------------------------
     // Raw URIs -> Xray outbounds
     // ------------------------------------------------------------------
 

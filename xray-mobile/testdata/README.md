@@ -57,6 +57,17 @@ TEST-NET host / synthetic Reality key / synthetic mlkem768 seed):
   key — the exact shape of the failing server, Germany taghvim365-m1),
   `matrix-vless-tcp-tls-vision-json.json` (3),
   `matrix-vless-xhttp-reality-json.json` (1).
+- JSON path, dialerProxy chain (2026-12-10, headline fix — the proxy
+  dials through a freedom outbound by tag; the old translator dropped
+  it, so the config loaded yet passed 0 bytes/s on the phone):
+  `matrix-vless-ws-fragment-json.json` (6 served, England 5 shape:
+  ws, dialerProxy "fragment"), `matrix-vless-ws-dialer-json.json`
+  (7 served, England 2 shape: ws+tls, dialerProxy "dialer").
+  Regenerate with GenDialerProxyConfig.java (same compile line, with
+  /tmp/GenDialerProxyConfig.java instead); it calls toXrayConfig on
+  synthetic payloads with the exact shape of the served ones (dummy
+  UUID / TEST-NET host), mirroring /opt/metavpn/metavpn.sqlite
+  upstream_servers_json ids 594 (England 5) and 597 (England 2).
 
 The three "was failing" files failed on the owner's phone under core
 v26.11.9 with "vless without TLS or other encryption is prohibited...".

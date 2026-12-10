@@ -10,10 +10,17 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -36,7 +43,14 @@ import javax.crypto.spec.SecretKeySpec;
  * with a TUN inbound, DNS, direct/block/dns outbounds and the app's
  * routing rules (ad-block, .ir direct). The {@code proxy} outbound from
  * an Xray JSON input is taken AS-IS — it is already valid Xray; share
- * URIs are parsed into Xray-shaped outbound JSON.</p>
+ * URIs are parsed into Xray-shaped outbound JSON. So is every other
+ * outbound the proxy references by tag (see {@link #translateXrayJson}):
+ * a proxy whose {@code streamSettings.sockopt.dialerProxy} names a
+ * freedom outbound (fragmentation, "fragment"/"dialer" on the served
+ * JSON configs) has that outbound carried verbatim into the built
+ * config, or translation fails loudly — a dangling reference loads
+ * fine and then passes 0 bytes/s, which is how the failure presents
+ * on the phone.</p>
  *
  * <p><b>Core pin (2026-12-09): Xray-core v26.6.27, NOT the latest
  * v26.11.9.</b> Upstream added {@code validateOutboundTransportSecurity}
@@ -357,8 +371,11 @@ public final class ConfigTranslator {
         }
         String payload = decryptedPayload.trim();
         JSONObject proxy;
+        List<JSONObject> extraOutbounds = Collections.emptyList();
         if (payload.startsWith("{")) {
-            proxy = translateXrayJson(payload);
+            JsonTranslation translated = translateXrayJson(payload);
+            proxy = translated.proxy;
+            extraOutbounds = translated.referenced;
         } else {
             proxy = translateUri(payload);
         }
@@ -371,7 +388,7 @@ public final class ConfigTranslator {
         // (v26.6.27, pre-validator) loads them, and the server defines
         // whether the connection then works.
         validateProxyCombination(proxy);
-        return buildXrayConfig(proxy, options);
+        return buildXrayConfig(proxy, extraOutbounds, options);
     }
 
     /**
@@ -390,7 +407,7 @@ public final class ConfigTranslator {
         try {
             String payload = decryptedPayload.trim();
             JSONObject proxy = payload.startsWith("{")
-                    ? translateXrayJson(payload)
+                    ? translateXrayJson(payload).proxy
                     : translateUri(payload);
             JSONObject settings = proxy.optJSONObject("settings");
             if (settings == null) {
@@ -424,10 +441,67 @@ public final class ConfigTranslator {
     }
 
     // ------------------------------------------------------------------
-    // Xray JSON input — the proxy outbound is taken AS-IS
+    // Xray JSON input — the proxy outbound is taken AS-IS, plus every
+    // outbound it references by tag (dialerProxy chain, 2026-12-10)
     // ------------------------------------------------------------------
 
-    private static JSONObject translateXrayJson(String json) {
+    /**
+     * Result of translating a source Xray JSON config: the {@code proxy}
+     * outbound plus every other outbound it references by tag, carried
+     * verbatim from the source JSON so the reference resolves in the
+     * built config. Never contains the proxy itself.
+     */
+    static final class JsonTranslation {
+        final JSONObject proxy;
+        /** Referenced outbounds, verbatim, in source order. */
+        final List<JSONObject> referenced;
+
+        JsonTranslation(JSONObject proxy, List<JSONObject> referenced) {
+            this.proxy = proxy;
+            this.referenced = referenced;
+        }
+    }
+
+    /** One tag reference found inside an outbound: the tag + where it was referenced from. */
+    private static final class TagReference {
+        final String tag;
+        final String via;
+
+        TagReference(String tag, String via) {
+            this.tag = tag;
+            this.via = via;
+        }
+    }
+
+    /**
+     * Translates a source Xray JSON config: the {@code proxy} outbound
+     * AS-IS, plus — since 2026-12-10 — every outbound it references by
+     * tag, resolved transitively and carried verbatim.
+     *
+     * <p>Why: the served JSON configs (13/13) have their vless proxy
+     * dial through a freedom outbound by tag —
+     * {@code streamSettings.sockopt.dialerProxy: "fragment"} (England 5)
+     * or {@code "dialer"} (England 2) — and that outbound carries the
+     * fragmentation behaviour ({@code settings.fragment}). The old code
+     * took ONLY the proxy outbound and rebuilt the rest from scratch,
+     * so the reference dangled: the core loaded, the UI showed
+     * «متصل», the TUN came up — but the proxy outbound could never
+     * dial, so the tunnel passed 0 bytes/s up and down (the exact
+     * symptom on the owner's phone; ping still worked because it is a
+     * direct TCP probe outside the tunnel). Alpha feeds the whole JSON
+     * to Xray, so its fragment outbound stays intact — that is the
+     * whole difference.</p>
+     *
+     * <p>Only REFERENCED outbounds are carried: a source {@code direct}
+     * / {@code block} the proxy never names stays behind (the built
+     * config has its own stubs for those tags). A referenced tag that
+     * is missing from the source JSON fails LOUDLY here with the tag
+     * and the reference named — never a built config that loads yet
+     * can never dial. {@code dialerProxy} is never stripped: the
+     * fragmentation is the anti-censorship behaviour these servers
+     * rely on.</p>
+     */
+    private static JsonTranslation translateXrayJson(String json) {
         JSONObject root;
         try {
             root = new JSONObject(json);
@@ -438,14 +512,18 @@ public final class ConfigTranslator {
         if (outbounds == null) {
             throw new IllegalArgumentException("Xray config has no outbounds array");
         }
-        JSONObject proxy = null;
+        // Index the source outbounds by tag (first occurrence wins).
+        Map<String, JSONObject> byTag = new LinkedHashMap<>();
         for (int i = 0; i < outbounds.length(); i++) {
             JSONObject ob = outbounds.optJSONObject(i);
-            if (ob != null && PROXY_TAG.equals(ob.optString("tag"))) {
-                proxy = ob;
-                break;
+            if (ob != null) {
+                String tag = ob.optString("tag", "");
+                if (!tag.isEmpty() && !byTag.containsKey(tag)) {
+                    byTag.put(tag, ob);
+                }
             }
         }
+        JSONObject proxy = byTag.get(PROXY_TAG);
         if (proxy == null) {
             throw new IllegalArgumentException("Xray config has no outbound tagged \"proxy\"");
         }
@@ -460,7 +538,7 @@ public final class ConfigTranslator {
                 }
                 // AS-IS: the panel's converter already produced valid
                 // Xray for these protocols (streamSettings included).
-                return proxy;
+                break;
             case "hysteria2":
             case "hy2":
             case "tuic":
@@ -471,6 +549,101 @@ public final class ConfigTranslator {
                 throw new IllegalArgumentException(
                         "Unsupported Xray protocol: \"" + protocol + "\" "
                                 + "(supported: vless, vmess, shadowsocks, trojan)");
+        }
+        return new JsonTranslation(proxy, resolveReferencedOutbounds(proxy, byTag));
+    }
+
+    /**
+     * Resolves every outbound the proxy references by tag, transitively
+     * (a referenced outbound may itself reference another). The
+     * returned list is in SOURCE order (stable), verbatim objects.
+     *
+     * @throws IllegalArgumentException naming the referenced tag, the
+     *                                  referencing outbound and the
+     *                                  reference, when the tag is
+     *                                  missing from the source JSON.
+     */
+    private static List<JSONObject> resolveReferencedOutbounds(
+            JSONObject proxy, Map<String, JSONObject> byTag) {
+        Set<String> wanted = new LinkedHashSet<>();
+        ArrayDeque<JSONObject> pending = new ArrayDeque<>();
+        Set<JSONObject> scanned = new HashSet<>();
+        pending.add(proxy);
+        scanned.add(proxy);
+        while (!pending.isEmpty()) {
+            JSONObject ob = pending.removeFirst();
+            for (TagReference ref : referencedTags(ob)) {
+                if (PROXY_TAG.equals(ref.tag)) {
+                    continue; // the proxy itself — already in the built config.
+                }
+                if (!wanted.add(ref.tag)) {
+                    continue; // already queued.
+                }
+                JSONObject target = byTag.get(ref.tag);
+                if (target == null) {
+                    throw new IllegalArgumentException(
+                            "Xray outbound \"" + ob.optString("tag", "?") + "\" references outbound \""
+                                    + ref.tag + "\" via " + ref.via + ", but the source config has no "
+                                    + "outbound with that tag — the proxy could never dial "
+                                    + "(a built config would load yet pass 0 bytes/s)");
+                }
+                if (scanned.add(target)) {
+                    pending.add(target);
+                }
+            }
+        }
+        List<JSONObject> referenced = new ArrayList<>();
+        for (JSONObject ob : byTag.values()) {
+            if (wanted.contains(ob.optString("tag", ""))) {
+                referenced.add(ob);
+            }
+        }
+        return referenced;
+    }
+
+    /**
+     * Tag references inside one outbound object: every string value
+     * under a {@code "dialerProxy"} key (sockopt, top-level or inside
+     * {@code streamSettings} — found by a recursive walk, so the key's
+     * nesting depth does not matter), and every {@code "tag"} value
+     * inside a {@code "proxySettings"} object (outbound chaining).
+     * The outbound's own {@code "tag"} is never a reference.
+     */
+    private static List<TagReference> referencedTags(JSONObject ob) {
+        List<TagReference> refs = new ArrayList<>();
+        collectReferences(ob, refs);
+        return refs;
+    }
+
+    private static void collectReferences(Object node, List<TagReference> refs) {
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            // Chained dials: {"proxySettings": {"tag": "<outbound>", ...}}.
+            JSONObject proxySettings = obj.optJSONObject("proxySettings");
+            if (proxySettings != null) {
+                String tag = proxySettings.optString("tag", "").trim();
+                if (!tag.isEmpty()) {
+                    refs.add(new TagReference(tag, "proxySettings.tag"));
+                }
+            }
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                Object value = obj.opt(key);
+                if ("dialerProxy".equals(key) && value instanceof String) {
+                    String tag = ((String) value).trim();
+                    if (!tag.isEmpty()) {
+                        refs.add(new TagReference(tag, "sockopt.dialerProxy"));
+                    }
+                } else {
+                    collectReferences(value, refs);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectReferences(arr.opt(i), refs);
+            }
         }
     }
 
@@ -1065,7 +1238,8 @@ public final class ConfigTranslator {
     // Xray config assembly
     // ------------------------------------------------------------------
 
-    private static String buildXrayConfig(JSONObject proxy, Options options) {
+    private static String buildXrayConfig(
+            JSONObject proxy, List<JSONObject> extraOutbounds, Options options) {
         try {
             JSONObject config = new JSONObject();
 
@@ -1147,17 +1321,52 @@ public final class ConfigTranslator {
             // default handler when no routing rule matches.
             JSONArray outbounds = new JSONArray();
             outbounds.put(proxy);
-            JSONObject direct = new JSONObject();
-            direct.put("tag", "direct");
-            direct.put("protocol", "freedom");
+            // Outbounds the proxy references by tag, carried verbatim
+            // from the source JSON (dialerProxy chain, 2026-12-10):
+            // e.g. the freedom outbound tagged "fragment"/"dialer"
+            // whose fragment settings the proxy's dials must pass
+            // through. A referenced outbound whose tag collides with a
+            // built-in (direct/block/dns) REPLACES that built-in stub
+            // below — the source's definition is the one the proxy
+            // expects — instead of duplicating the tag (Xray rejects
+            // duplicate outbound tags at instance creation).
+            Map<String, JSONObject> referencedBuiltins = new LinkedHashMap<>();
+            if (extraOutbounds != null) {
+                for (JSONObject extra : extraOutbounds) {
+                    if (extra == null) {
+                        continue;
+                    }
+                    String tag = extra.optString("tag", "");
+                    if (tag.isEmpty() || PROXY_TAG.equals(tag)) {
+                        continue;
+                    }
+                    if ("direct".equals(tag) || "block".equals(tag) || "dns".equals(tag)) {
+                        referencedBuiltins.put(tag, extra);
+                    } else {
+                        outbounds.put(extra);
+                    }
+                }
+            }
+            JSONObject direct = referencedBuiltins.get("direct");
+            if (direct == null) {
+                direct = new JSONObject();
+                direct.put("tag", "direct");
+                direct.put("protocol", "freedom");
+            }
             outbounds.put(direct);
-            JSONObject block = new JSONObject();
-            block.put("tag", "block");
-            block.put("protocol", "blackhole");
+            JSONObject block = referencedBuiltins.get("block");
+            if (block == null) {
+                block = new JSONObject();
+                block.put("tag", "block");
+                block.put("protocol", "blackhole");
+            }
             outbounds.put(block);
-            JSONObject dnsOut = new JSONObject();
-            dnsOut.put("tag", "dns");
-            dnsOut.put("protocol", "dns");
+            JSONObject dnsOut = referencedBuiltins.get("dns");
+            if (dnsOut == null) {
+                dnsOut = new JSONObject();
+                dnsOut.put("tag", "dns");
+                dnsOut.put("protocol", "dns");
+            }
             outbounds.put(dnsOut);
             config.put("outbounds", outbounds);
 

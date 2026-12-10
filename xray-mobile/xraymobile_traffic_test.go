@@ -109,6 +109,38 @@ func swapProxyToFreedom(cfg map[string]any) {
 	cfg["outbounds"] = obs
 }
 
+// swapProxyToFreedomKeepDialerProxy is swapProxyToFreedom for the
+// dialerProxy chain (2026-12-10, headline fix): the proxy becomes
+// freedom (no live server needed) but KEEPS its dialerProxy reference
+// — only that, as sockopt on a plain TCP stream — so its dials still
+// go through the "fragment"/"dialer" freedom outbound, exactly like
+// the real England 5/2 configs. Keeping the whole streamSettings
+// would be wrong: the ws transport + wsSettings belong to the vless
+// handshake, and a freedom outbound with network ws tries to speak
+// WebSocket to the target (nil-conn panic in the core's ws dialer).
+// Dropping the reference entirely (like swapProxyToFreedom) would
+// un-test the fix.
+func swapProxyToFreedomKeepDialerProxy(cfg map[string]any) {
+	obs, _ := cfg["outbounds"].([]any)
+	for i, o := range obs {
+		if m, ok := o.(map[string]any); ok && m["tag"] == "proxy" {
+			swapped := map[string]any{"tag": "proxy", "protocol": "freedom"}
+			if ss, ok := m["streamSettings"].(map[string]any); ok {
+				if so, ok := ss["sockopt"].(map[string]any); ok {
+					if dp, ok := so["dialerProxy"]; ok {
+						swapped["streamSettings"] = map[string]any{
+							"network": "tcp",
+							"sockopt": map[string]any{"dialerProxy": dp},
+						}
+					}
+				}
+			}
+			obs[i] = swapped
+		}
+	}
+	cfg["outbounds"] = obs
+}
+
 // dropPrivateRule removes the private-IP -> direct routing rule, so
 // loopback destinations are routed by the catch-all to "proxy".
 func dropPrivateRule(cfg map[string]any) {
@@ -381,6 +413,179 @@ func TestProtectorInvokedOnOutboundDial(t *testing.T) {
 		t.Logf("protector invoked %d time(s)", n)
 	}
 	proxyStats(t, point)
+}
+
+// TestDialerProxyFragmentChainTraffic (2026-12-10, headline fix):
+// the translator's built config for England 5
+// (matrix-vless-ws-fragment-json.json) has the proxy's
+// streamSettings.sockopt.dialerProxy = "fragment" and a freedom
+// "fragment" outbound with fragment settings. The OLD translator
+// dropped that outbound: the config loaded, the UI showed connected,
+// but the proxy outbound could never dial — 0 bytes/s up and down
+// on the owner's phone, on 13/13 served JSON configs. This test
+// proves the chain passes traffic on a real core: the proxy is
+// swapped to freedom (no live server needed) but KEEPS its
+// dialerProxy + the fragment outbound, and SOCKS traffic must echo
+// with the proxy stats moving — the exact thing that was 0 before.
+func TestDialerProxyFragmentChainTraffic(t *testing.T) {
+	target := net.ParseIP("127.0.0.1").To4()
+	ln, echoPort := echoServer(t, target)
+	defer ln.Close()
+
+	socksPort := freePort(t)
+	cfg := trafficConfig(t, "matrix-vless-ws-fragment-json.json", func(cfg map[string]any) {
+		swapProxyToFreedomKeepDialerProxy(cfg)
+		dropPrivateRule(cfg)
+		cfg["inbounds"] = []any{map[string]any{
+			"tag":      "socks-in",
+			"protocol": "socks",
+			"listen":   "127.0.0.1",
+			"port":     socksPort,
+			"settings": map[string]any{"auth": "noauth", "udp": false},
+		}}
+	})
+
+	// The built config must carry the fragment outbound the proxy's
+	// dialerProxy names — if the translator dropped it, this test
+	// would be testing a config without the chain.
+	var cfgMap map[string]any
+	if err := json.Unmarshal([]byte(cfg), &cfgMap); err != nil {
+		t.Fatal(err)
+	}
+	foundFragment := false
+	for _, o := range cfgMap["outbounds"].([]any) {
+		if m, ok := o.(map[string]any); ok && m["tag"] == "fragment" {
+			foundFragment = true
+		}
+	}
+	if !foundFragment {
+		t.Fatal("testdata drift: built config has no \"fragment\" outbound for the proxy's dialerProxy")
+	}
+
+	rec := &recordingProtector{}
+	point, err := NewXrayPoint(cfg, -1, "")
+	if err != nil {
+		t.Fatalf("NewXrayPoint failed: %v", err)
+	}
+	point.SetProtector(rec)
+	defer runPoint(t, point)()
+	waitRunning(t, point)
+
+	// Minimal SOCKS5 client: greeting + CONNECT to the echo server.
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(socksPort)), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial socks inbound failed: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	resp := make([]byte, 2)
+	if _, err := readFull(conn, resp); err != nil {
+		t.Fatalf("socks greeting reply failed: %v", err)
+	}
+	if resp[0] != 0x05 || resp[1] != 0x00 {
+		t.Fatalf("socks greeting rejected: %v", resp)
+	}
+	req := []byte{0x05, 0x01, 0x00, 0x01}
+	req = append(req, target...)
+	req = append(req, byte(echoPort>>8), byte(echoPort))
+	if _, err := conn.Write(req); err != nil {
+		t.Fatal(err)
+	}
+	rep := make([]byte, 10)
+	if _, err := readFull(conn, rep); err != nil {
+		t.Fatalf("socks connect reply failed: %v", err)
+	}
+	if rep[0] != 0x05 || rep[1] != 0x00 {
+		t.Fatalf("socks connect rejected: %v", rep)
+	}
+	if _, err := conn.Write([]byte("hello-fragment")); err != nil {
+		t.Fatal(err)
+	}
+	echo := make([]byte, len("hello-fragment"))
+	if _, err := readFull(conn, echo); err != nil {
+		js, _ := point.QueryStatsJSON("proxy")
+		t.Fatalf("no echo through the dialerProxy chain: %v (protector invocations=%d, proxy stats=%s)",
+			err, rec.invocations(), js)
+	}
+	if string(echo) != "hello-fragment" {
+		t.Fatalf("echo mismatch: %q", echo)
+	}
+
+	// A second payload on the same connection: sustained bidirectional
+	// flow through the chain, not a single lucky packet.
+	if _, err := conn.Write([]byte("second-payload")); err != nil {
+		t.Fatal(err)
+	}
+	echo2 := make([]byte, len("second-payload"))
+	if _, err := readFull(conn, echo2); err != nil {
+		t.Fatalf("second echo failed: %v", err)
+	}
+	if string(echo2) != "second-payload" {
+		t.Fatalf("second echo mismatch: %q", echo2)
+	}
+
+	// Close first (splice-path stats lag — see
+	// TestProtectorInvokedOnOutboundDial).
+	_ = conn.Close()
+	time.Sleep(500 * time.Millisecond)
+
+	if n := rec.invocations(); n == 0 {
+		t.Fatal("socket protector was NEVER invoked for the outbound dial " +
+			"(the fragment chain's dials never left the core)")
+	} else {
+		t.Logf("protector invoked %d time(s)", n)
+	}
+	// Traffic through BOTH handlers of the chain: the proxy's uplink
+	// AND the fragment's uplink must have moved — that is the proof
+	// the dials went through the fragment outbound, not around it.
+	// (Downlink is deliberately NOT asserted here: on the dialerProxy
+	// chain the outbound downlink counters stay 0 even while traffic
+	// flows both ways — observed up=28/down=0 on proxy AND fragment
+	// while the connection was open and after close + a 10 s poll,
+	// while the same setup without the chain flushes down within ~1 s
+	// of close. That is the core's splice/EOF accounting on the
+	// redirect path (transport/internet/dialer.go redirect()), not a
+	// traffic failure — the two echoes above prove downlink data
+	// flowed. It likely affects the phone's live-speed readout, which
+	// polls these same counters: follow-up, not this fix.)
+	chainUplinkStats(t, point)
+}
+
+// chainUplinkStats polls until the proxy AND the fragment outbound
+// have counted uplink bytes (or fails): traffic passed through both
+// handlers of the dialerProxy chain.
+func chainUplinkStats(t *testing.T, p *XrayPoint) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		upProxy := statsUp(t, p, "proxy")
+		upFragment := statsUp(t, p, "fragment")
+		if upProxy > 0 && upFragment > 0 {
+			t.Logf("chain uplink: proxy=%d fragment=%d", upProxy, upFragment)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("chain uplink stats never moved (proxy/fragment)")
+}
+
+func statsUp(t *testing.T, p *XrayPoint, tag string) int64 {
+	t.Helper()
+	js, err := p.QueryStatsJSON(tag)
+	if err != nil {
+		t.Fatalf("QueryStatsJSON(%s) failed: %v", tag, err)
+	}
+	var s struct {
+		Up   int64 `json:"up"`
+		Down int64 `json:"down"`
+	}
+	if err := json.Unmarshal([]byte(js), &s); err != nil {
+		t.Fatalf("stats JSON unparsable: %v (%s)", err, js)
+	}
+	return s.Up
 }
 
 // --- TUN test (needs /dev/net/tun; skipped in CI) -----------------------
