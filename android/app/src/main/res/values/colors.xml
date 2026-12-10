@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- BUG 2 round 2 (2026-12-10): single source of truth for the branded
-         splash's first-frame background. The Compose splash gradient starts
-         at primaryContainer, which is BrandMint in Theme.kt (both the light
-         and the dark mint scheme); the launch theme reads the same value
-         here. SplashHoldThemeTest pins the two together, so neither side
-         can drift apart again. -->
-    <color name="splash_background">#2DBE8C</color>
+    <!-- Splash background (2026-12-10, mint-flash fix): NEUTRAL dark,
+         NOT the mint accent. The OS (system) splash is a static
+         resource — it can never know the user's accent — so painting
+         it mint flashed mint for a fraction of a second on every cold
+         start whenever the user had picked any other accent (or a
+         custom colour), before the branded Compose splash (which uses
+         the loaded accent) painted over it. A neutral dark background
+         + the bare white M never pretends to be any accent, so there
+         is no wrong-colour flash on theme change or cold start; the
+         branded splash, gated on the theme actually being loaded
+         (AppViewModel.themeLoaded / MainActivity), paints the real
+         accent from its first frame. The value matches the dark
+         theme's background (#0F1715) and the launch theme's
+         windowBackground, so any show-through is dark, never mint.
+         MIUI/HyperOS forced-dark caveat (documented before): MIUI
+         forces the OS splash background dark anyway — a dark neutral
+         is exactly what it derives, so the handoff stays close there
+         too. SplashHoldThemeTest pins this value (neutral, != mint)
+         in both day and night. -->
+    <color name="splash_background">#0F1715</color>
 </resources>

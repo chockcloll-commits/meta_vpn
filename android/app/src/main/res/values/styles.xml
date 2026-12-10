@@ -92,22 +92,24 @@
              night-mode lookup could fall back to a default/dark colour
              (cf. bootsplash #390: MIUI + night mode -> black background).
              The background and the icon background both read
-             @color/splash_background — the same value the Compose splash
-             gradient starts at (BrandMint in Theme.kt) — and the icon is
-             now @drawable/splash_icon, the M alone at exactly the branded
-             M's size. The icon background stays mint on purpose: on AOSP
-             it is a mint circle on a mint background, i.e. invisible;
-             on MIUI it keeps the icon tile mint, which is also what
-             MIUI's forced-dark background is derived from — dropping it
-             risks MIUI falling back to black (bootsplash #390).
+             @color/splash_background — NEUTRAL dark since the
+             2026-12-10 mint-flash fix (a static resource can never
+             know the user's accent, so the OS splash must not be
+             mint: it flashed mint on every cold start after any other
+             accent was picked). The icon is @drawable/splash_icon,
+             the M alone at exactly the branded M's size. The icon
+             background is the same neutral: on AOSP it is a dark
+             circle on a dark background, i.e. invisible; on MIUI it
+             keeps the icon tile dark, which is also what MIUI's
+             forced-dark background is derived from.
              HONEST LIMIT: on MIUI/HyperOS in dark mode the system
-             FORCES the splash background dark (a dark Monet derivation
-             of the mint, #007348 here) and no app-side API can stop it
-             — only Xposed modules can. So on that phone the OS splash
-             background will still be dark green, not mint; what this
-             fix removes is every OTHER difference (tile, icon, all
-             theme values), and the OS splash is visible only until the
-             first Compose frame. -->
+             FORCES the splash background dark and no app-side API can
+             stop it — only Xposed modules can. A dark neutral is
+             exactly what it derives, so the OS splash stays close to
+             the branded splash there; what this fix removes is every
+             OTHER difference (tile, icon, all theme values), and the
+             OS splash is visible only until the first Compose frame
+             with the real accent loaded. -->
         <item name="windowSplashScreenBackground">@color/splash_background</item>
         <item name="android:windowSplashScreenBackground">@color/splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>

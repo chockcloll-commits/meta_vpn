@@ -16,7 +16,10 @@ import com.meta.vpn.tunnel.TunnelBridge
  * auth interceptor) → MetaRepository (panel API) → FcmManager.
  * TunnelBridge is independent (talks to MetaVpnService directly).
  */
-class AppContainer(context: Context) {
+class AppContainer(
+    context: Context,
+    repositoryOverride: ((MetaApiClient, PreferencesStore) -> MetaRepository)? = null,
+) {
 
     private val appContext = context.applicationContext
 
@@ -24,7 +27,18 @@ class AppContainer(context: Context) {
 
     val apiClient: MetaApiClient by lazy { MetaApiClient(preferencesStore) }
 
-    val repository: MetaRepository by lazy { MetaRepository(apiClient, preferencesStore) }
+    /**
+     * Test seam: a fake repository (scripted panel service) so the
+     * session-restore regression test can drive the real launch path
+     * without a live panel. The factory receives the container's own
+     * [apiClient] / [preferencesStore] — the repository MUST share
+     * them (the token lives on the api client), so the seam is a
+     * factory, not a prebuilt instance. Production passes nothing.
+     */
+    val repository: MetaRepository by lazy {
+        repositoryOverride?.invoke(apiClient, preferencesStore)
+            ?: MetaRepository(apiClient, preferencesStore)
+    }
 
     val tunnelBridge: TunnelBridge by lazy { TunnelBridge(appContext) }
 

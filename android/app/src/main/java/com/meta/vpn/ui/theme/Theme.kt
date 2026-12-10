@@ -211,15 +211,18 @@ private fun lightSurfaces(base: Color): Map<String, Color> {
 }
 
 /**
- * BUG 2 round 2 (2026-12-10): single source of truth for the branded
- * splash's first-frame background. The Compose splash gradient starts
- * at primaryContainer, which is this colour in BOTH mint schemes
- * (light and dark); the Android launch theme reads the same value as
- * @color/splash_background (res/values/colors.xml). SplashHoldThemeTest
- * pins the resource value to this constant, so neither side can drift.
+ * The mint accent's container colour: the Compose splash gradient
+ * starts at primaryContainer, which is this colour in BOTH mint
+ * schemes (light and dark) — so for mint users the branded splash
+ * is mint. It is NOT the system splash background any more:
+ * @color/splash_background (res/values/colors.xml) is a NEUTRAL
+ * dark since the 2026-12-10 mint-flash fix — a static resource can
+ * never know the user's accent, so the OS splash must not pretend
+ * to be any accent. SplashHoldThemeTest pins the two apart.
  * (The two "#2DBE8C" literals left below, in deriveCustomAccent /
- * metaColorScheme, are the CUSTOM-accent fallback pick, not the splash
- * source — leave them.)
+ * metaColorScheme, are the CUSTOM-accent fallback pick — used only
+ * when a stored custom hex fails to parse — not the splash source.
+ * Leave them.)
  */
 val BrandMint: Color = "#2DBE8C".toMetaColor()
 
@@ -600,12 +603,12 @@ fun MetaTheme(
             window.statusBarColor = colorScheme.surface.toArgb()
             window.navigationBarColor = colorScheme.surface.toArgb()
             // GREEN-BAND FIX (2026-12-09): the launch theme's window
-            // background is mint (#2dbe8c) for the system splash. The
-            // window keeps that background for the activity's whole
-            // life, so any region Compose leaves unpainted would show
-            // mint on every screen. Repaint it to the theme surface
-            // here, on every theme change, so a show-through can only
-            // ever be surface-coloured — never mint.
+            // background is the neutral splash colour for the system
+            // splash. The window keeps that background for the
+            // activity's whole life, so any region Compose leaves
+            // unpainted would show it on every screen. Repaint it to
+            // the theme surface here, on every theme change, so a
+            // show-through can only ever be surface-coloured.
             window.setBackgroundDrawable(
                 android.graphics.drawable.ColorDrawable(colorScheme.surface.toArgb()),
             )

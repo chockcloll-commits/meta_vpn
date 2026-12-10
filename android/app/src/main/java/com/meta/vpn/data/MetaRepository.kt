@@ -172,16 +172,50 @@ class MetaRepository(
     }
 
     /** Returns the user for a stored token, or null (401 clears the token). */
-    suspend fun validateSession(): AuthUser? {
-        if (api.token == null) return null
+    /**
+     * Result of a session check — distinguished, not collapsed to
+     * null. The old [validateSession] returned null for BOTH "no
+     * session" and "the check itself failed" (network blip, slow
+     * panel, timeout), so a transient failure on launch routed a
+     * logged-in user to Login (2026-12-10 race: reopening the app
+     * fixed it, because the second check succeeded).
+     */
+    sealed interface SessionCheck {
+        /** A valid session: the panel accepted the stored token. */
+        data class Authenticated(val user: AuthUser?) : SessionCheck
+        /** No session: no token, or the panel 401'd it (token cleared). */
+        data object NoSession : SessionCheck
+        /** The check itself failed (network / timeout / 5xx) — the
+         * session state is UNKNOWN, not logged-out. Callers must
+         * retry, never route to Login on this. */
+        data object TransientFailure : SessionCheck
+    }
+
+    /**
+     * Session check that distinguishes "no session" from "check
+     * failed". A 401 clears the stored token (genuinely logged out);
+     * any other failure is [SessionCheck.TransientFailure].
+     */
+    suspend fun checkSession(): SessionCheck {
+        if (api.token == null) return SessionCheck.NoSession
         return try {
-            call { service.authUser() }.authUser
+            SessionCheck.Authenticated(call { service.authUser() }.authUser)
         } catch (e: ApiException) {
             if (e.status == 401) {
                 api.token = null
                 prefs.setToken(null)
+                SessionCheck.NoSession
+            } else {
+                SessionCheck.TransientFailure
             }
-            null
+        }
+    }
+
+    /** Backwards-compatible wrapper: null on both NoSession and TransientFailure. */
+    suspend fun validateSession(): AuthUser? {
+        return when (val check = checkSession()) {
+            is SessionCheck.Authenticated -> check.user
+            SessionCheck.NoSession, SessionCheck.TransientFailure -> null
         }
     }
 
@@ -241,7 +275,10 @@ class MetaRepository(
     /**
      * Same flattening as applyServerData() in www/app.js: folders with
      * real (non-placeholder) children become countries; standalone nodes
-     * (no children, has a link) become their own one-node group.
+     * (no children, with or without a config) become their own one-node
+     * group — a config-less standalone folder still renders its name
+     * (expired accounts get names only); a connect attempt on it shows
+     * the expiry message instead.
      * Placeholder leaves are hidden entirely — they are not real
      * servers. Display names are 'Country · Label'; the row shows the
      * label as the title and the country as the subtitle.
@@ -276,7 +313,12 @@ class MetaRepository(
                         ),
                     )
                 }
-                if (folder.suggested.asLenientBoolean() && kids.isEmpty() && folder.link != null) {
+                // A folder with no children and no config is a real,
+                // expired-account server: its name still renders (the
+                // panel strips the config, not the server). The old
+                // `folder.link != null` requirement is dropped — a
+                // config-less server must never vanish (2026-12-10).
+                if (folder.suggested.asLenientBoolean() && kids.isEmpty()) {
                     if (flaggedId == null) flaggedId = countryId
                 }
                 if (realKids.isNotEmpty()) {
@@ -290,7 +332,7 @@ class MetaRepository(
                         ),
                     )
                     realKids.forEach(addNode)
-                } else if (folder.link != null && folder.isPlaceholder != true) {
+                } else if (folder.isPlaceholder != true) {
                     countries.add(
                         ServerCountry(
                             id = countryId,

@@ -15,8 +15,12 @@ import com.meta.vpn.ui.theme.AccentKey
 import com.meta.vpn.ui.theme.ThemeMode
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
@@ -62,7 +66,35 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     val customColor: StateFlow<String> = prefs.customColor
         .stateIn(viewModelScope, SharingStarted.Eagerly, "#2dbe8c")
 
+    /**
+     * True once the stored theme / accent / custom colour have
+     * actually been read from DataStore (2026-12-10 mint-flash fix).
+     * Until then the three flows above carry their MINT defaults —
+     * the brand default, not the user's pick — so any Compose frame
+     * painted before this flips is a mint frame. MainActivity keeps
+     * the (neutral) system splash up until this is true, so the
+     * first painted frame already carries the real accent.
+     */
+    private val _themeLoaded = MutableStateFlow(false)
+    val themeLoaded: StateFlow<Boolean> = _themeLoaded.asStateFlow()
+
     // -- Session ------------------------------------------------------------
+    /**
+     * Session state, distinguished from the start (2026-12-10 race
+     * fix). [UNKNOWN] means "not yet known" — the app must NEVER
+     * route to Login while UNKNOWN: a transient check failure is not
+     * a logged-out user. Only a definitive answer ([AUTHENTICATED]
+     * or [ANONYMOUS]) may decide the start destination.
+     */
+    enum class SessionState { UNKNOWN, AUTHENTICATED, ANONYMOUS }
+
+    private val _sessionState = MutableStateFlow(SessionState.UNKNOWN)
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
+
+    /** True once the stored token has actually been read (null = no token). */
+    private val _hasStoredToken = MutableStateFlow<Boolean?>(null)
+    val hasStoredToken: StateFlow<Boolean?> = _hasStoredToken.asStateFlow()
+
     private val _profile = MutableStateFlow<AuthUser?>(null)
     val profile: StateFlow<AuthUser?> = _profile.asStateFlow()
 
@@ -102,6 +134,10 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
     init {
         viewModelScope.launch { startup() }
         viewModelScope.launch { collectFcmEvents() }
+        viewModelScope.launch {
+            combine(prefs.theme, prefs.accent, prefs.customColor) { _, _, _ -> }.first()
+            _themeLoaded.value = true
+        }
     }
 
     private suspend fun startup() {
@@ -115,15 +151,12 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
         coroutineScope {
             // 1. Restore session (needs the stored token) and
             // 2. splash policy (public, independent) — concurrently.
-            val session = async {
-                val storedToken = prefs.getToken()
-                if (storedToken != null) {
-                    container.apiClient.token = storedToken
-                    repository.validateSession()
-                } else {
-                    null
-                }
-            }
+            // Session restore is the racy part (2026-12-10): a single
+            // failed validation used to land a logged-in user on
+            // Login, and nothing re-routed afterwards. The check is
+            // now distinguished + retried (see restoreSession), and
+            // the splash route waits for a KNOWN session state.
+            val session = async { restoreSession() }
             val splash = async { refreshSplash(force = true) }
             val user = session.await()
             // Screenshot seam: a test-installed session survives
@@ -132,7 +165,12 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
             // wiped here when the (unreachable) restore returns null.
             if (!screenshotSessionLocked) {
                 _profile.value = user
-                _loggedIn.value = user != null
+                // Logged-in follows the SESSION STATE, not the
+                // profile: an optimistic restore (token stored, panel
+                // unreachable) has no profile yet but the user IS
+                // logged in — deriving this from `user != null` would
+                // route them to Login (the exact 2026-12-10 bug).
+                _loggedIn.value = _sessionState.value == SessionState.AUTHENTICATED
             }
             splash.await()
         }
@@ -170,6 +208,73 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
             }
         }
         if (!testHoldStartupDone) _startupDone.value = true
+    }
+
+    /**
+     * Session restore with the 2026-12-10 race fixed.
+     *
+     * - No stored token → [SessionState.ANONYMOUS] immediately.
+     * - The panel check is retried on transient failure (up to
+     *   [SESSION_RESTORE_ATTEMPTS] attempts, 1 s then 2 s apart,
+     *   each attempt bounded by [SESSION_CHECK_TIMEOUT_MS] so a hung
+     *   panel cannot stall the launch for its full 15 s timeouts).
+     * - If every attempt fails transiently WITH a stored token, the
+     *   session is optimistically [SessionState.AUTHENTICATED] (the
+     *   token was valid last launch; a network blip is far likelier
+     *   than a revoked token) and a background re-validation runs:
+     *   a later 401 logs the user out then — but never a false
+     *   logged-out first frame.
+     * - Returns the profile (null when anonymous or optimistically
+     *   authenticated with an unknown profile).
+     */
+    private suspend fun restoreSession(): AuthUser? {
+        val storedToken = prefs.getToken()
+        _hasStoredToken.value = storedToken != null
+        if (storedToken == null) {
+            _sessionState.value = SessionState.ANONYMOUS
+            return null
+        }
+        container.apiClient.token = storedToken
+        var attempt = 0
+        while (true) {
+            attempt++
+            val check = withTimeoutOrNull(SESSION_CHECK_TIMEOUT_MS) {
+                repository.checkSession()
+            } ?: MetaRepository.SessionCheck.TransientFailure
+            when (check) {
+                is MetaRepository.SessionCheck.Authenticated -> {
+                    _sessionState.value = SessionState.AUTHENTICATED
+                    return check.user
+                }
+                MetaRepository.SessionCheck.NoSession -> {
+                    _sessionState.value = SessionState.ANONYMOUS
+                    return null
+                }
+                MetaRepository.SessionCheck.TransientFailure -> {
+                    if (attempt >= SESSION_RESTORE_ATTEMPTS) {
+                        // Optimistic: keep the user in, re-check in
+                        // the background (a 401 there logs out then).
+                        _sessionState.value = SessionState.AUTHENTICATED
+                        viewModelScope.launch { revalidateSessionInBackground() }
+                        return null
+                    }
+                    delay(if (attempt == 1) SESSION_RETRY_DELAY_1_MS else SESSION_RETRY_DELAY_2_MS)
+                }
+            }
+        }
+    }
+
+    /** Background re-validation after an optimistic restore: a 401 logs out, anything else keeps the session. */
+    private suspend fun revalidateSessionInBackground() {
+        when (repository.checkSession()) {
+            is MetaRepository.SessionCheck.Authenticated -> Unit // Session confirmed; nothing to do.
+            MetaRepository.SessionCheck.NoSession -> {
+                _profile.value = null
+                _loggedIn.value = false
+                _sessionState.value = SessionState.ANONYMOUS
+            }
+            MetaRepository.SessionCheck.TransientFailure -> Unit // Stay optimistic; next launch retries.
+        }
     }
 
     /** One splash fetch per minute unless forced (same cache as the web client). */
@@ -321,6 +426,13 @@ class AppViewModel(private val container: AppContainer) : BaseViewModel() {
 
     companion object {
         private const val SPLASH_CACHE_MS = 60_000L
+        /** Session-restore retries (2026-12-10 race fix): 3 attempts total. */
+        const val SESSION_RESTORE_ATTEMPTS = 3
+        /** Each restore attempt is bounded so a hung panel cannot stall launch. */
+        const val SESSION_CHECK_TIMEOUT_MS = 10_000L
+        /** Back-off between restore attempts (1 s, then 2 s). */
+        const val SESSION_RETRY_DELAY_1_MS = 1_000L
+        const val SESSION_RETRY_DELAY_2_MS = 2_000L
 
         fun normalizeHex(hex: String): String? {
             val cleaned = hex.trim().removePrefix("#")

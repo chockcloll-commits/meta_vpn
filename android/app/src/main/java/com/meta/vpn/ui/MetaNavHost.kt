@@ -285,6 +285,10 @@ fun MetaNavHost(
                         onNavigateToSettings = { navigateTab(Routes.SETTINGS) },
                         homeViewModel = homeViewModel,
                         messagesViewModel = messagesViewModel,
+                        // Session profile carries `expiry_date` for the
+                        // Home expiry banner (already fetched at
+                        // startup by AppViewModel — no extra call).
+                        profile = appViewModel.profile,
                     )
                     serversGraph(
                         container = container,
@@ -338,11 +342,15 @@ fun MetaNavHost(
  */
 private const val SPLASH_MIN_VISIBLE_MS = 1_500L
 private const val SPLASH_FAILSAFE_MS = 5_000L
+/** Extra failsafe wait while the session state is still UNKNOWN (2026-12-10 race fix). */
+private const val SPLASH_SESSION_FAILSAFE_EXTRA_MS = 10_000L
 
 @Composable
 private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostController) {
     val startupDone by appViewModel.startupDone.collectAsState()
     val loggedIn by appViewModel.loggedIn.collectAsState()
+    val sessionState by appViewModel.sessionState.collectAsState()
+    val hasStoredToken by appViewModel.hasStoredToken.collectAsState()
     val tourDone by appViewModel.tourDone.collectAsState()
     val maintenance by appViewModel.maintenanceActive.collectAsState()
     val forceUpdate by appViewModel.forceUpdateRequired.collectAsState()
@@ -381,8 +389,17 @@ private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostContro
         delay(SPLASH_MIN_VISIBLE_MS)
         minBeatElapsed = true
     }
-    LaunchedEffect(startupDone, minBeatElapsed) {
-        if (startupDone && minBeatElapsed) navigateOnward(fullDestination())
+    LaunchedEffect(startupDone, minBeatElapsed, sessionState) {
+        // The start destination is decided ONLY once the session
+        // state is actually KNOWN (2026-12-10 race fix): routing on
+        // startupDone alone could land a logged-in user on Login
+        // when the session check was still in flight or had failed
+        // transiently. UNKNOWN here means "wait" — the failsafe
+        // below is the only path that ever routes while UNKNOWN, and
+        // it routes optimistically Home when a token is stored.
+        if (startupDone && minBeatElapsed && sessionState != AppViewModel.SessionState.UNKNOWN) {
+            navigateOnward(fullDestination())
+        }
     }
     // Failsafe: a hung startup must never pin the splash. After the
     // cap, go onward on whatever state is known (logged-in → home,
@@ -391,8 +408,23 @@ private fun SplashRoute(appViewModel: AppViewModel, navController: NavHostContro
     // startup — the login screen re-enforces forced update after
     // sign-in, and the tour runs on the next launch once its flag
     // is read.
+    //
+    // Session-race rule (2026-12-10): while the session is still
+    // UNKNOWN the failsafe waits up to an extra 10 s for a
+    // definitive answer instead of routing to Login on a guess.
+    // After that cap, a stored token still means Home (optimistic —
+    // the background re-validation logs out on a real 401); only
+    // "no token" routes to Login.
     LaunchedEffect(Unit) {
         delay(SPLASH_FAILSAFE_MS)
-        navigateOnward(if (loggedIn) Routes.HOME else Routes.LOGIN)
+        if (sessionState == AppViewModel.SessionState.UNKNOWN) {
+            delay(SPLASH_SESSION_FAILSAFE_EXTRA_MS)
+        }
+        val destination = if (sessionState == AppViewModel.SessionState.UNKNOWN) {
+            if (hasStoredToken == true) Routes.HOME else Routes.LOGIN
+        } else {
+            if (loggedIn) Routes.HOME else Routes.LOGIN
+        }
+        navigateOnward(destination)
     }
 }

@@ -1,6 +1,7 @@
 package com.meta.vpn
 
 import android.content.Context
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertIsDisplayed
@@ -18,6 +19,7 @@ import com.meta.vpn.ui.theme.BrandMint
 import com.meta.vpn.ui.theme.MetaTheme
 import com.meta.vpn.ui.theme.ThemeMode
 import com.meta.vpn.ui.theme.metaColorScheme
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,6 +27,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -109,44 +112,70 @@ class SplashHoldThemeTest {
         }
     }
 
-    // -- Bug 2 round 2: OS splash == branded splash first frame ------------
-    // 2026-12-10: Arshia's phone (POCO X3 NFC, MIUI, dark mode) showed a
-    // flat dark-green screen (#007348) + the big launcher icon as a mint
-    // tile — nothing like the branded splash. The launch theme pointed
-    // the icon at @mipmap/ic_launcher (tile + M) and set only the
-    // library splash attrs, with no values-night twin. These tests pin
-    // the theme to the branded first frame: background = the Compose
-    // splash gradient's top stop, icon = the M alone, icon background =
-    // the same mint — in both attr forms (library + android:) and in
-    // night mode. Robolectric cannot render the true OS splash, so
-    // identity of the resolved values IS the proof: both sides read
-    // one shared constant (@color/splash_background == BrandMint) and
-    // one shared drawable (R.drawable.splash_icon, the MLogo geometry).
+    // -- Bug 2 round 2 + mint-flash fix: OS splash is NEUTRAL ----------
+    // 2026-12-10 (first round): Arshia's phone (POCO X3 NFC, MIUI, dark
+    // mode) showed a flat dark-green screen (#007348) + the big launcher
+    // icon as a mint tile — nothing like the branded splash. The launch
+    // theme pointed the icon at @mipmap/ic_launcher (tile + M) and set
+    // only the library splash attrs, with no values-night twin. Those
+    // tests pin the icon (M alone, @drawable/splash_icon) and the attrs
+    // in both forms (library + android:) and in night mode.
+    //
+    // 2026-12-10 (mint-flash fix): the round-2 fix ALSO made the OS
+    // splash mint (@color/splash_background == BrandMint) — which is
+    // exactly what flashed mint for a fraction of a second on every
+    // cold start after the user picked any other accent: a static
+    // resource can never know the user's accent. The OS splash is
+    // NEUTRAL dark now (#0F1715, the dark theme's background), the
+    // icon background with it, and the branded Compose splash paints
+    // the real (loaded) accent from its first frame — MainActivity
+    // holds the system splash until AppViewModel.themeLoaded. These
+    // tests pin the split: OS splash neutral and != mint, Compose
+    // splash still mint for mint users and the picked colour for a
+    // custom accent. Robolectric cannot render the true OS splash, so
+    // identity of the resolved values IS the proof.
 
     @Test
-    fun launchSplash_matchesBrandedFirstFrame() {
+    fun launchSplash_isNeutralNotMint() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        // One constant, both sides: the @color resource must carry the
-        // same value as the Kotlin constant the branded splash paints.
+        // The OS splash background must be the neutral dark — never
+        // mint, whatever accent the user picked.
         assertEquals(
-            "R.color.splash_background must equal BrandMint — the launch " +
-                "theme and the Compose splash gradient share this value",
-            BrandMint.toArgb(),
+            "R.color.splash_background must be the neutral dark #0F1715 — " +
+                "a static resource can never know the user's accent",
+            0xFF0F1715.toInt(),
             context.getColor(R.color.splash_background),
         )
-        // The branded splash gradient starts at primaryContainer, in
-        // BOTH themes (the splash is mint in light and dark alike).
+        assertFalse(
+            "the OS splash must never be mint (the flash this fix removes)",
+            context.getColor(R.color.splash_background) == BrandMint.toArgb(),
+        )
+        // The branded splash gradient still starts at primaryContainer:
+        // mint for mint users, in BOTH themes.
         assertEquals(
-            "branded splash gradient top (light) must be BrandMint",
+            "branded splash gradient top (light, mint) must be BrandMint",
             BrandMint.toArgb(),
             metaColorScheme(AccentKey.MINT, "#2dbe8c", dark = false)
                 .primaryContainer.toArgb(),
         )
         assertEquals(
-            "branded splash gradient top (dark) must be BrandMint",
+            "branded splash gradient top (dark, mint) must be BrandMint",
             BrandMint.toArgb(),
             metaColorScheme(AccentKey.MINT, "#2dbe8c", dark = true)
                 .primaryContainer.toArgb(),
+        )
+        // ... and the picked colour for a custom accent — provably
+        // NOT the OS splash value, so no mint flash is possible.
+        val customTop = metaColorScheme(AccentKey.CUSTOM, "#3b82f6", dark = false)
+            .primaryContainer.toArgb()
+        assertEquals(
+            "branded splash gradient top (custom blue) must be the picked hex",
+            0xFF3B82F6.toInt(),
+            customTop,
+        )
+        assertFalse(
+            "a custom accent's splash must differ from the OS splash",
+            customTop == context.getColor(R.color.splash_background),
         )
         // The launch theme, library attrs (what core-splashscreen reads):
         val libAttrs = intArrayOf(
@@ -210,7 +239,8 @@ class SplashHoldThemeTest {
         // The night twin (values-night/styles.xml) must carry IDENTICAL
         // splash values: without it a night-mode lookup falls back to a
         // default — on MIUI that is its forced-dark derivation (or plain
-        // black, cf. bootsplash #390).
+        // black, cf. bootsplash #390). The values are the NEUTRAL
+        // splash background now (mint-flash fix), identical day/night.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val attrs = intArrayOf(
             androidx.core.splashscreen.R.attr.windowSplashScreenBackground,
@@ -231,6 +261,34 @@ class SplashHoldThemeTest {
             assertEquals(R.color.splash_background, ta.getResourceId(5, 0))
             ta.recycle()
         }
+    }
+
+    // -- Mint-flash fix: the theme must actually be loaded ---------------
+
+    @Test
+    fun themeLoaded_becomesTrueAfterPrefsRead() {
+        // MainActivity holds the (neutral) system splash until the
+        // stored theme is read — before that the theme flows still
+        // carry their MINT defaults, so releasing earlier would flash
+        // a mint branded splash for a non-mint user. The flag must
+        // flip once DataStore answers (local disk read, fast).
+        val c = container()
+        val appViewModel = AppViewModel(c)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!appViewModel.themeLoaded.value) {
+            assertTrue(
+                "themeLoaded must flip once the stored theme is read",
+                System.currentTimeMillis() < deadline,
+            )
+            // The Main looper is PAUSED under Robolectric: the
+            // `combine(...).first()` in AppViewModel's init runs on
+            // Main, so a bare Thread.sleep never lets it resume —
+            // pump the looper so its delays/dispatches advance
+            // (2026-12-10 fix for this test's failure).
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            Thread.sleep(50)
+        }
+        assertTrue(appViewModel.themeLoaded.value)
     }
 
     // -- Bug 2: branded splash hold ----------------------------------------

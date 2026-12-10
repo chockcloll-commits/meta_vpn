@@ -4,7 +4,8 @@
          2026-12-10). A style is NOT merged across qualifiers: in night
          mode this file replaces values/styles.xml wholesale, so it
          carries the FULL item list with IDENTICAL splash values — the
-         branded mint, the M-alone icon, the mint icon background.
+         neutral splash background, the M-alone icon, the neutral icon
+         background.
          Without this file a night-mode lookup of the launch theme had
          no night-qualified values at all; MIUI in night mode then fell
          back to its own dark derivation (and other reports, e.g.
