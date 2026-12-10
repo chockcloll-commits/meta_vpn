@@ -31,11 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -128,6 +130,14 @@ fun HomeScreen(
     LaunchedEffect(viewModel) {
         viewModel.toast.collect { toast = it }
     }
+    // Bug-3 (2026-12-10): this ViewModel is created once, at app
+    // launch — before login on a fresh install — so its `init` load
+    // runs with no token and the panel 401s it. Every entry to Home
+    // re-ensures a list is loaded (a no-op once one exists); without
+    // this the card shows the false empty state forever after login.
+    LaunchedEffect(viewModel) {
+        viewModel.ensureServersLoaded()
+    }
     LaunchedEffect(toast) {
         if (toast != null) {
             delay(2200)
@@ -217,8 +227,10 @@ fun HomeScreen(
                 SelectedServerSection(
                     selectedServer = ui.selectedServer,
                     serversLoading = ui.serversLoading,
+                    serversLoadError = ui.serversLoadError,
                     chipText = viewModel.chipText,
                     onCardClick = onNavigateToServers,
+                    onRetryServers = { viewModel.retryServers() },
                 )
 
                 // 6. House ad slot (hidden with zero height when empty/disabled).
@@ -715,8 +727,10 @@ private fun PulsingDot() {
 private fun SelectedServerSection(
     selectedServer: SelectedServer?,
     serversLoading: Boolean,
+    serversLoadError: Boolean,
     chipText: kotlinx.coroutines.flow.StateFlow<String?>,
     onCardClick: () -> Unit,
+    onRetryServers: () -> Unit,
 ) {
     // Collected here (not in HomeScreen) so the 1 s bridge tick
     // recomposes this section's chip only.
@@ -767,6 +781,37 @@ private fun SelectedServerSection(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(28.dp),
                     )
+                }
+                return@Card
+            }
+            if (serversLoadError && selectedServer == null) {
+                // Bug-3 (2026-12-10): the fetch failed with no list at
+                // all — an honest error state with retry. The empty
+                // text below must ONLY show when the panel truly
+                // returns zero servers, never for a failed fetch.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "به سرور متصل نشد؛ اینترنت را بررسی کنید",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onRetryServers) {
+                        Text(text = "تلاش دوباره")
+                    }
                 }
                 return@Card
             }
