@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -174,7 +175,20 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(16.dp))
+                // Narrow-width error-state compaction (visual gate 38,
+                // 2026-12-10): at 360dp the taller Home (stat cards +
+                // server area) pushed the error card + «تلاش دوباره»
+                // button behind the floating bottom nav. Only when
+                // narrow (< 380dp) AND in the error state (fetch failed,
+                // no server loaded): tighten the vertical gaps and
+                // compact the error card so the whole card + button fit
+                // above the nav, as in round 37. 393dp/411dp and every
+                // other state keep the exact current spacing; the stat
+                // cards and the server card are never shrunk.
+                val narrow = LocalConfiguration.current.screenWidthDp < 380
+                val errorState = ui.serversLoadError && ui.selectedServer == null
+                val compact = narrow && errorState
+                Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
 
                 // 1. Home banner (only when a kind=banner notification is active).
                 // Owned by the Messages agent (`HomeBanner` over the shared
@@ -210,7 +224,7 @@ fun HomeScreen(
                     connection = ui.connection,
                     timerText = viewModel.timerText,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
 
                 // 3. Title + subtitle (per-state copy, SPEC §2.3; www: 22sp bold title, 13sp subtitle).
                 val copy = homeCopy(ui.connection)
@@ -232,7 +246,7 @@ fun HomeScreen(
                         textAlign = TextAlign.Center,
                     )
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(if (compact) 10.dp else 24.dp))
 
                 // 4. Power button (144dp) with 3 concentric rings (192/240/288dp).
                 PowerButton(
@@ -240,7 +254,7 @@ fun HomeScreen(
                     buttonLabel = copy.buttonLabel,
                     onClick = viewModel::onPowerButton,
                 )
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(if (compact) 10.dp else 24.dp))
 
                 // 5. Selected-server section. The speed/ping chip is
                 // collected INSIDE the section (its own StateFlow) so the
@@ -252,6 +266,7 @@ fun HomeScreen(
                     stats = viewModel.stats,
                     onCardClick = onNavigateToServers,
                     onRetryServers = { viewModel.retryServers() },
+                    compact = compact,
                 )
 
                 // 6. House ad slot (hidden with zero height when empty/disabled).
@@ -752,6 +767,7 @@ private fun SelectedServerSection(
     stats: kotlinx.coroutines.flow.StateFlow<HomeStats>,
     onCardClick: () -> Unit,
     onRetryServers: () -> Unit,
+    compact: Boolean = false,
 ) {
     // Collected here (not in HomeScreen) so the 1 s bridge tick
     // recomposes this section's values only.
@@ -775,7 +791,7 @@ private fun SelectedServerSection(
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
         // 2. «سرور انتخابی» label (+ suggested / your-pick tag).
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -801,7 +817,7 @@ private fun SelectedServerSection(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
         // 3. Server card: flag tile + FULL name + ping chip + chevron.
         // The name wraps onto as many lines as it needs — it is never
         // truncated or squeezed (the old single-row layout clipped it
@@ -839,23 +855,23 @@ private fun SelectedServerSection(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(if (compact) 12.dp else 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.CloudOff,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(if (compact) 24.dp else 28.dp),
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
                     Text(
                         text = "به سرور متصل نشد؛ اینترنت را بررسی کنید",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
                     Button(onClick = onRetryServers) {
                         Text(text = "تلاش دوباره")
                     }
