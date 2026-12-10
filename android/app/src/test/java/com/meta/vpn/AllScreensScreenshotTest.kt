@@ -31,8 +31,9 @@ import com.meta.vpn.ui.home.HomeScreen
 import com.meta.vpn.ui.home.HomeUiState
 import com.meta.vpn.ui.home.HomeViewModel
 import com.meta.vpn.ui.home.SelectedServer
-import com.meta.vpn.ui.home.formatPing
-import com.meta.vpn.ui.home.formatSpeedPair
+import com.meta.vpn.ui.home.HomeStats
+import com.meta.vpn.ui.home.formatPingChip
+import com.meta.vpn.ui.home.formatSpeedCompact
 import com.meta.vpn.ui.messages.DialogMessageDialog
 import com.meta.vpn.ui.messages.HomeBannerCard
 import com.meta.vpn.ui.messages.InboxItem
@@ -61,6 +62,7 @@ import com.meta.vpn.ui.tour.TourOverlay
 import com.meta.vpn.ui.update.ForcedUpdateScreen
 import com.meta.vpn.ui.update.MaintenanceScreen
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -248,7 +250,11 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۵:۲۳",
-            chip = formatSpeedPair(37_500L, 8_400L),
+            stats = HomeStats(
+                download = formatSpeedCompact(37_500L),
+                upload = formatSpeedCompact(8_400L),
+                ping = formatPingChip(42L),
+            ),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -276,7 +282,11 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۵:۲۳",
-            chip = formatSpeedPair(37_500L, 8_400L),
+            stats = HomeStats(
+                download = formatSpeedCompact(37_500L),
+                upload = formatSpeedCompact(8_400L),
+                ping = formatPingChip(42L),
+            ),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
@@ -304,7 +314,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            chip = null,
+            stats = null,
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -335,7 +345,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            chip = null,
+            stats = null,
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -363,7 +373,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            chip = formatPing(42L),
+            stats = HomeStats(ping = formatPingChip(42L)),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -391,7 +401,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            chip = formatPing(42L),
+            stats = HomeStats(ping = formatPingChip(42L)),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
@@ -419,7 +429,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            chip = formatPing(42L),
+            stats = HomeStats(ping = formatPingChip(42L)),
         )
         val messagesVm = MessagesViewModel(FakeMessages(result = inboxItems()))
         runBlocking { messagesVm.refresh() }
@@ -439,19 +449,35 @@ class AllScreensScreenshotTest {
         capture("home-banner-light", waitIdle = false)
     }
 
+    private fun longSelectedServer() = SelectedServer(
+        id = "601",
+        countryName = "انگلیس",
+        flag = "🇬🇧",
+        label = "England 2 – London",
+        isSuggested = false,
+    )
+
     @Test
     @Config(qualifiers = "w360dp-h780dp")
     fun home_connected_360() {
+        // Long name at 360dp: the redesigned card (stat cards on top,
+        // full-width name, ping chip below) must show the whole name
+        // and unclipped stat values — the old single-row layout cut
+        // the name to «انگلیس – ان...» and the speed chip to «KB...».
         val c = container()
         val vm = HomeViewModel(c)
         vm.setScreenshotState(
             HomeUiState(
                 connection = HomeConnectionState.CONNECTED,
-                selectedServer = selectedServer(),
+                selectedServer = longSelectedServer(),
                 serversLoading = false,
             ),
             timer = "۰۰:۰۵:۲۳",
-            chip = formatSpeedPair(37_500L, 8_400L),
+            stats = HomeStats(
+                download = formatSpeedCompact(37_500L),
+                upload = formatSpeedCompact(8_400L),
+                ping = formatPingChip(42L),
+            ),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -466,6 +492,73 @@ class AllScreensScreenshotTest {
             }
         }
         capture("home-connected-360", waitIdle = false)
+    }
+
+    @Test
+    fun home_expiry_banner_light() {
+        // Expiry in 2 days: the banner strip shows under the header
+        // with the real days remaining; the stat cards still show
+        // «—» while disconnected and the ping chip shows the measured ping.
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            stats = HomeStats(ping = formatPingChip(42L)),
+        )
+        val expiry = java.time.LocalDate.now().plusDays(2).toString()
+        val profile = MutableStateFlow<AuthUser?>(AuthUser(username = "app_test", expiryDate = expiry))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                    profile = profile,
+                )
+            }
+        }
+        capture("home-expiry-banner-light")
+    }
+
+    @Test
+    fun home_expiry_far_light() {
+        // Expiry in 30 days: NO banner — the strip stays exactly as
+        // it is (status pill only).
+        val c = container()
+        val vm = HomeViewModel(c)
+        vm.setScreenshotState(
+            HomeUiState(
+                connection = HomeConnectionState.DISCONNECTED,
+                selectedServer = selectedServer(),
+                serversLoading = false,
+            ),
+            timer = "۰۰:۰۰:۰۰",
+            stats = HomeStats(ping = formatPingChip(42L)),
+        )
+        val expiry = java.time.LocalDate.now().plusDays(30).toString()
+        val profile = MutableStateFlow<AuthUser?>(AuthUser(username = "app_test", expiryDate = expiry))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                HomeScreen(
+                    container = c,
+                    onNavigateToServers = {},
+                    onNavigateToProfile = {},
+                    onNavigateToSettings = {},
+                    homeViewModel = vm,
+                    messagesViewModel = null,
+                    profile = profile,
+                )
+            }
+        }
+        capture("home-expiry-far-light")
     }
 
     // -- Servers -----------------------------------------------------------
@@ -511,6 +604,25 @@ class AllScreensScreenshotTest {
             }
         }
         capture("servers-360")
+    }
+
+    @Test
+    fun servers_header_pinging_light() {
+        // Header buttons (2026-12-10): ping-all in flight — the ping
+        // button shows a spinner and the live «در حال پینگ… n/m»
+        // count under the buttons; refresh stays available.
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(
+            populatedServers().copy(pingAllRunning = true, pingAllDone = 3, pingAllTotal = 6),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-header-pinging-light")
     }
 
     @Test
@@ -884,6 +996,75 @@ class AllScreensScreenshotTest {
         capture("tour-step0-ring-light")
     }
 
+    // Tour rings (2026-12-10, 4-step reorder): EVERY step is
+    // rendered WITH a reported target rect, so its highlight ring
+    // must be visible in the PNG. The old step-2 test passed null
+    // bounds — that is how the theme step shipped a tour-step2-dark
+    // with no ring at all: the harness never supplied bounds for it.
+    @Test
+    fun tour_step0_ring() {
+        // Step 0: themes (Settings theme control).
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(
+                    stepIndex = 0,
+                    targetBounds = Rect(20f, 150f, 390f, 210f),
+                    onNext = {},
+                    onSkip = {},
+                )
+            }
+        }
+        capture("tour-step0")
+    }
+
+    @Test
+    fun tour_step1_ring() {
+        // Step 1: servers (first pinned row).
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(
+                    stepIndex = 1,
+                    targetBounds = Rect(20f, 300f, 390f, 360f),
+                    onNext = {},
+                    onSkip = {},
+                )
+            }
+        }
+        capture("tour-step1")
+    }
+
+    @Test
+    fun tour_step2_ring() {
+        // Step 2: the two new header buttons (Refresh + Ping-all).
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(
+                    stepIndex = 2,
+                    targetBounds = Rect(150f, 20f, 260f, 80f),
+                    onNext = {},
+                    onSkip = {},
+                )
+            }
+        }
+        capture("tour-step2")
+    }
+
+    @Test
+    fun tour_step3_ring() {
+        // Step 3: connect button LAST (Home power button).
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                TourOverlay(
+                    stepIndex = 3,
+                    targetBounds = Rect(105f, 350f, 305f, 550f),
+                    onNext = {},
+                    onSkip = {},
+                )
+            }
+        }
+        capture("tour-step3")
+    }
+
     @Test
     fun tour_step2_dark() {
         composeRule.setContent {
@@ -914,6 +1095,21 @@ class AllScreensScreenshotTest {
             }
         }
         capture("colorpicker-dark")
+    }
+
+    @Test
+    fun splash_custom_accent_light() {
+        // Mint-flash fix (2026-12-10): the branded splash with a
+        // non-mint custom accent (blue) must render in that accent
+        // from its first frame — never mint. The OS splash is neutral
+        // now and MainActivity holds it until the theme loads, so the
+        // first painted Compose frame already carries the real colour.
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.CUSTOM, customColor = "#3b82f6") {
+                SplashPlaceholder()
+            }
+        }
+        capture("splash-custom-accent-light")
     }
 
     // Bug 4 visual gate: picker in light + dark at 360px and 393px

@@ -157,6 +157,14 @@ class HomeNoServerTest {
     /** Empty the cache + warm the read so the VM sees "no cache". */
     private suspend fun clearCache(h: Harness) {
         h.prefs.setCachedServers(null, 0)
+        // The Robolectric Application (and its DataStore file) is
+        // shared by every test class in the JVM: a previous class's
+        // lastServerId/wasConnected would otherwise steer this
+        // class's selection (last id wins over suggested) and even
+        // auto-connect the VM on init. Same reset as
+        // HomeConnectCancelTest.
+        h.prefs.setWasConnected(false)
+        h.prefs.setLastServerId(null)
         h.repo.cachedServers().first()
     }
 
@@ -194,6 +202,12 @@ class HomeNoServerTest {
         } finally {
             cleanups.forEach { runCatching { it() } }
             cleanups.clear()
+            // Let the cancelled scopes actually process their
+            // cancellation before resetMain: without this pump, a
+            // still-active Main job makes resetMain throw
+            // "Dispatchers.Main is used concurrently with setting
+            // it" (flaked in the full suite, 2026-12-10).
+            runCurrent()
             Dispatchers.resetMain()
         }
     }
