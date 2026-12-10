@@ -13,12 +13,27 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
+import com.google.gson.JsonElement
 import com.google.gson.JsonPrimitive
+import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.NotificationsResult
 import com.meta.vpn.data.ServerCountry
 import com.meta.vpn.data.ServerLeaf
+import com.meta.vpn.data.api.AdsResponse
 import com.meta.vpn.data.api.AuthUser
+import com.meta.vpn.data.api.AuthUserResponse
+import com.meta.vpn.data.api.ConnectResponse
+import com.meta.vpn.data.api.InviteMineResponse
+import com.meta.vpn.data.api.LoginResponse
+import com.meta.vpn.data.api.MessagesResponse
+import com.meta.vpn.data.api.MetaApiService
 import com.meta.vpn.data.api.NotificationItem
+import com.meta.vpn.data.api.NotificationsResponse
+import com.meta.vpn.data.api.OkResponse
+import com.meta.vpn.data.api.RedeemResponse
+import com.meta.vpn.data.api.ServersResponse
+import com.meta.vpn.data.api.SettingsResponse
+import com.meta.vpn.data.api.SplashResponse
 import com.meta.vpn.data.api.SplashSetting
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.push.FcmManager
@@ -71,6 +86,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import retrofit2.Response
 
 /**
  * Full-screen visual gate (2026-12-09): EVERY Compose screen rendered
@@ -185,6 +201,51 @@ class AllScreensScreenshotTest {
         override suspend fun markRead(id: String) = Unit
         override suspend fun fetchSplash(): SplashSetting = SplashSetting()
         override suspend fun evaluatePushStatus(): PushStatus = pushStatus
+    }
+
+    /**
+     * Fake panel service for the invite screenshot state: the settings
+     * answer enables invites with a 5 GB panel reward, and the invite
+     * endpoint returns the caller's own code. Every other endpoint is
+     * unused by Profile — except the three AppViewModel's startup
+     * reaches through the same container (splash, notifications, FCM
+     * token): those return empty successes, NOT TODO() — a TODO()
+     * throws an Error that escapes the production `catch (_: Exception)`
+     * guards and fails the suite as an uncaught exception.
+     */
+    private class FakeInviteService : MetaApiService {
+        override suspend fun login(body: Map<String, Any?>): Response<LoginResponse> = TODO()
+        override suspend fun authUser(): Response<AuthUserResponse> = TODO()
+        override suspend fun logout(): Response<OkResponse> = TODO()
+        override suspend fun servers(): Response<ServersResponse> = TODO()
+        override suspend fun messages(): Response<MessagesResponse> = TODO()
+        override suspend fun connect(body: Map<String, Any?>): Response<ConnectResponse> = TODO()
+        override suspend fun redeem(code: String): Response<RedeemResponse> = TODO()
+        override suspend fun inviteMine(): Response<InviteMineResponse> =
+            Response.success(InviteMineResponse("META-ABC123"))
+        override suspend fun redeemInvite(code: String): Response<RedeemResponse> = TODO()
+        override suspend fun fetchSettings(): Response<SettingsResponse> =
+            Response.success(
+                SettingsResponse(
+                    mapOf(
+                        "invite_enabled" to JsonPrimitive(true),
+                        "invite_reward_gb" to JsonPrimitive(5),
+                    ),
+                ),
+            )
+        override suspend fun pushSettings(patch: Map<String, Any?>): Response<SettingsResponse> = TODO()
+        override suspend fun fetchNotifications(): Response<NotificationsResponse> =
+            Response.success(NotificationsResponse(notifications = emptyList(), unreadCount = 0))
+        override suspend fun markNotificationRead(id: String): Response<OkResponse> = TODO()
+        override suspend fun fetchAds(): Response<AdsResponse> = TODO()
+        override suspend fun postFcmToken(body: Map<String, Any?>): Response<OkResponse> =
+            Response.success(OkResponse(ok = true))
+        override suspend fun changePassword(
+            currentPassword: String,
+            newPassword: String,
+        ): Response<OkResponse> = TODO()
+        override suspend fun fetchSplash(): Response<SplashResponse> =
+            Response.success(SplashResponse(SplashSetting()))
     }
 
     private fun notificationItem(id: Int, kind: String, read: Boolean = false) =
@@ -849,6 +910,32 @@ class AllScreensScreenshotTest {
             }
         }
         capture("profile-unlimited-dark")
+    }
+
+    @Test
+    fun profile_invite_light() {
+        // Invite friends: the fake settings answer enables invites with
+        // a 5 GB panel reward, and the fake invite endpoint returns the
+        // caller's own code — the section stays hidden until the
+        // settings fetch answers, so the test waits for the ViewModel
+        // state before capturing.
+        val c = AppContainer(ApplicationProvider.getApplicationContext()) { api, prefs ->
+            MetaRepository(api, prefs, FakeInviteService())
+        }
+        runBlocking { c.preferencesStore.setIdentity("app_test") }
+        val appViewModel = AppViewModel(c)
+        appViewModel.setScreenshotSession(meteredProfile())
+        val vm = ProfileViewModel(c, appViewModel)
+        composeRule.setContent {
+            val navController = rememberNavController()
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ProfileScreen(viewModel = vm, navController = navController)
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            vm.inviteEnabled.value == true && vm.myInviteCode.value == "META-ABC123"
+        }
+        capture("profile-invite-light")
     }
 
     // -- Messages / dialog / banner ----------------------------------------
