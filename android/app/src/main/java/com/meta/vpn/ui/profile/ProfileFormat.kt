@@ -89,3 +89,31 @@ fun redeemErrorMessage(status: Int, code: String): String = when {
     status == 410 -> "ظرفیت استفاده از این کد هدیه به پایان رسیده است"
     else -> "ثبت کد ناموفق بود"
 }
+
+// -- Invite friends («دعوت دوستان») ---------------------------------------
+// The section is visible ONLY once the settings fetch has confirmed
+// invites are enabled. `null` (still unknown/loading) and `false`
+// both hide it — the section must never flash before the setting
+// is known.
+fun inviteVisible(inviteEnabled: Boolean?): Boolean = inviteEnabled == true
+
+/** Banner subtitle: the real reward, or a generic line when the panel set none. */
+fun inviteRewardText(rewardGb: Double): String =
+    if (rewardGb > 0) "دریافت ${formatGb(rewardGb)} گیگابایت برای هر معرفی"
+    else "دوستان خود را دعوت کنید و حجم هدیه بگیرید"
+
+/** What the «کد دعوت من» row shows: the real code, a loading line, or nothing (retry). */
+fun inviteCodeDisplay(code: String?, loading: Boolean): String = when {
+    !code.isNullOrBlank() -> code
+    loading -> "در حال دریافت…"
+    else -> ""
+}
+
+/** Invite-redeem error mapping: same statuses as the gift flow, «کد دعوت» wording. */
+fun inviteRedeemErrorMessage(status: Int, code: String): String = when {
+    code == "network" || status == 0 -> "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+    status == 404 -> "کد دعوت نامعتبر است یا منقضی شده است"
+    status == 409 -> "شما قبلاً از این کد دعوت استفاده کرده‌اید"
+    status == 410 -> "ظرفیت استفاده از این کد دعوت به پایان رسیده است"
+    else -> "ثبت کد ناموفق بود"
+}

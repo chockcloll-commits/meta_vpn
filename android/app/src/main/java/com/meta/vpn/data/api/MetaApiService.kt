@@ -45,6 +45,17 @@ interface MetaApiService {
     @POST("off-code-check")
     suspend fun redeem(@Field("code") code: String): Response<RedeemResponse>
 
+    // -- Invite friends («دعوت دوستان») ---------------------------------
+    // GET /api/v2/invite/mine → { code } (null when no code issued yet).
+    // POST /api/v2/invite-redeem (form: code) → same shape as the gift redeem.
+    @GET("api/v2/invite/mine")
+    suspend fun inviteMine(): Response<InviteMineResponse>
+
+    /** Reads FORM data, mirroring [redeem]. */
+    @FormUrlEncoded
+    @POST("api/v2/invite-redeem")
+    suspend fun redeemInvite(@Field("code") code: String): Response<RedeemResponse>
+
     // -- Settings / notifications / ads (base /api/v2) --------------------
     @GET("api/v2/settings")
     suspend fun fetchSettings(): Response<SettingsResponse>

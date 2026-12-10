@@ -56,6 +56,28 @@ class ProfileViewModel(
     private val _redeemSubmitting = MutableStateFlow(false)
     val redeemSubmitting: StateFlow<Boolean> = _redeemSubmitting.asStateFlow()
 
+    // -- Invite friends («دعوت دوستان») ------------------------------------
+    // inviteEnabled stays null until GET /api/v2/settings answers:
+    // the UI hides the section entirely while it is null (never
+    // flashes it) and only shows it when the panel says enabled.
+    private val _inviteEnabled = MutableStateFlow<Boolean?>(null)
+    val inviteEnabled: StateFlow<Boolean?> = _inviteEnabled.asStateFlow()
+
+    private val _inviteRewardGb = MutableStateFlow(0.0)
+    val inviteRewardGb: StateFlow<Double> = _inviteRewardGb.asStateFlow()
+
+    private val _myInviteCode = MutableStateFlow<String?>(null)
+    val myInviteCode: StateFlow<String?> = _myInviteCode.asStateFlow()
+
+    private val _inviteCodeLoading = MutableStateFlow(false)
+    val inviteCodeLoading: StateFlow<Boolean> = _inviteCodeLoading.asStateFlow()
+
+    private val _inviteRedeemCode = MutableStateFlow("")
+    val inviteRedeemCode: StateFlow<String> = _inviteRedeemCode.asStateFlow()
+
+    private val _inviteRedeemSubmitting = MutableStateFlow(false)
+    val inviteRedeemSubmitting: StateFlow<Boolean> = _inviteRedeemSubmitting.asStateFlow()
+
     val toast = ToastState(viewModelScope)
 
     private val _logoutEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -63,6 +85,7 @@ class ProfileViewModel(
 
     init {
         refresh()
+        loadInvite()
         viewModelScope.launch {
             // Live usage: the tunnel reports remainingGb every tick while
             // connected; recompute used_gb from it (SPEC §2.3.4).
@@ -103,7 +126,7 @@ class ProfileViewModel(
     fun redeem() {
         val code = _redeemCode.value.trim()
         if (code.isEmpty()) {
-            toast.show("اول کد دعوت را وارد کنید")
+            toast.show("اول کد هدیه را وارد کنید")
             return
         }
         if (_redeemSubmitting.value) return
@@ -127,9 +150,68 @@ class ProfileViewModel(
         }
     }
 
-    /** «کد دعوت» button: the panel issues no per-user invite code. */
-    fun onInviteClick() {
-        toast.show("کد دعوت شخصی شما را نماینده‌ی فروش صادر می‌کند")
+    // -- Invite friends ------------------------------------------------------
+    /**
+     * Loads the invite settings when Profile opens, then the caller's
+     * own code when invites are enabled. A settings failure leaves
+     * inviteEnabled null → the section stays hidden (never faked).
+     * A code failure leaves the code null → «در حال دریافت…» / retry,
+     * never a fabricated code.
+     */
+    fun loadInvite() {
+        viewModelScope.launch {
+            val settings = runCatching { repository.fetchInviteSettings() }.getOrNull()
+                ?: return@launch
+            _inviteEnabled.value = settings.enabled
+            _inviteRewardGb.value = settings.rewardGb
+            if (settings.enabled) fetchMyInviteCode()
+        }
+    }
+
+    /** (Re)fetches the caller's own invite code; silent on failure. */
+    fun fetchMyInviteCode() {
+        viewModelScope.launch {
+            _inviteCodeLoading.value = true
+            try {
+                _myInviteCode.value = repository.fetchMyInviteCode()
+            } catch (_: Exception) {
+                _myInviteCode.value = null
+            } finally {
+                _inviteCodeLoading.value = false
+            }
+        }
+    }
+
+    fun setInviteRedeemCode(code: String) {
+        _inviteRedeemCode.value = code
+    }
+
+    /** Invite-code redeem: same error-by-status shape as the gift flow. */
+    fun redeemInvite() {
+        val code = _inviteRedeemCode.value.trim()
+        if (code.isEmpty()) {
+            toast.show("اول کد دعوت را وارد کنید")
+            return
+        }
+        if (_inviteRedeemSubmitting.value) return
+        viewModelScope.launch {
+            _inviteRedeemSubmitting.value = true
+            try {
+                val response = repository.redeemInvite(code)
+                response.authUser?.let {
+                    _profile.value = it
+                    appViewModel.setProfile(it)
+                }
+                _inviteRedeemCode.value = ""
+                toast.show(response.message?.takeIf { it.isNotBlank() } ?: "کد دعوت با موفقیت ثبت شد")
+            } catch (e: ApiException) {
+                toast.show(inviteRedeemErrorMessage(e.status, e.code))
+            } catch (_: Exception) {
+                toast.show("ثبت کد ناموفق بود")
+            } finally {
+                _inviteRedeemSubmitting.value = false
+            }
+        }
     }
 
     /** Real logout (SPEC §2.6) — same flow as the Settings device logout. */
