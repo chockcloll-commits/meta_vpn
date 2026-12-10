@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
@@ -76,6 +77,7 @@ import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
 import com.meta.vpn.ui.home.HomeViewModel
+import com.meta.vpn.ui.tour.TourAnchor
 import com.meta.vpn.ui.tour.tourAnchor
 import kotlinx.coroutines.delay
 
@@ -141,7 +143,14 @@ fun ServersScreen(
             .background(MaterialTheme.colorScheme.background),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        ServersHeader(Modifier.fillMaxWidth().widthIn(max = 448.dp))
+        ServersHeader(
+            pingAllRunning = state.pingAllRunning,
+            pingAllDone = state.pingAllDone,
+            pingAllTotal = state.pingAllTotal,
+            onPingAll = viewModel::pingAll,
+            onRefresh = viewModel::refresh,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 448.dp),
+        )
         Box(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
@@ -190,10 +199,20 @@ fun ServersScreen(
 /**
  * Fixed 64dp header: M-logo + `Meta` / `سرورها`, decorative
  * (non-interactive) person avatar at the end — in the web UI this
- * avatar is a static div, not a button (SPEC §2.4).
+ * avatar is a static div, not a button (SPEC §2.4) — and, in the
+ * empty middle gap, the two header buttons: ping-all (real ICMP for
+ * every server, max 5 in flight) and list refresh (cache-bypassing
+ * re-fetch). The buttons are the third tour step's target.
  */
 @Composable
-private fun ServersHeader(modifier: Modifier = Modifier) {
+private fun ServersHeader(
+    pingAllRunning: Boolean,
+    pingAllDone: Int,
+    pingAllTotal: Int,
+    onPingAll: () -> Unit,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     // www: fixed 64dp header; the servers header carries a soft shadow
     // (Home's carries a hairline border) — a hairline border is the
     // Compose equivalent in both cases.
@@ -215,6 +234,55 @@ private fun ServersHeader(modifier: Modifier = Modifier) {
                     text = "سرورها",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        // Middle gap: ping-all + refresh. While a ping-all run is in
+        // flight the ping button shows a spinner instead of its icon,
+        // is disabled (a second tap does nothing), and the live
+        // `n/m` count sits under the buttons.
+        Column(
+            modifier = Modifier.tourAnchor(TourAnchor.HEADER_BUTTONS),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onPingAll,
+                    enabled = !pingAllRunning,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    if (pingAllRunning) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Speed,
+                            contentDescription = "پینگ همهٔ سرورها",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "به‌روزرسانی لیست سرورها",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (pingAllRunning && pingAllTotal > 0) {
+                Text(
+                    text = "در حال پینگ… ${faNum(pingAllDone)}/${faNum(pingAllTotal)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -268,7 +336,13 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
             RegionChipsRow(region = state.region, onRegion = viewModel::setRegion, onRefresh = viewModel::refresh)
         }
         item(key = "autoconnect", contentType = "card") {
-            AutoConnectCard(onClick = viewModel::connectSuggested)
+            AutoConnectCard(
+                smartConnect = state.smartConnect,
+                onClick = {
+                    if (state.smartConnect != null) viewModel.cancelSmartConnect()
+                    else viewModel.smartConnect()
+                },
+            )
         }
         if (state.adSlot != null) {
             item(key = "ad", contentType = "card") {
@@ -315,11 +389,10 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
                     starred = leaf.id in state.starredIds,
                     onClick = { viewModel.connectToServer(leaf.id) },
                     onStarClick = { viewModel.toggleStar(leaf.id) },
-                    // Tour step 1 target (SPEC §2.11): the first pinned
-                    // row. Nothing reported an anchor before this fix,
-                    // so the tour's highlight ring could never appear.
+                    // Tour target (SPEC §2.11): the first pinned row
+                    // (second tour step).
                     modifier = if (leaf.id == pinned.firstOrNull()?.id) {
-                        Modifier.tourAnchor(1)
+                        Modifier.tourAnchor(TourAnchor.SERVERS_ROW)
                     } else {
                         Modifier
                     },
@@ -533,12 +606,19 @@ private fun RegionChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * Auto-connect card (SPEC §2.4.3): one compact row. Tap → instant
- * connect to the suggested server — NOT a measured fastest node
- * (SPEC §9.13); the subtitle is the web UI's verbatim copy.
+ * Auto-connect card (SPEC §2.4.3): one compact row. Tap → SMART
+ * auto-connect: batches of 5, lowest ping first, first server with a
+ * REAL verified connection wins (2026-12-10 — the old instant
+ * connect to the suggested server is kept as
+ * [ServersViewModel.connectSuggested] for other callers only).
+ * While a run is in flight the card shows live progress (which
+ * server is being tested) and a tap on it CANCELS the run.
  */
 @Composable
-private fun AutoConnectCard(onClick: () -> Unit) {
+private fun AutoConnectCard(
+    smartConnect: SmartConnectUiState?,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -593,7 +673,7 @@ private fun AutoConnectCard(onClick: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "سریع‌ترین نود، بر اساس اختلالات شبکه",
+                    text = smartConnectProgressText(smartConnect),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -601,21 +681,51 @@ private fun AutoConnectCard(onClick: () -> Unit) {
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "اتصال فوری",
-                    // www: 12sp bold.
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    ),
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (smartConnect != null) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "لغو",
+                        // www: 12sp bold.
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                } else {
+                    Text(
+                        text = "اتصال فوری",
+                        // www: 12sp bold.
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
+        }
+    }
+}
+
+/** Card subtitle: idle copy, or live smart-connect progress. */
+private fun smartConnectProgressText(smartConnect: SmartConnectUiState?): String {
+    if (smartConnect == null) return "سریع‌ترین نود، بر اساس اختلالات شبکه"
+    return when (smartConnect.phase) {
+        SmartConnectPhase.MEASURING -> "در حال سنجش پینگ سرورها…"
+        SmartConnectPhase.CONNECTING, SmartConnectPhase.VERIFYING -> {
+            val n = faNum(smartConnect.testedInBatch + 1)
+            val total = faNum(smartConnect.batchSize)
+            "در حال تست $n از $total… ${smartConnect.currentServerName}"
         }
     }
 }

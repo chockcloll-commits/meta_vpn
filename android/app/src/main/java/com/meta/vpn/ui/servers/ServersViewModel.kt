@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonElement
+import com.meta.vpn.MetaVpnService
 import com.meta.vpn.data.MetaRepository
 import com.meta.vpn.data.PreferencesStore
 import com.meta.vpn.data.ServerCountry
@@ -15,8 +16,10 @@ import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.ui.BaseViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +30,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -34,9 +39,30 @@ import kotlinx.coroutines.withTimeoutOrNull
  * connect path ([HomeViewModel.connectToServer]). An interface (not
  * the concrete HomeViewModel) so unit tests can pass a fake delegate
  * without booting Home's network-driven init.
+ *
+ * The callback carries a [ConnectAttemptResult], not just a blob: a
+ * failed attempt must say WHY it failed. In particular
+ * `errorCode == "subscription_expired"` (panel 403, or an empty
+ * config for an expired account) tells the smart auto-connect to
+ * stop trying other servers — the account is expired, not the
+ * server — and show the reseller message instead.
  */
+data class ConnectAttemptResult(
+    /** The `/connect` config blob on success, null on failure. */
+    val blob: String?,
+    /** Panel error code on failure (e.g. `subscription_expired`). */
+    val errorCode: String? = null,
+    /**
+     * The honest one-line failure message for the user (already
+     * mapped from the error code / panel message). The caller shows
+     * it once, after all failover attempts are spent — intermediate
+     * attempts stay silent.
+     */
+    val displayMessage: String? = null,
+)
+
 fun interface ServerConnectDelegate {
-    fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?)
+    fun connectToServer(serverId: String, onConnectResult: ((ConnectAttemptResult?) -> Unit)?)
 }
 
 /**
@@ -61,6 +87,12 @@ data class ServersUiState(
     val region: ServerRegion = ServerRegion.ALL,
     /** Measured ping per server id (ms) — real ICMP echo timing only. */
     val pings: Map<String, Long> = emptyMap(),
+    /** Ping-all run in flight (header button): progress `done/total`. */
+    val pingAllRunning: Boolean = false,
+    val pingAllDone: Int = 0,
+    val pingAllTotal: Int = 0,
+    /** Smart auto-connect run in flight (null when idle). */
+    val smartConnect: SmartConnectUiState? = null,
     /** True while the tunnel reports connected (bridge status flow). */
     val isConnected: Boolean = false,
     /** Server id a connect is currently in flight for (taps ignored). */
@@ -97,6 +129,25 @@ data class ServersUiState(
             return matching.sortedBy { if (it.id in starredIds) 0 else 1 }
         }
 }
+
+/** Smart auto-connect progress (shown on the auto-connect card). */
+enum class SmartConnectPhase {
+    /** Measuring the batch's pings before trying any server. */
+    MEASURING,
+    /** Dialling this server (bounded by the bridge's connect timeout). */
+    CONNECTING,
+    /** Connected — verifying REAL traffic flows through the tunnel. */
+    VERIFYING,
+}
+
+data class SmartConnectUiState(
+    val phase: SmartConnectPhase,
+    val currentServerName: String = "",
+    /** Servers already tried in this batch (0-based; the card shows +1). */
+    val testedInBatch: Int = 0,
+    val batchSize: Int = SMART_BATCH_SIZE,
+    val batchIndex: Int = 0,
+)
 
 sealed interface ServersEvent {
     data class Toast(val message: String) : ServersEvent
@@ -144,6 +195,15 @@ class ServersViewModel(
     /** server id → timestamp of the last ping probe (60 s cache). */
     private val pingAt = mutableMapOf<String, Long>()
     private val pingInFlight = mutableSetOf<String>()
+
+    /** Ping-all run; a second tap while it runs does nothing. */
+    private var pingAllJob: Job? = null
+    /** Smart auto-connect run (cancelled by the power/disconnect path). */
+    private var smartJob: Job? = null
+    /** Watches the bridge for a user disconnect during a smart run. */
+    private var smartWatcherJob: Job? = null
+    /** True while the flow itself is tearing the tunnel down (total failure). */
+    private var flowDisconnecting = false
 
     /**
      * Screenshot-test freeze (visual gate, 2026-12-09): once a test
@@ -299,24 +359,31 @@ class ServersViewModel(
      * Applies a fetched/cached list to the state. Selected server =
      * last server when still listed, else the suggested server.
      * First country expanded by default.
+     *
+     * The selection is decided INSIDE the atomic update, from the
+     * state at update time — never from a snapshot taken before the
+     * suspending lastServer read. A refresh landing mid-run (its
+     * DataStore read resumes on a real thread while the UI races
+     * ahead on virtual time) used to clobber the live selection
+     * with the stale snapshot — e.g. a smart auto-connect that
+     * verified 606 ended selected on 604 (2026-12-10).
      */
     private suspend fun applyList(list: ServerList) {
-        val prev = _state.value
         val knownIds = list.countries.map { it.id }.toSet()
-        var expanded = prev.expandedIds.intersect(knownIds)
-        if (expanded.isEmpty() && list.countries.isNotEmpty()) {
-            expanded = setOf(list.countries.first().id)
-        }
         val lastServer = runCatching { prefs.lastServerId.first() }.getOrNull()
-        val selected = when {
-            prev.selectedServerId != null &&
-                list.leaves.any { it.id == prev.selectedServerId } -> prev.selectedServerId
-            lastServer != null &&
-                list.leaves.any { it.id == lastServer } -> lastServer
-            else -> list.suggestedId
-        }
-        _state.update {
-            it.copy(
+        _state.update { prev ->
+            var expanded = prev.expandedIds.intersect(knownIds)
+            if (expanded.isEmpty() && list.countries.isNotEmpty()) {
+                expanded = setOf(list.countries.first().id)
+            }
+            val selected = when {
+                prev.selectedServerId != null &&
+                    list.leaves.any { it.id == prev.selectedServerId } -> prev.selectedServerId
+                lastServer != null &&
+                    list.leaves.any { it.id == lastServer } -> lastServer
+                else -> list.suggestedId
+            }
+            prev.copy(
                 countries = list.countries,
                 leaves = list.leaves,
                 suggestedId = list.suggestedId,
@@ -401,8 +468,8 @@ class ServersViewModel(
         viewModelScope.launch {
             _state.update { it.copy(selectedServerId = id, connectingServerId = id) }
             _events.emit(ServersEvent.NavigateHome)
-            homeViewModel.connectToServer(id) { blob ->
-                if (blob != null) measurePing(id, blob)
+            homeViewModel.connectToServer(id) { result ->
+                if (result?.blob != null) measurePing(id, result.blob)
                 _state.update { it.copy(connectingServerId = null) }
             }
         }
@@ -418,26 +485,243 @@ class ServersViewModel(
      * slot and leaves the ping hidden.
      */
     fun measurePing(serverId: String, configOverride: String? = null) {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val last = pingAt[serverId]
-            if (last != null && now - last < PING_CACHE_MS) return@launch
-            if (!pingInFlight.add(serverId)) return@launch
-            pingAt[serverId] = now
-            try {
-                val config = configOverride ?: repository.connect(serverId)
-                if (config.isNullOrEmpty()) {
-                    pingAt.remove(serverId)
-                    return@launch
-                }
-                val result = bridge.ping(config)
-                _state.update { it.copy(pings = it.pings + (serverId to result.ms)) }
-            } catch (_: Exception) {
+        viewModelScope.launch { measurePingOnce(serverId, configOverride) }
+    }
+
+    /**
+     * Suspending form of [measurePing] (shared by ping-all and the
+     * smart-connect batch measurement): returns the measured ms, a
+     * fresh cached value, or null when the probe failed. Same 60 s
+     * cache — a fresh entry is returned without probing, so a
+     * ping-all run never re-measures servers probed moments ago.
+     */
+    private suspend fun measurePingOnce(serverId: String, configOverride: String? = null): Long? {
+        val now = System.currentTimeMillis()
+        val last = pingAt[serverId]
+        val cached = _state.value.pings[serverId]
+        if (last != null && now - last < PING_CACHE_MS && cached != null) return cached
+        if (!pingInFlight.add(serverId)) return cached
+        pingAt[serverId] = now
+        try {
+            val config = configOverride ?: repository.connect(serverId)
+            if (config.isNullOrEmpty()) {
                 pingAt.remove(serverId)
+                return null
+            }
+            val result = bridge.ping(config)
+            _state.update { it.copy(pings = it.pings + (serverId to result.ms)) }
+            return result.ms
+        } catch (_: Exception) {
+            pingAt.remove(serverId)
+            return null
+        } finally {
+            pingInFlight.remove(serverId)
+        }
+    }
+
+    // -- ping-all (header button) ------------------------------------------
+
+    /**
+     * Measure REAL ICMP ping for EVERY server in the list, max 5
+     * probes in flight. Fresh (60 s) entries are skipped, stale ones
+     * re-measured; results land in [ServersUiState.pings] so each row
+     * shows its ping. The button is disabled while a run is in
+     * flight and a second tap does nothing — overlapping runs are
+     * impossible by construction ([pingAllJob] guard + state flag).
+     */
+    fun pingAll() {
+        val ids = _state.value.leaves.map { it.id }
+        if (ids.isEmpty()) {
+            emitToast(MSG_NO_SERVER)
+            return
+        }
+        if (pingAllJob?.isActive == true || _state.value.pingAllRunning) return
+        pingAllJob = viewModelScope.launch {
+            _state.update {
+                it.copy(pingAllRunning = true, pingAllDone = 0, pingAllTotal = ids.size)
+            }
+            try {
+                val semaphore = Semaphore(PING_ALL_MAX_IN_FLIGHT)
+                coroutineScope {
+                    ids.map { id ->
+                        async {
+                            semaphore.withPermit { measurePingOnce(id) }
+                            _state.update { it.copy(pingAllDone = it.pingAllDone + 1) }
+                        }
+                    }.awaitAll()
+                }
             } finally {
-                pingInFlight.remove(serverId)
+                _state.update { it.copy(pingAllRunning = false) }
             }
         }
+    }
+
+    // -- smart auto-connect (auto-connect card) ------------------------------
+
+    /**
+     * Smart auto-connect — replaces the old «connect to the suggested
+     * server» behaviour of the card ([connectSuggested] stays for
+     * other callers). Batches of 5, lowest ping first within a batch
+     * (pings measured first, cache reused), first server with a REAL
+     * verified connection wins; otherwise the next batch is tried.
+     * Bounded per attempt: connect 35 s + verification 10 s
+     * ([TunnelBridge.VERIFY_TRAFFIC_WINDOW_MS]). On total failure the
+     * tunnel is left DOWN and an honest toast is shown — never a fake
+     * success. Cancellable: the power/disconnect path (bridge status
+     * dropping while the flow is live) cancels the whole run via the
+     * watcher below, and tapping the running card calls
+     * [cancelSmartConnect].
+     */
+    fun smartConnect() {
+        if (smartJob?.isActive == true) return
+        val leaves = _state.value.leaves
+        if (leaves.isEmpty()) {
+            emitToast(MSG_NO_SERVER)
+            return
+        }
+        smartJob = viewModelScope.launch {
+            smartWatcherJob?.cancel()
+            smartWatcherJob = launch { watchForUserDisconnect() }
+            try {
+                runSmartConnect(leaves)
+            } catch (e: CancellationException) {
+                // Cancelled (user power/disconnect, or a superseding
+                // run): leave the app disconnected, no toast — the
+                // user asked to stop, and the cancelling side already
+                // owns the UI state. Never swallow the cancellation.
+                flowDisconnecting = true
+                runCatching { bridge.disconnect() }
+                flowDisconnecting = false
+                throw e
+            } finally {
+                smartWatcherJob?.cancel()
+                smartWatcherJob = null
+                _state.update { it.copy(smartConnect = null, connectingServerId = null) }
+            }
+        }
+    }
+
+    /** Stop a smart auto-connect run and leave the app disconnected. */
+    fun cancelSmartConnect() {
+        smartJob?.cancel()
+        smartJob = null
+        viewModelScope.launch {
+            flowDisconnecting = true
+            runCatching { bridge.disconnect() }
+            flowDisconnecting = false
+        }
+    }
+
+    /**
+     * Watches the bridge while a smart run is live: if the tunnel was
+     * up/connecting and drops WITHOUT the flow asking for it, the user
+     * hit power/disconnect (the existing disconnect-while-connecting
+     * behaviour) — the whole flow stops and the app stays
+     * disconnected. The flow's own teardown sets [flowDisconnecting]
+     * first, so it never trips this.
+     */
+    private suspend fun watchForUserDisconnect() {
+        var sawLive = false
+        bridge.status.collect { status ->
+            if (status.isConnected || status.isConnecting) {
+                sawLive = true
+            } else if (sawLive &&
+                status.state == MetaVpnService.STATE_DISCONNECTED &&
+                !flowDisconnecting
+            ) {
+                smartJob?.cancel()
+            }
+        }
+    }
+
+    private suspend fun runSmartConnect(leaves: List<ServerLeaf>) {
+        val batches = smartConnectBatches(leaves)
+        val countriesById = _state.value.countries.associateBy { it.id }
+        for ((batchIndex, batch) in batches.withIndex()) {
+            // 1. Measure the batch first (cache reused, max 5 in flight).
+            _state.update {
+                it.copy(
+                    smartConnect = SmartConnectUiState(
+                        phase = SmartConnectPhase.MEASURING,
+                        batchIndex = batchIndex,
+                        batchSize = batch.size,
+                    ),
+                )
+            }
+            val semaphore = Semaphore(PING_ALL_MAX_IN_FLIGHT)
+            coroutineScope {
+                batch.map { leaf ->
+                    async { semaphore.withPermit { measurePingOnce(leaf.id) } }
+                }.awaitAll()
+            }
+            // 2. Try in ping order; the first REAL connection wins.
+            val ordered = orderBatchByPing(batch, _state.value.pings)
+            for ((index, leaf) in ordered.withIndex()) {
+                val country = countriesById[leaf.countryId]?.name.orEmpty()
+                val displayName = if (country.isBlank()) leaf.city else "$country – ${leaf.city}"
+                _state.update {
+                    it.copy(
+                        smartConnect = SmartConnectUiState(
+                            phase = SmartConnectPhase.CONNECTING,
+                            currentServerName = displayName,
+                            testedInBatch = index,
+                            batchIndex = batchIndex,
+                            batchSize = batch.size,
+                        ),
+                        selectedServerId = leaf.id,
+                        connectingServerId = leaf.id,
+                    )
+                }
+                val attempt = connectAttempt(leaf.id)
+                if (attempt?.errorCode == ERROR_SUBSCRIPTION_EXPIRED) {
+                    // Expired account, not a bad server: trying the
+                    // other servers is pointless — stop the whole run
+                    // and show the reseller message (same wording as
+                    // the row-tap path), staying disconnected.
+                    flowDisconnecting = true
+                    runCatching { bridge.disconnect() }
+                    flowDisconnecting = false
+                    emitToast(MSG_SUBSCRIPTION_EXPIRED)
+                    return
+                }
+                val blob = attempt?.blob
+                if (blob == null) continue
+                _state.update {
+                    it.copy(smartConnect = it.smartConnect?.copy(phase = SmartConnectPhase.VERIFYING))
+                }
+                if (bridge.verifyTunnelTraffic()) {
+                    // Real traffic flowed through this server — stay
+                    // connected to it and go Home, like a row tap.
+                    _state.update { it.copy(connectingServerId = null) }
+                    _events.emit(ServersEvent.NavigateHome)
+                    return
+                }
+                // Up-but-dead: the next connect switches straight over
+                // (the service tears the dead session down itself).
+            }
+        }
+        // Nothing in any batch carried real traffic: leave the tunnel
+        // DOWN and say so honestly — never a fake success.
+        flowDisconnecting = true
+        runCatching { bridge.disconnect() }
+        flowDisconnecting = false
+        emitToast(MSG_SMART_CONNECT_FAILED)
+    }
+
+    /**
+     * One connect attempt through the ONE connect path (the shared
+     * Home delegate). The callback form is wrapped in a deferred with
+     * a 35 s bound (the bridge's own connect timeout is 30 s); a
+     * user disconnect mid-attempt never invokes the callback, so the
+     * watcher + job cancellation — not this timeout — is what stops
+     * the wait promptly.
+     */
+    private suspend fun connectAttempt(serverId: String): ConnectAttemptResult? {
+        val deferred = CompletableDeferred<ConnectAttemptResult?>()
+        homeViewModel.connectToServer(serverId) { result ->
+            deferred.complete(result)
+        }
+        return withTimeoutOrNull(CONNECT_ATTEMPT_TIMEOUT_MS) { deferred.await() }
     }
 
     private fun emitToast(message: String) {
@@ -448,6 +732,17 @@ class ServersViewModel(
         const val MSG_NO_SERVER = "سروری برای اتصال در دسترس نیست"
         const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
         const val MSG_LIST_REFRESHED = "لیست سرورها به‌روز شد"
+        /** Smart auto-connect tried every server and none carried real traffic. */
+        const val MSG_SMART_CONNECT_FAILED = "هیچ سروری اتصال پایدار نداد؛ دوباره تلاش کنید"
+        /** Subscription expired (panel 403 `subscription_expired` or an empty config). */
+        const val MSG_SUBSCRIPTION_EXPIRED =
+            "اشتراک شما به پایان رسیده است. برای تمدید، با فروشندهٔ خود تماس بگیرید"
+        /** Panel error code for an expired subscription (see [MSG_SUBSCRIPTION_EXPIRED]). */
+        const val ERROR_SUBSCRIPTION_EXPIRED = "subscription_expired"
+        /** Max concurrent ping probes (ping-all + batch measurement). */
+        const val PING_ALL_MAX_IN_FLIGHT = 5
+        /** Per-server connect bound (bridge connect timeout is 30 s). */
+        const val CONNECT_ATTEMPT_TIMEOUT_MS = 35_000L
         private const val PING_CACHE_MS = 60_000L
         /**
          * How long the fresh list waits for the splash / ad
