@@ -548,10 +548,7 @@ class AllScreensScreenshotTest {
         // Bug-3 fix (2026-12-09): the cached list renders instantly
         // while the background refresh runs — the thin progress bar
         // under the header must be visible over the populated list,
-        // never a bare spinner. (The 360dp qualifier: the default
-        // w411dp capture renders this screen's LazyColumn blank —
-        // pre-existing harness quirk, same for servers-light/dark —
-        // while the 360dp capture renders the list.)
+        // never a bare spinner.
         val c = container()
         val homeVm = HomeViewModel(c)
         val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
@@ -567,6 +564,26 @@ class AllScreensScreenshotTest {
         // for the draw (waitIdle = false + 3 pumped frames captured
         // the list blank). ScreenshotKit swallows the timeout.
         capture("servers-cached-refreshing-360")
+    }
+
+    @Test
+    fun servers_cached_refreshing_light() {
+        // Same state as servers_cached_refreshing_360 at the default
+        // w411dp width: cached list + thin progress bar under the
+        // header. (The old note here claiming w411dp renders this
+        // screen's LazyColumn blank predated the screenshotFrozen
+        // guard fix in ServersViewModel.load — the populated w411dp
+        // captures render now, so this variant produces a real PNG.)
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(populatedServers().copy(isRefreshing = true))
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-cached-refreshing-light")
     }
 
     // -- Settings ----------------------------------------------------------

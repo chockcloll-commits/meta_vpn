@@ -191,13 +191,23 @@ class ServersViewModel(
             if (screenshotFrozen) return@launch
             val cached = runCatching { repository.cachedServers().first() }.getOrNull()
             if (cached != null && cached.leaves.isNotEmpty()) {
-                applyList(cached)
-                _state.update { it.copy(isLoading = false, isRefreshing = true, loadError = false) }
-                _state.value.selectedServerId?.let { measurePing(it) }
+                // Screenshot freeze (visual gate, same pattern as
+                // HomeViewModel.loadServers): an in-flight init load
+                // that started before setScreenshotState ran must not
+                // overwrite the installed capture state on resume.
+                if (!screenshotFrozen) {
+                    applyList(cached)
+                    _state.update { it.copy(isLoading = false, isRefreshing = true, loadError = false) }
+                    _state.value.selectedServerId?.let { measurePing(it) }
+                }
             } else if (initial) {
-                _state.update { it.copy(isLoading = true, loadError = false) }
+                if (!screenshotFrozen) {
+                    _state.update { it.copy(isLoading = true, loadError = false) }
+                }
             } else {
-                _state.update { it.copy(isRefreshing = true) }
+                if (!screenshotFrozen) {
+                    _state.update { it.copy(isRefreshing = true) }
+                }
             }
             try {
                 coroutineScope {
