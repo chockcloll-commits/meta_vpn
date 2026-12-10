@@ -393,6 +393,16 @@ public class MetaVpnService extends VpnService {
         return sState;
     }
 
+    /**
+     * Test seam (package-visible): whether a manual stop is in effect.
+     * True only after a user-initiated stop; an unexpected tunnel death
+     * must NOT set it, or the network-back auto-reconnect could never
+     * fire again.
+     */
+    static boolean isUserRequestedStopForTest() {
+        return sInstance != null && sInstance.userRequestedStop;
+    }
+
     public static File workingDir(Context context) {
         return new File(context.getFilesDir(), "xray");
     }
@@ -613,7 +623,17 @@ public class MetaVpnService extends VpnService {
     }
 
     private void handleStop(boolean userInitiated) {
-        userRequestedStop = true;
+        // ONLY a manual stop sets the flag (2026-12-10): the flag
+        // means "the user asked to stop" and gates the network-back
+        // auto-reconnect (`noteNetworkAvailable`). The old code set it
+        // unconditionally — so an UNEXPECTED tunnel death (which calls
+        // `handleStop(false)`) also poisoned it and the intended
+        // reconnect-after-a-flap could never fire. An unexpected death
+        // leaves the flag clear; a manual stop sets it and no
+        // reconnect may follow until the user taps connect again.
+        if (userInitiated) {
+            userRequestedStop = true;
+        }
         capturePendingDelta();
         if (STATE_CONNECTED.equals(sState) || STATE_CONNECTING.equals(sState)) {
             // Final usage report before the tunnel goes away.
@@ -1459,7 +1479,27 @@ public class MetaVpnService extends VpnService {
         }
     }
 
-    private Notification buildNotification(String text) {
+    /**
+     * The notification's «قطع اتصال» action (2026-12-10): an immutable
+     * PendingIntent straight at {@link #ACTION_STOP}, so tapping it
+     * runs the REAL disconnect path — the same full teardown as the
+     * power-button disconnect (`handleStop(true)`: usage reported,
+     * TUN closed, locks released, state DISCONNECTED, foreground
+     * stopped). Package-visible so the notification test can assert
+     * the intent without a service harness.
+     */
+    static PendingIntent disconnectPendingIntent(Context context) {
+        Intent intent = new Intent(context, MetaVpnService.class);
+        intent.setAction(ACTION_STOP);
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                : PendingIntent.FLAG_UPDATE_CURRENT;
+        return PendingIntent.getService(context, 1, intent, flags);
+    }
+
+    // Package-private for the notification test (same package):
+    // the action is part of the contract and must be asserted.
+    Notification buildNotification(String text) {
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
@@ -1477,6 +1517,16 @@ public class MetaVpnService extends VpnService {
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentIntent(pending)
+                // Disconnect from the shade: same ACTION_STOP the
+                // power button sends — full teardown, no app open.
+                // The action rides every foreground notification
+                // (connecting/connected/error); when the service is
+                // stopped the notification is gone with it, so there
+                // is never a Disconnect action while disconnected.
+                .addAction(
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "قطع اتصال",
+                        disconnectPendingIntent(this))
                 .setOngoing(true)
                 .build();
     }

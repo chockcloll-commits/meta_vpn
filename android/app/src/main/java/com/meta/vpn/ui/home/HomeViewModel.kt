@@ -17,6 +17,7 @@ import com.meta.vpn.di.AppContainer
 import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.tunnel.TunnelException
 import com.meta.vpn.ui.BaseViewModel
+import com.meta.vpn.ui.servers.ConnectAttemptResult
 import com.meta.vpn.ui.servers.ServerConnectDelegate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -57,6 +58,18 @@ data class SelectedServer(
     /** `{Country} – {label}`. */
     val displayName: String get() = serverDisplayName(countryName, label)
 }
+
+/**
+ * Home stat cards + ping chip (see [HomeViewModel.refreshStats]):
+ * formatted download / upload speeds, or null while not connected
+ * (the card shows «—»); [ping] is the `پینگ …ms` chip text, or null
+ * when the selected server's ping was never measured.
+ */
+data class HomeStats(
+    val download: String? = null,
+    val upload: String? = null,
+    val ping: String? = null,
+)
 
 data class HomeUiState(
     val connection: HomeConnectionState = HomeConnectionState.DISCONNECTED,
@@ -132,9 +145,16 @@ class HomeViewModel(
     private val _timerText = MutableStateFlow(formatTimer(0))
     val timerText: StateFlow<String> = _timerText.asStateFlow()
 
-    /** Precomputed chip text: live speed pair while connected, ping while disconnected, else null. */
-    private val _chipText = MutableStateFlow<String?>(null)
-    val chipText: StateFlow<String?> = _chipText.asStateFlow()
+    /**
+     * Precomputed stat-card values: live download / upload speeds
+     * while connected (null → the card shows «—»), and the measured
+     * ping chip text for the selected server (null when never
+     * measured — never a fake number). Split out of the old single
+     * combined chip string (2026-12-10): the name and the combined
+     * speed chip fought over one narrow row and both clipped.
+     */
+    private val _stats = MutableStateFlow(HomeStats())
+    val stats: StateFlow<HomeStats> = _stats.asStateFlow()
 
     /** Last rates seen on the 1 s bridge tick (plain fields — never state). */
     private var lastDownBytesPerSec: Long = 0
@@ -194,7 +214,7 @@ class HomeViewModel(
     private var pendingPowerConnect = false
     /** A Servers-row tap that arrived with no list yet: connect to this id when it lands. */
     private var pendingConnectServerId: String? = null
-    private var pendingConnectCallback: ((String?) -> Unit)? = null
+    private var pendingConnectCallback: ((ConnectAttemptResult?) -> Unit)? = null
 
     /**
      * Screenshot-test freeze (visual gate, 2026-12-09): once a test
@@ -213,12 +233,12 @@ class HomeViewModel(
      * capture instead of ticking away from it.
      */
     @VisibleForTesting
-    fun setScreenshotState(ui: HomeUiState, timer: String? = null, chip: String? = null) {
+    fun setScreenshotState(ui: HomeUiState, timer: String? = null, stats: HomeStats? = null) {
         screenshotFrozen = true
         stopTimer()
         _ui.value = ui
         timer?.let { _timerText.value = it }
-        chip?.let { _chipText.value = chip }
+        stats?.let { _stats.value = it }
     }
 
     init {
@@ -276,9 +296,9 @@ class HomeViewModel(
             val selectedId = _ui.value.selectedServer?.id
             if (selectedId != null && status.serverId != selectedId) return
         }
-        // Live speed (1 s tick): update the chip ONLY when the raw
+        // Live speed (1 s tick): update the stats ONLY when the raw
         // rates changed, and never touch _ui — the tick must not
-        // recompose the whole Home screen. _chipText dedupes equal
+        // recompose the whole Home screen. _stats dedupes equal
         // formatted strings, so a tick with unchanged display text
         // emits nothing at all.
         if (status.isConnected) {
@@ -287,7 +307,7 @@ class HomeViewModel(
             ) {
                 lastDownBytesPerSec = status.downlinkRate
                 lastUpBytesPerSec = status.uplinkRate
-                refreshChipText()
+                refreshStats()
             }
         }
         when {
@@ -313,7 +333,7 @@ class HomeViewModel(
                     _ui.update {
                         it.copy(connection = HomeConnectionState.DISCONNECTED)
                     }
-                    refreshChipText()
+                    refreshStats()
                     showToast(status.error?.takeIf { it.isNotBlank() } ?: "اتصال قطع شد")
                 }
             }
@@ -324,7 +344,7 @@ class HomeViewModel(
         connectedSeconds = 0
         _timerText.value = formatTimer(0)
         _ui.update { it.copy(connection = HomeConnectionState.CONNECTED) }
-        refreshChipText()
+        refreshStats()
         startTimer()
         if (!restored) {
             viewModelScope.launch { prefs.setWasConnected(true) }
@@ -352,18 +372,26 @@ class HomeViewModel(
     }
 
     /** Chip: live speed pair while connected, measured ping while disconnected, else hidden. */
-    private fun refreshChipText() {
+    private fun refreshStats() {
         val state = _ui.value
-        val chip = when (state.connection) {
-            HomeConnectionState.CONNECTED ->
-                formatSpeedPair(lastDownBytesPerSec, lastUpBytesPerSec)
-            HomeConnectionState.DISCONNECTED ->
-                state.selectedServer?.let { pingByServer[it.id] }?.let(::formatPing)
-            HomeConnectionState.CONNECTING -> null
+        val ping = state.selectedServer
+            ?.let { pingByServer[it.id] }
+            ?.let(::formatPingChip)
+        // Stat cards + ping chip: live download / upload speeds while
+        // connected, «—» otherwise; the ping chip shows the selected
+        // server's measured ping whenever one exists (connected or
+        // not) and hides when nothing was ever measured. StateFlow
+        // assignment dedupes equal values — no emission when nothing
+        // changed.
+        _stats.value = when (state.connection) {
+            HomeConnectionState.CONNECTED -> HomeStats(
+                download = formatSpeedCompact(lastDownBytesPerSec),
+                upload = formatSpeedCompact(lastUpBytesPerSec),
+                ping = ping,
+            )
+            HomeConnectionState.DISCONNECTED,
+            HomeConnectionState.CONNECTING -> HomeStats(download = null, upload = null, ping = ping)
         }
-        // StateFlow assignment dedupes equal strings — no emission
-        // when the displayed chip did not change.
-        _chipText.value = chip
     }
 
     // -- Power button / connect / disconnect --------------------------------
@@ -402,7 +430,7 @@ class HomeViewModel(
      * (success or failure) so a failed tap never leaves the list
      * unresponsive.
      */
-    override fun connectToServer(serverId: String, onConnectResult: ((String?) -> Unit)?) {
+    override fun connectToServer(serverId: String, onConnectResult: ((ConnectAttemptResult?) -> Unit)?) {
         launchConnect {
             if (leaves.none { it.id == serverId }) {
                 if (leaves.isEmpty()) {
@@ -420,7 +448,7 @@ class HomeViewModel(
                 } else {
                     // List loaded, but this id is gone — honest answer.
                     showToast(MSG_NO_SERVER)
-                    onConnectResult?.invoke(null)
+                    onConnectResult?.invoke(ConnectAttemptResult(null))
                 }
                 return@launchConnect
             }
@@ -446,7 +474,7 @@ class HomeViewModel(
      * while one is still connecting supersedes it instead of doing
      * nothing (the old guard returned null while CONNECTING).
      */
-    private suspend fun connectToLeaf(serverId: String): String? {
+    private suspend fun connectToLeaf(serverId: String): ConnectAttemptResult? {
         selectServer(serverId)
         val switching = _ui.value.connection == HomeConnectionState.CONNECTED ||
             _ui.value.connection == HomeConnectionState.CONNECTING
@@ -471,17 +499,35 @@ class HomeViewModel(
      * CONNECTING (from CONNECTED, or superseding another connect);
      * every other caller must start from DISCONNECTED.
      */
-    private suspend fun connectToSelected(allowConnecting: Boolean = false): String? {
+    private suspend fun connectToSelected(allowConnecting: Boolean = false): ConnectAttemptResult? {
         val childJob = Job(coroutineContext[Job])
         connectJob = childJob
         try {
-            return withContext(childJob) { connectToSelectedInner(allowConnecting) }
+            val result = withContext(childJob) { connectToSelectedInner(allowConnecting) }
+            // Backstop — never spin forever (2026-12-10, stuck
+            // CONNECTING bug): the inner failure path already drops
+            // the spinner, but an attempt can end WITHOUT reaching
+            // it — e.g. a superseding tap moved the selection and
+            // then itself returned early (no list yet → pending), so
+            // the old spinner has no live attempt behind it. If the
+            // UI is still CONNECTING and THIS job is still the
+            // current one (no superseder took over), the spinner is
+            // ours and stale — drop it. A cancellation never reaches
+            // here (it throws out of withContext), so the cancelling
+            // side — which owns the UI — is never disturbed.
+            if (result?.blob == null &&
+                _ui.value.connection == HomeConnectionState.CONNECTING &&
+                connectJob === childJob
+            ) {
+                setDisconnectedUi()
+            }
+            return result
         } finally {
             if (connectJob === childJob) connectJob = null
         }
     }
 
-    private suspend fun connectToSelectedInner(allowConnecting: Boolean = false): String? {
+    private suspend fun connectToSelectedInner(allowConnecting: Boolean = false): ConnectAttemptResult? {
         disconnectPending = false
         val selected = _ui.value.selectedServer
         if (selected == null || leaves.isEmpty()) {
@@ -497,19 +543,77 @@ class HomeViewModel(
             } else {
                 showToast(MSG_NO_SERVER)
             }
-            return null
+            return ConnectAttemptResult(null)
         }
-        if (_ui.value.connection != HomeConnectionState.DISCONNECTED && !allowConnecting) return null
+        if (_ui.value.connection != HomeConnectionState.DISCONNECTED && !allowConnecting) {
+            return ConnectAttemptResult(null)
+        }
         _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
+        var result = attemptConnect(selected)
+        // Failover (2026-12-10, stuck CONNECTING bug): a timeout or
+        // failure must never leave the spinner up forever — move on
+        // to the next server in the SAME country that passes real
+        // traffic, silently. An expired account aborts at once (the
+        // account is expired, not the server — trying siblings would
+        // be pointless).
+        if (result?.blob == null && result?.errorCode != ERROR_SUBSCRIPTION_EXPIRED) {
+            result = tryFailover(selected, result)
+        }
+        if (result?.blob != null) return result
+        // Honest failure: nothing worked. Never leave the spinner up
+        // (the stuck-CONNECTING root cause was a failure path that
+        // only reset the UI when the attempt still "owned" it — the
+        // selection can move mid-connect and then nothing cleared
+        // it). At normal completion of this function no other
+        // attempt is live, so a CONNECTING UI here belongs to this
+        // flow: drop it and say so once.
+        if (_ui.value.connection == HomeConnectionState.CONNECTING) {
+            setDisconnectedUi()
+            showToast(result?.displayMessage ?: "اتصال ناموفق بود؛ دوباره تلاش کنید")
+        }
+        return result
+    }
+
+    /**
+     * ONE connect attempt against one server: fetch the `/connect`
+     * blob, hand it to the bridge, wait for the tunnel to come up
+     * (bounded by the bridge's own 30 s timeout — a server that
+     * never reports connected surfaces as a `connect_timeout`
+     * [TunnelException], never as an endless wait).
+     *
+     * SILENT on failure: no UI reset, no toast — the caller decides
+     * whether to fail over or to report the failure once. The only
+     * exception is [CancellationException], which is rethrown so a
+     * disconnect (or a superseding connect) can never be swallowed
+     * as a failure.
+     */
+    private suspend fun attemptConnect(selected: SelectedServer): ConnectAttemptResult? {
+        val info = try {
+            repository.connect(selected.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            return ConnectAttemptResult(
+                blob = null,
+                errorCode = e.code,
+                displayMessage = when (e.code) {
+                    ERROR_SUBSCRIPTION_EXPIRED -> MSG_SUBSCRIPTION_EXPIRED
+                    "network" -> "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+                    else -> e.message?.takeIf { it.isNotBlank() }
+                        ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
+                },
+            )
+        } catch (_: Exception) {
+            return ConnectAttemptResult(null, null, "اتصال ناموفق بود؛ دوباره تلاش کنید")
+        }
+        if (info.isNullOrBlank()) {
+            // Expired account: the panel strips the config instead
+            // of serving one (2026-12-10). Same honest message as
+            // the 403 below — never a generic failure, never a
+            // fake connected state.
+            return ConnectAttemptResult(null, ERROR_SUBSCRIPTION_EXPIRED, MSG_SUBSCRIPTION_EXPIRED)
+        }
         try {
-            val info = repository.connect(selected.id)
-            if (info.isNullOrBlank()) {
-                if (ownsUi(selected)) {
-                    setDisconnectedUi()
-                    showToast(MSG_NO_SERVER)
-                }
-                return null
-            }
             lastConfig = info
             prefs.setLastServerId(selected.id)
             val toggles = prefs.getToggles()
@@ -525,48 +629,88 @@ class HomeViewModel(
                     autoConnect = toggles.autoConnect,
                 ),
             )
-            // A superseding tap may have moved the selection on while
-            // this attempt was in flight: the blob is still returned,
-            // but the UI belongs to the newer attempt now — never mark
-            // it connected to this (old) server.
-            if (!ownsUi(selected)) return info
-            prefs.setWasConnected(true)
-            setConnected(restored = false)
-            // Measure the connected server's latency with the same blob —
-            // no second /connect call.
-            measurePing(selected.id, configOverride = info)
-            return info
         } catch (e: CancellationException) {
-            // A disconnect (or a superseding connect) cancelled this
-            // attempt: never swallow it as a failure and never toast —
-            // the cancelling side already owns the UI state.
             throw e
-        } catch (e: ApiException) {
-            if (ownsUi(selected)) {
-                setDisconnectedUi()
-                showToast(
-                    if (e.code == "network") {
-                        "به سرور متصل نشد؛ اینترنت را بررسی کنید"
-                    } else {
-                        e.message?.takeIf { it.isNotBlank() }
-                            ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
-                    },
-                )
-            }
-            return null
         } catch (e: TunnelException) {
-            if (ownsUi(selected)) {
-                setDisconnectedUi()
-                showToast(connectErrorMessage(e.code, e.message))
-            }
-            return null
+            return ConnectAttemptResult(null, e.code, connectErrorMessage(e.code, e.message))
         } catch (_: Exception) {
-            if (ownsUi(selected)) {
-                setDisconnectedUi()
-                showToast("اتصال ناموفق بود؛ دوباره تلاش کنید")
-            }
-            return null
+            return ConnectAttemptResult(null, null, "اتصال ناموفق بود؛ دوباره تلاش کنید")
         }
+        // A superseding tap may have moved the selection on while
+        // this attempt was in flight: the blob is still returned,
+        // but the UI belongs to the newer attempt now — never mark
+        // it connected to this (old) server.
+        if (!ownsUi(selected)) return ConnectAttemptResult(info)
+        prefs.setWasConnected(true)
+        setConnected(restored = false)
+        // Measure the connected server's latency with the same blob —
+        // no second /connect call.
+        measurePing(selected.id, configOverride = info)
+        return ConnectAttemptResult(info)
+    }
+
+    /**
+     * Failover after the selected server failed: try the next
+     * servers in the SAME country (panel order, at most
+     * [FAILOVER_MAX_CANDIDATES]), silently. A candidate counts
+     * only if it passes REAL traffic — [TunnelBridge.verifyTunnelTraffic]
+     * — never just the CONNECTED state (that state lied before:
+     * the fragment bug showed «متصل» with 0 B/s). A candidate that
+     * connects but carries nothing is torn down and skipped. The
+     * selection moves to the winning server; if none works, the
+     * selection is restored to the server the user actually tapped
+     * — never left on a sibling that never connected (that broke
+     * HomeNoServerTest.serversRowTap: the failover moved the
+     * selection to 600 while 599 was the tapped server).
+     */
+    private suspend fun tryFailover(
+        selected: SelectedServer,
+        firstResult: ConnectAttemptResult?,
+    ): ConnectAttemptResult? {
+        val selectedLeaf = leaves.find { it.id == selected.id } ?: return firstResult
+        val candidates = leaves
+            .filter { it.countryId == selectedLeaf.countryId && it.id != selected.id }
+            .take(FAILOVER_MAX_CANDIDATES)
+        var lastResult = firstResult
+        for (leaf in candidates) {
+            val candidate = toSelectedServer(leaf)
+            _ui.update {
+                it.copy(selectedServer = candidate, connection = HomeConnectionState.CONNECTING)
+            }
+            val attempt = attemptConnect(candidate)
+            if (attempt?.blob != null) {
+                if (bridge.verifyTunnelTraffic()) return attempt
+                // Connected but dead: tear the session down and try
+                // the next sibling.
+                runCatching { bridge.disconnect() }
+                viewModelScope.launch { prefs.setWasConnected(false) }
+                _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
+                lastResult = ConnectAttemptResult(
+                    null,
+                    "verify_failed",
+                    "اتصال ناموفق بود؛ دوباره تلاش کنید",
+                )
+                continue
+            }
+            if (attempt?.errorCode == ERROR_SUBSCRIPTION_EXPIRED) {
+                restoreSelection(selected)
+                return attempt
+            }
+            lastResult = attempt
+        }
+        restoreSelection(selected)
+        return lastResult
+    }
+
+    /**
+     * Restores the selection after a failed failover: the user tapped
+     * [original] and nothing connected, so the UI — and the stored
+     * last-server id — must still point at it, never at a sibling
+     * that never worked.
+     */
+    private suspend fun restoreSelection(original: SelectedServer) {
+        _ui.update { it.copy(selectedServer = original) }
+        prefs.setLastServerId(original.id)
     }
 
     /**
@@ -615,7 +759,7 @@ class HomeViewModel(
         lastUpBytesPerSec = 0
         _timerText.value = formatTimer(0)
         _ui.update { it.copy(connection = HomeConnectionState.DISCONNECTED) }
-        refreshChipText()
+        refreshStats()
     }
 
     // -- Servers --------------------------------------------------------------
@@ -730,20 +874,33 @@ class HomeViewModel(
      * A connect tap waited on the load that just settled: connect now
      * that a list exists. Consumes the pending flags first so a
      * re-entrant tap cannot double-connect.
+     *
+     * A manual disconnect vetoes the drain (2026-12-10): a pending
+     * flag set before the user stopped (e.g. a row tap queued while
+     * the list was loading, then a power tap queued behind it) must
+     * never resurrect the tunnel after the user asked to stop. The
+     * flags are consumed (not left for a later load) so the veto is
+     * permanent until the user taps connect again.
      */
     private suspend fun drainPendingConnect() {
+        if (manualDisconnect) {
+            pendingConnectServerId = null
+            pendingConnectCallback = null
+            pendingPowerConnect = false
+            return
+        }
         val pendingId = pendingConnectServerId
         if (pendingId != null) {
             pendingConnectServerId = null
             val callback = pendingConnectCallback
             pendingConnectCallback = null
-            val blob = if (leaves.any { it.id == pendingId }) {
+            val result = if (leaves.any { it.id == pendingId }) {
                 connectToLeaf(pendingId)
             } else {
                 showToast(MSG_NO_SERVER)
-                null
+                ConnectAttemptResult(null)
             }
-            callback?.invoke(blob)
+            callback?.invoke(result)
             return
         }
         if (pendingPowerConnect) {
@@ -761,7 +918,7 @@ class HomeViewModel(
         var hadPending = false
         if (pendingConnectServerId != null) {
             pendingConnectServerId = null
-            pendingConnectCallback?.invoke(null)
+            pendingConnectCallback?.invoke(ConnectAttemptResult(null))
             pendingConnectCallback = null
             hadPending = true
         }
@@ -772,7 +929,7 @@ class HomeViewModel(
         if (hadPending) showToast(message)
     }
 
-    /** Applies a fetched/cached list: leaves, selection, chip, ping. */
+    /** Applies a fetched/cached list: leaves, selection, stats, ping. */
     private suspend fun applyServers(list: ServerList) {
         leaves = list.leaves.filter { !it.placeholder }
         countries = list.countries
@@ -783,11 +940,23 @@ class HomeViewModel(
             ?: leaves.firstOrNull()
         val selected = target?.let { toSelectedServer(it) }
         if (!screenshotFrozen) {
-            _ui.update {
-                it.copy(serversLoading = false, serversLoadError = false, selectedServer = selected)
+            // Keep the LIVE selection when it is still listed: a
+            // refresh landing mid-connect must not clobber it with
+            // the last/suggested server (same race as
+            // ServersViewModel.applyList, 2026-12-10). First load
+            // has no live selection, so the computed one applies.
+            _ui.update { current ->
+                val keep = current.selectedServer?.takeIf { s ->
+                    leaves.any { it.id == s.id }
+                }
+                current.copy(
+                    serversLoading = false,
+                    serversLoadError = false,
+                    selectedServer = keep ?: selected,
+                )
             }
-            refreshChipText()
-            selected?.let { measurePing(it.id) }
+            refreshStats()
+            _ui.value.selectedServer?.let { measurePing(it.id) }
         }
     }
 
@@ -806,7 +975,7 @@ class HomeViewModel(
         val leaf = leaves.find { it.id == serverId } ?: return
         val selected = toSelectedServer(leaf)
         _ui.update { it.copy(selectedServer = selected) }
-        refreshChipText()
+        refreshStats()
         measurePing(serverId)
     }
 
@@ -862,7 +1031,7 @@ class HomeViewModel(
                     }
                 val result = bridge.ping(config)
                 pingByServer[serverId] = result.ms
-                refreshChipText()
+                refreshStats()
             } catch (_: Exception) {
                 pingAt.remove(serverId)
             }
@@ -905,10 +1074,23 @@ class HomeViewModel(
     companion object {
         /** No server to connect to (list loaded, selection empty / blob empty). */
         const val MSG_NO_SERVER = "سروری برای اتصال در دسترس نیست"
+        /** Expired subscription: shown instead of a generic connect failure. */
+        const val MSG_SUBSCRIPTION_EXPIRED =
+            "اشتراک شما به پایان رسیده است. برای تمدید، با فروشندهٔ خود تماس بگیرید"
+        /** Panel error code for an expired subscription (see [MSG_SUBSCRIPTION_EXPIRED]). */
+        const val ERROR_SUBSCRIPTION_EXPIRED = "subscription_expired"
         /** The panel could not be reached (kept-cached-list toast + error state). */
         const val MSG_NETWORK = "به سرور متصل نشد؛ اینترنت را بررسی کنید"
         /** A connect tap arrived with no list yet — a refresh is running first. */
         const val MSG_LOADING_SERVERS = "در حال دریافت لیست سرورها…"
+        /**
+         * Failover cap (2026-12-10): after the selected server fails,
+         * at most this many same-country siblings are tried before an
+         * honest failure. Bounded, so a tap can never spin forever —
+         * worst case is 5 bounded attempts (selected + 4), each with
+         * its own timeout.
+         */
+        private const val FAILOVER_MAX_CANDIDATES = 4
         private const val PING_CACHE_MS = 60_000L
         /**
          * How long the fresh list waits for the splash refinement

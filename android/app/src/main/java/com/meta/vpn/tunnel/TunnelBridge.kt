@@ -6,17 +6,22 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.result.ActivityResultLauncher
 import com.meta.vpn.ConfigTranslator
 import com.meta.vpn.MetaVpnService
+import java.net.HttpURLConnection
 import java.net.NetworkInterface
+import java.net.URL
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -270,12 +275,125 @@ open class TunnelBridge(context: Context) {
         a.state == b.state && a.serverId == b.serverId &&
             a.connectedSince == b.connectedSince && a.error == b.error
 
-    /** Disconnects. Resolves once the tunnel is down (or after 5 s anyway, like the plugin). */
+    /**
+     * Disconnects. Resolves once the tunnel is down (or after 5 s anyway, like the plugin).
+     *
+     * The stop intent is ALWAYS sent — never gated on the last known
+     * state (2026-12-10, manual-disconnect bug): `currentState()` is a
+     * static snapshot that only flips when `handleStart` runs on the
+     * service executor, so a start already sent but not yet processed
+     * still reads DISCONNECTED — and the old early return dropped the
+     * stop entirely, so the tunnel came up after the user's disconnect
+     * tap and kept coming back. Sending the stop unconditionally is
+     * safe: `handleStop` on an already-stopped service is a no-op
+     * teardown, and the wait below returns at once when the tunnel
+     * is already down.
+     */
     suspend open fun disconnect() {
-        if (MetaVpnService.currentState() == MetaVpnService.STATE_DISCONNECTED) return
         MetaVpnService.stop(appContext)
         withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) {
             status.first { it.state == MetaVpnService.STATE_DISCONNECTED }
+        }
+    }
+
+    /**
+     * REAL-connection verification for smart auto-connect (2026-12-10).
+     *
+     * The CONNECTED state alone is NOT proof: the service flips to
+     * CONNECTED on the first successful stats poll
+     * (`MetaVpnService.pollStats` — `queryStatsJSON("proxy")` merely
+     * answering), and the fragment bug proved a server can sit at
+     * «متصل» with 0 B/s while its proxy never carries a byte. So this
+     * proves traffic actually flows through the tunnel, two ways:
+     *
+     * 1. **VPN-bound probe (primary).** The app's own traffic bypasses
+     *    the tunnel (`addDisallowedApplication`), so a plain in-app
+     *    HTTP fetch goes DIRECT and proves nothing. Instead the probe
+     *    opens its connection on the VPN [android.net.Network] itself
+     *    (`ConnectivityManager.allNetworks` → the one with
+     *    `TRANSPORT_VPN`, `network.openConnection(...)`) — a socket
+     *    bound to that network is forced onto the TUN interface
+     *    regardless of the disallowed-app bypass, so its packets go
+     *    TUN → Xray → proxy → internet and the 204 must come back the
+     *    same way. Any HTTP 2xx (204 expected) within the probe
+     *    timeout counts. If the OS refuses the bind / no VPN network
+     *    is visible, the probe reports false and the counters decide.
+     * 2. **Proxy counter movement (confirming).** The core's
+     *    `proxy`-outbound totals (`uplinkTotal` / `downlinkTotal`,
+     *    from the same `queryStatsJSON("proxy")`) must move from the
+     *    pre-connect baseline during the window. EITHER direction
+     *    counts — on fragment / dialerProxy chains the DOWNLINK
+     *    counter can stay 0 while data actually flows (known core
+     *    quirk), so downlink alone must never fail a working server;
+     *    the probe above moves the uplink, and background traffic
+     *    from other (non-bypassed) apps moves either.
+     *
+     * Returns true when the probe answered OR either counter moved
+     * within [timeoutMs]; false when the tunnel drops mid-check, the
+     * baseline is not connected, or nothing moved at all. Open so
+     * tests can script it (see SmartConnectTest).
+     */
+    open suspend fun verifyTunnelTraffic(timeoutMs: Long = VERIFY_TRAFFIC_WINDOW_MS): Boolean =
+        withContext(Dispatchers.IO) {
+            val baseline = runCatching { getStatus() }.getOrNull() ?: return@withContext false
+            if (!baseline.isConnected) return@withContext false
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var probeTried = false
+            while (System.currentTimeMillis() < deadline) {
+                val now = runCatching { getStatus() }.getOrNull() ?: return@withContext false
+                if (!now.isConnected) return@withContext false
+                if (now.uplinkTotal > baseline.uplinkTotal ||
+                    now.downlinkTotal > baseline.downlinkTotal
+                ) {
+                    return@withContext true
+                }
+                if (!probeTried) {
+                    probeTried = true
+                    if (vpnNetworkProbe()) return@withContext true
+                    // The probe itself should have moved the uplink
+                    // counter even if its response was lost — re-read.
+                    val after = runCatching { getStatus() }.getOrNull()
+                    if (after != null &&
+                        (after.uplinkTotal > baseline.uplinkTotal ||
+                            after.downlinkTotal > baseline.downlinkTotal)
+                    ) {
+                        return@withContext true
+                    }
+                }
+                delay(VERIFY_TRAFFIC_POLL_MS)
+            }
+            false
+        }
+
+    /**
+     * One tiny HTTPS fetch forced through the tunnel (see
+     * [verifyTunnelTraffic]): `generate_204` is the standard
+     * captive-portal probe — 0-byte body, 204 on success. Returns
+     * false (not an exception) on any failure, so the caller falls
+     * back to the traffic counters.
+     */
+    private fun vpnNetworkProbe(): Boolean {
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager ?: return false
+            val vpnNetwork = cm.allNetworks.firstOrNull { network ->
+                cm.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            } ?: return false
+            val conn = vpnNetwork.openConnection(URL(PROBE_URL)) as? HttpURLConnection
+                ?: return false
+            conn.connectTimeout = PROBE_TIMEOUT_MS.toInt()
+            conn.readTimeout = PROBE_TIMEOUT_MS.toInt()
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
+            try {
+                val code = conn.responseCode
+                code in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -433,6 +551,18 @@ open class TunnelBridge(context: Context) {
         // leave the pre-start state before treating "no change" as the
         // same-config early return (already on this server).
         private const val STATE_CHANGE_GRACE_MS = 2_000L
+        /**
+         * Real-traffic verification window ([verifyTunnelTraffic]) and
+         * its counter poll interval. 10 s is enough for the probe
+         * (5 s socket timeout) plus a counter tick; the smart
+         * auto-connect flow bounds each server by connect (35 s) +
+         * this window.
+         */
+        const val VERIFY_TRAFFIC_WINDOW_MS = 10_000L
+        private const val VERIFY_TRAFFIC_POLL_MS = 500L
+        /** Captive-portal probe URL (0-byte body, 204 on success). */
+        private const val PROBE_URL = "https://www.google.com/generate_204"
+        private const val PROBE_TIMEOUT_MS = 5_000L
     }
 }
 
