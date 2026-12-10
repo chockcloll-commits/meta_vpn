@@ -7,6 +7,7 @@ import com.meta.vpn.ui.profile.devicesText
 import com.meta.vpn.ui.profile.isUnlimited
 import com.meta.vpn.ui.profile.planText
 import com.meta.vpn.ui.profile.redeemErrorMessage
+import com.meta.vpn.ui.profile.showLoginButton
 import com.meta.vpn.ui.profile.statusChipText
 import com.meta.vpn.ui.profile.usageBarText
 import com.meta.vpn.ui.profile.usageFraction
@@ -139,6 +140,15 @@ class SettingsProfileTest {
         assertEquals("ماهانه", statusChipText(metered(), true))
         assertEquals("وارد شده‌اید", statusChipText(metered(plan = null), true))
         assertEquals("مهمان", statusChipText(null, false))
+    }
+
+    // Login button visibility: the «ورود / فعال‌سازی» button next to the
+    // subscription row must appear ONLY when logged out. A logged-in user
+    // (e.g. STARTER, 29 days left) must never see it.
+    @Test
+    fun showLoginButton_hiddenWhenLoggedIn_shownWhenLoggedOut() {
+        assertFalse(showLoginButton(true))
+        assertTrue(showLoginButton(false))
     }
 
     @Test

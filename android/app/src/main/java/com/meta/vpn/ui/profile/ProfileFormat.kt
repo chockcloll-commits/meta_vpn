@@ -25,6 +25,15 @@ fun isUnlimited(profile: AuthUser?): Boolean =
 fun statusChipText(profile: AuthUser?, loggedIn: Boolean): String =
     if (!loggedIn) "مهمان" else profile?.planType?.takeIf { it.isNotBlank() } ?: "وارد شده‌اید"
 
+/**
+ * Login / activation button visibility: shown ONLY when logged out.
+ * When logged in it must not appear at all (logout lives in Settings
+ * and is never duplicated here). Bug: the button used to render
+ * unconditionally next to the subscription row, so a logged-in user
+ * (e.g. STARTER, 29 days left) still saw «ورود / فعال‌سازی».
+ */
+fun showLoginButton(loggedIn: Boolean): Boolean = !loggedIn
+
 /** Subscription row text (SPEC §2.6). */
 fun planText(profile: AuthUser?, loggedIn: Boolean): String {
     if (!loggedIn) return "هنوز اشتراکی ثبت نشده است"

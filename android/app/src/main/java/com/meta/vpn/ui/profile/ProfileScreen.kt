@@ -266,22 +266,28 @@ fun ProfileScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Button(
-                                    onClick = { navController.navigate(Routes.LOGIN) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    ),
-                                    shape = RoundedCornerShape(50),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = "ورود / فعال‌سازی",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
+                                // Login button: logged-out ONLY
+                                // (showLoginButton). A logged-in user
+                                // must never see «ورود / فعال‌سازی»
+                                // next to their subscription.
+                                if (showLoginButton(loggedIn)) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Button(
+                                        onClick = { navController.navigate(Routes.LOGIN) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         ),
-                                    )
+                                        shape = RoundedCornerShape(50),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "ورود / فعال‌سازی",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(16.dp))

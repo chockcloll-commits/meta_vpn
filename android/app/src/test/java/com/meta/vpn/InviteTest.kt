@@ -142,6 +142,27 @@ class InviteTest {
     }
 
     @Test
+    fun inviteRewardText_usesWhateverValueThePanelSets_noHardcodedNumber() {
+        // Any panel value renders verbatim — never a fixed «۱۰ گیگابایت».
+        assertEquals(
+            "دریافت ${formatGb(25.0)} گیگابایت برای هر معرفی",
+            inviteRewardText(25.0),
+        )
+        assertEquals(
+            "دریافت ${formatGb(12.5)} گیگابایت برای هر معرفی",
+            inviteRewardText(12.5),
+        )
+        // Unknown/absent reward (0 or negative) → generic line that
+        // contains NO digit at all, Latin or Persian: no hardcoded
+        // fallback number may sneak in.
+        for (unknown in listOf(0.0, -1.0)) {
+            val text = inviteRewardText(unknown)
+            assertEquals("دوستان خود را دعوت کنید و حجم هدیه بگیرید", text)
+            assertTrue(text.none { it.isDigit() })
+        }
+    }
+
+    @Test
     fun inviteCodeDisplay_neverFakesACode() {
         assertEquals("META-ABC123", inviteCodeDisplay("META-ABC123", false))
         assertEquals("در حال دریافت…", inviteCodeDisplay(null, true))
