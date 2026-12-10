@@ -106,6 +106,13 @@ data class RedeemResponse(
     val message: String? = null,
 )
 
+// GET /api/v2/invite/mine → the caller's own invite code, or null when the
+// panel has not issued one yet. Invite codes are SEPARATE from gift
+// codes (POST /off-code-check).
+data class InviteMineResponse(
+    val code: String? = null,
+)
+
 // -- Settings / notifications / ads / splash (base /api/v2) -------------
 // Errors are { success:false, message }; created_at "YYYY-MM-DD HH:MM:SS".
 data class SettingsResponse(

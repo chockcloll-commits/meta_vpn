@@ -64,6 +64,13 @@ data class NotificationsResult(
     val unreadCount: Int?,
 )
 
+/** Invite-friends settings from GET /api/v2/settings. */
+data class InviteSettings(
+    val enabled: Boolean = false,
+    /** Reward in GB per successful invite (0 = the panel set none). */
+    val rewardGb: Double = 0.0,
+)
+
 /**
  * Repository — the single place screens talk to the panel. Mirrors the
  * api*() functions in www/app.js (same endpoints, same bodies, same
@@ -148,6 +155,22 @@ class MetaRepository(
     private fun JsonElement?.asStringOrNull(): String? {
         if (this == null || isJsonNull) return null
         return if (isJsonPrimitive) asJsonPrimitive.asString else null
+    }
+
+    /** Lenient number: 10 | 10.5 | "10" | "10.5" (panel sends all four). */
+    private fun JsonElement?.asLenientDouble(default: Double = 0.0): Double {
+        if (this == null || isJsonNull) return default
+        return when {
+            isJsonPrimitive -> {
+                val p = asJsonPrimitive
+                when {
+                    p.isNumber -> p.asDouble
+                    p.isString -> p.asString.toDoubleOrNull() ?: default
+                    else -> default
+                }
+            }
+            else -> default
+        }
     }
 
     // -- auth ---------------------------------------------------------------
@@ -387,6 +410,28 @@ class MetaRepository(
         return call { service.redeem(code) }
     }
 
+    // -- invite friends («دعوت دوستان») ------------------------------------
+    /** The caller's own invite code, or null when none issued yet. */
+    suspend fun fetchMyInviteCode(): String? {
+        return call { service.inviteMine() }.code
+    }
+
+    /** Redeems someone else's invite code (same shape as the gift redeem). */
+    suspend fun redeemInvite(code: String): com.meta.vpn.data.api.RedeemResponse {
+        return call { service.redeemInvite(code) }
+    }
+
+    /**
+     * Invite settings from the same GET /api/v2/settings map the
+     * toggles come from: `invite_enabled` (default false) and
+     * `invite_reward_gb` in GB (default 0). Unknown/absent keys fall
+     * back to the defaults — the section stays hidden, never faked.
+     */
+    suspend fun fetchInviteSettings(): InviteSettings {
+        val data = call { service.fetchSettings() }
+        return parseInviteSettings(data.settings.orEmpty())
+    }
+
     // -- settings -------------------------------------------------------------
     suspend fun fetchSettings(): TunnelToggles {
         // Retry any pending patch first, then GET (server wins).
@@ -531,6 +576,43 @@ class MetaRepository(
     }
 
     companion object {
+        /**
+         * Pure parse of the invite keys out of a GET /api/v2/settings
+         * map. Absent keys → defaults (disabled, 0 GB). Lenient like
+         * the toggle parse: booleans arrive as true | 1 | '1' |
+         * 'true', GB as a number or a numeric string.
+         */
+        fun parseInviteSettings(raw: Map<String, JsonElement>): InviteSettings {
+            val enabledEl = raw["invite_enabled"]
+            val enabled = when {
+                enabledEl == null || enabledEl.isJsonNull -> false
+                enabledEl.isJsonPrimitive -> {
+                    val p = enabledEl.asJsonPrimitive
+                    when {
+                        p.isBoolean -> p.asBoolean
+                        p.isNumber -> p.asInt != 0
+                        p.isString -> p.asString == "1" || p.asString.equals("true", true)
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+            val rewardEl = raw["invite_reward_gb"]
+            val rewardGb = when {
+                rewardEl == null || rewardEl.isJsonNull -> 0.0
+                rewardEl.isJsonPrimitive -> {
+                    val p = rewardEl.asJsonPrimitive
+                    when {
+                        p.isNumber -> p.asDouble
+                        p.isString -> p.asString.toDoubleOrNull() ?: 0.0
+                        else -> 0.0
+                    }
+                }
+                else -> 0.0
+            }
+            return InviteSettings(enabled = enabled, rewardGb = rewardGb)
+        }
+
         /**
          * Whole-fetch cap for GET /servers (bug-3 fix): 15 s OkHttp
          * timeouts × the repository's one retry = 30 s worst case.

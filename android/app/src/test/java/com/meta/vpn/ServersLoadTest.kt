@@ -14,6 +14,7 @@ import com.meta.vpn.data.api.MetaApiClient
 import com.meta.vpn.data.api.MetaApiService
 import com.meta.vpn.data.api.NotificationsResponse
 import com.meta.vpn.data.api.OkResponse
+import com.meta.vpn.data.api.InviteMineResponse
 import com.meta.vpn.data.api.RedeemResponse
 import com.meta.vpn.data.api.ServerCategory
 import com.meta.vpn.data.api.ServerFolder
@@ -103,6 +104,12 @@ class ServersLoadTest {
             connectBehavior()
 
         override suspend fun redeem(code: String): Response<RedeemResponse> =
+            Response.success(RedeemResponse())
+
+        override suspend fun inviteMine(): Response<InviteMineResponse> =
+            Response.success(InviteMineResponse(null))
+
+        override suspend fun redeemInvite(code: String): Response<RedeemResponse> =
             Response.success(RedeemResponse())
 
         override suspend fun fetchSettings(): Response<SettingsResponse> =
