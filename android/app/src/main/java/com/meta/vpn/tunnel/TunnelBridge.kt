@@ -66,6 +66,12 @@ open class TunnelBridge(context: Context) {
         val downlinkRate: Long = 0,
         val error: String? = null,
         val remainingGb: Double? = null,
+        // Item 3 (2026-12-10): which server the live session belongs
+        // to (+ when it connected). The service only reports them while
+        // connected — never a stale session — so a wait can tell the
+        // OLD server's CONNECTED from the NEW server's.
+        val serverId: String = "",
+        val connectedSince: Long = 0,
     ) {
         val isConnected get() = state == MetaVpnService.STATE_CONNECTED
         val isConnecting get() = state == MetaVpnService.STATE_CONNECTING
@@ -120,6 +126,8 @@ open class TunnelBridge(context: Context) {
             downlinkRate = o.optLong("downlinkRate", 0),
             error = if (o.isNull("error")) null else o.optString("error"),
             remainingGb = if (o.isNull("remainingGb")) null else o.optDouble("remainingGb"),
+            serverId = o.optString("serverId", ""),
+            connectedSince = o.optLong("connectedSince", 0),
         )
     } catch (_: Exception) {
         VpnStatus()
@@ -153,13 +161,21 @@ open class TunnelBridge(context: Context) {
     )
 
     /**
-     * Connects. Suspends until the tunnel reports connected, errors, or
-     * the 30 s timeout fires. Throws TunnelException with the plugin's
-     * codes: vpn_permission_denied, connect_timeout, connect_failed.
+     * Connects. Suspends until the tunnel reports connected (to THIS
+     * server), errors, or the 30 s timeout fires. Throws TunnelException
+     * with the plugin's codes: vpn_permission_denied, connect_timeout,
+     * connect_failed.
+     *
+     * Item 3 (2026-12-10): no early return while connected. A server
+     * switch starts the new session directly — the service's
+     * `handleStart` tears the old session down itself — and this waits
+     * for CONNECTED with the NEW server's id, so the old server's
+     * CONNECTED can never satisfy it. The same-config early return
+     * (already on this server) emits no state change at all, so a
+     * short grace + live re-read settles that case instead of hanging.
      */
     suspend open fun connect(params: ConnectParams) {
         if (params.config.isEmpty()) throw TunnelException("missing_config", "No server config provided")
-        if (MetaVpnService.currentState() == MetaVpnService.STATE_CONNECTED) return
 
         val prepareIntent = VpnService.prepare(appContext)
         if (prepareIntent != null) {
@@ -176,6 +192,11 @@ open class TunnelBridge(context: Context) {
             if (!granted) throw TunnelException("vpn_permission_denied", "VPN permission was not granted")
         }
 
+        // Snapshot BEFORE the start: the service flips state on its
+        // executor after start() returns, so the pre-start status (a
+        // stale ERROR, or the old server's CONNECTED) must not satisfy
+        // the wait below.
+        val before = getStatus()
         MetaVpnService.start(
             appContext,
             params.config,
@@ -188,12 +209,8 @@ open class TunnelBridge(context: Context) {
             params.autoConnect,
         )
 
-        val final = withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
-            status.first {
-                it.state == MetaVpnService.STATE_CONNECTED ||
-                    it.state == MetaVpnService.STATE_ERROR
-            }
-        } ?: throw TunnelException("connect_timeout", "Timed out waiting for the tunnel to come up")
+        val final = awaitConnected(params.serverId, before)
+            ?: throw TunnelException("connect_timeout", "Timed out waiting for the tunnel to come up")
         if (final.isError) {
             throw TunnelException(
                 "connect_failed",
@@ -201,6 +218,58 @@ open class TunnelBridge(context: Context) {
             )
         }
     }
+
+    /**
+     * Waits (up to [CONNECT_TIMEOUT_MS]) for a terminal status for a
+     * connect to [serverId]: CONNECTED to that server, or ERROR. The
+     * pre-start snapshot [before] never satisfies it — the service
+     * only flips state after the start lands, so a stale ERROR or the
+     * old server's CONNECTED is ignored; once ANY state change is
+     * observed the snapshot is definitively stale and any terminal
+     * state counts. Returns null on timeout.
+     *
+     * The one case with no state change at all is the service's
+     * same-config early return (already on this server): after a short
+     * grace a live re-read that still shows this server connected
+     * settles it instead of waiting out the full timeout.
+     */
+    internal suspend fun awaitConnected(serverId: String, before: VpnStatus): VpnStatus? =
+        withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
+            // Phase 1: the service leaves the pre-start state. The
+            // 1 s stats tick re-emits CONNECTED with new counters, so
+            // sameness is judged on the session fields only, not the
+            // whole data class.
+            val firstChange = withTimeoutOrNull(STATE_CHANGE_GRACE_MS) {
+                status.first { !sameSessionState(it, before) }
+            }
+            if (firstChange == null) {
+                // No state change: same-config early return, or a
+                // wedged service. A live read settles the first case.
+                val now = getStatus()
+                if (now.isConnected && matchesServer(now, serverId)) {
+                    now
+                } else {
+                    status.first { isTerminalFor(it, serverId) && !sameSessionState(it, before) }
+                }
+            } else if (isTerminalFor(firstChange, serverId)) {
+                firstChange
+            } else {
+                // The snapshot is stale now — any terminal state is fresh.
+                status.first { isTerminalFor(it, serverId) }
+            }
+        }
+
+    /** CONNECTED to [serverId] (any server when it is blank). */
+    private fun matchesServer(s: VpnStatus, serverId: String): Boolean =
+        s.isConnected && (serverId.isEmpty() || s.serverId == serverId)
+
+    private fun isTerminalFor(s: VpnStatus, serverId: String): Boolean =
+        s.isError || matchesServer(s, serverId)
+
+    /** Same session, for wait purposes: state + session identity + error. */
+    private fun sameSessionState(a: VpnStatus, b: VpnStatus): Boolean =
+        a.state == b.state && a.serverId == b.serverId &&
+            a.connectedSince == b.connectedSince && a.error == b.error
 
     /** Disconnects. Resolves once the tunnel is down (or after 5 s anyway, like the plugin). */
     suspend open fun disconnect() {
@@ -332,6 +401,10 @@ open class TunnelBridge(context: Context) {
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val DISCONNECT_TIMEOUT_MS = 5_000L
         private const val VPN_PERMISSION_TIMEOUT_MS = 60_000L
+        // Item 3: how long awaitConnected waits for the service to
+        // leave the pre-start state before treating "no change" as the
+        // same-config early return (already on this server).
+        private const val STATE_CHANGE_GRACE_MS = 2_000L
         private const val PING_TIMEOUT_MS = 3_000
     }
 }

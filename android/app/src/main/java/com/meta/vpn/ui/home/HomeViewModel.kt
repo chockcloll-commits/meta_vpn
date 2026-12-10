@@ -266,6 +266,16 @@ class HomeViewModel(
                 return
             }
         }
+        // Item 3: a CONNECTED broadcast for a server that is no
+        // longer selected is a superseded attempt's session coming up
+        // (its start was already queued when the user tapped another
+        // server) — never adopt it, or the UI would show connected to
+        // the wrong server. No selection yet (boot restore) still
+        // adopts: there is nothing to mismatch against.
+        if (status.isConnected && status.serverId.isNotEmpty()) {
+            val selectedId = _ui.value.selectedServer?.id
+            if (selectedId != null && status.serverId != selectedId) return
+        }
         // Live speed (1 s tick): update the chip ONLY when the raw
         // rates changed, and never touch _ui — the tick must not
         // recompose the whole Home screen. _chipText dedupes equal
@@ -420,29 +430,30 @@ class HomeViewModel(
     }
 
     /**
-     * Selects [serverId] (disconnecting first if connected) and
-     * connects; returns the `/connect` blob on success, null otherwise.
+     * Selects [serverId] and connects; returns the `/connect` blob on success, null otherwise.
      * Shared by [connectToServer] and the pending-connect drain below.
+     *
+     * Item 3 (2026-12-10): a switch no longer awaits the old tunnel's
+     * teardown. The service's `handleStart` tears the old session
+     * down itself (the usage delta stays pending via
+     * `capturePendingDelta`, reported by the new session) — awaiting
+     * `bridge.disconnect()` first paid for the same teardown twice,
+     * plus the synchronous usage POST inside `handleStop`. The UI
+     * flips straight to CONNECTING (never a DISCONNECTED flicker,
+     * never shown connected to the old server) and
+     * `bridge.connect()`'s server-aware wait settles on the NEW
+     * server. The same applies mid-connect: a tap on another server
+     * while one is still connecting supersedes it instead of doing
+     * nothing (the old guard returned null while CONNECTING).
      */
     private suspend fun connectToLeaf(serverId: String): String? {
         selectServer(serverId)
-        if (_ui.value.connection == HomeConnectionState.CONNECTED) {
-            // Await the native teardown first: TunnelBridge.connect()
-            // returns immediately while the service still reports
-            // connected, so a switch must wait for the old tunnel
-            // to actually go down.
-            setDisconnectedUi()
-            try {
-                bridge.disconnect()
-            } catch (e: CancellationException) {
-                // A disconnect cancelled the switch mid-teardown: never
-                // swallow it and carry on to connect the new server.
-                throw e
-            } catch (_: Exception) {
-                // Best effort — proceed to connect anyway.
-            }
+        val switching = _ui.value.connection == HomeConnectionState.CONNECTED ||
+            _ui.value.connection == HomeConnectionState.CONNECTING
+        if (switching) {
+            _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
         }
-        return connectToSelected()
+        return connectToSelected(allowConnecting = switching)
     }
 
     /**
@@ -455,18 +466,22 @@ class HomeViewModel(
      * drain inside the server-load job, auto-connect). The child stays
      * attached to its parent, so cancelling the parent (e.g. a server
      * retry cancelling the load) still cancels the connect too.
+     *
+     * @param allowConnecting item 3: a switch starts while the UI is
+     * CONNECTING (from CONNECTED, or superseding another connect);
+     * every other caller must start from DISCONNECTED.
      */
-    private suspend fun connectToSelected(): String? {
+    private suspend fun connectToSelected(allowConnecting: Boolean = false): String? {
         val childJob = Job(coroutineContext[Job])
         connectJob = childJob
         try {
-            return withContext(childJob) { connectToSelectedInner() }
+            return withContext(childJob) { connectToSelectedInner(allowConnecting) }
         } finally {
             if (connectJob === childJob) connectJob = null
         }
     }
 
-    private suspend fun connectToSelectedInner(): String? {
+    private suspend fun connectToSelectedInner(allowConnecting: Boolean = false): String? {
         disconnectPending = false
         val selected = _ui.value.selectedServer
         if (selected == null || leaves.isEmpty()) {
@@ -484,13 +499,15 @@ class HomeViewModel(
             }
             return null
         }
-        if (_ui.value.connection != HomeConnectionState.DISCONNECTED) return null
+        if (_ui.value.connection != HomeConnectionState.DISCONNECTED && !allowConnecting) return null
         _ui.update { it.copy(connection = HomeConnectionState.CONNECTING) }
         try {
             val info = repository.connect(selected.id)
             if (info.isNullOrBlank()) {
-                setDisconnectedUi()
-                showToast(MSG_NO_SERVER)
+                if (ownsUi(selected)) {
+                    setDisconnectedUi()
+                    showToast(MSG_NO_SERVER)
+                }
                 return null
             }
             lastConfig = info
@@ -508,6 +525,11 @@ class HomeViewModel(
                     autoConnect = toggles.autoConnect,
                 ),
             )
+            // A superseding tap may have moved the selection on while
+            // this attempt was in flight: the blob is still returned,
+            // but the UI belongs to the newer attempt now — never mark
+            // it connected to this (old) server.
+            if (!ownsUi(selected)) return info
             prefs.setWasConnected(true)
             setConnected(restored = false)
             // Measure the connected server's latency with the same blob —
@@ -520,26 +542,40 @@ class HomeViewModel(
             // the cancelling side already owns the UI state.
             throw e
         } catch (e: ApiException) {
-            setDisconnectedUi()
-            showToast(
-                if (e.code == "network") {
-                    "به سرور متصل نشد؛ اینترنت را بررسی کنید"
-                } else {
-                    e.message?.takeIf { it.isNotBlank() }
-                        ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
-                },
-            )
+            if (ownsUi(selected)) {
+                setDisconnectedUi()
+                showToast(
+                    if (e.code == "network") {
+                        "به سرور متصل نشد؛ اینترنت را بررسی کنید"
+                    } else {
+                        e.message?.takeIf { it.isNotBlank() }
+                            ?: "اتصال ناموفق بود؛ دوباره تلاش کنید"
+                    },
+                )
+            }
             return null
         } catch (e: TunnelException) {
-            setDisconnectedUi()
-            showToast(connectErrorMessage(e.code, e.message))
+            if (ownsUi(selected)) {
+                setDisconnectedUi()
+                showToast(connectErrorMessage(e.code, e.message))
+            }
             return null
         } catch (_: Exception) {
-            setDisconnectedUi()
-            showToast("اتصال ناموفق بود؛ دوباره تلاش کنید")
+            if (ownsUi(selected)) {
+                setDisconnectedUi()
+                showToast("اتصال ناموفق بود؛ دوباره تلاش کنید")
+            }
             return null
         }
     }
+
+    /**
+     * Item 3: does this attempt still own the UI? The selection is
+     * the user's current intent — once a newer tap moved it on, a
+     * stale attempt must not flip the UI or toast for its own server.
+     */
+    private fun ownsUi(selected: SelectedServer): Boolean =
+        _ui.value.selectedServer?.id == selected.id
 
     /**
      * Instant UI flip + stop. Always cancels a pending connect first
