@@ -1,6 +1,7 @@
 package com.meta.vpn
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonPrimitive
 import com.meta.vpn.data.MetaRepository
@@ -29,6 +30,7 @@ import com.meta.vpn.ui.servers.ServersEvent
 import com.meta.vpn.ui.servers.ServersViewModel
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -169,6 +171,14 @@ class ServersLoadTest {
         try {
             block()
         } finally {
+            cleanups.forEach { runCatching { it() } }
+            cleanups.clear()
+            // Let the cancelled scopes actually process their
+            // cancellation before resetMain: without this pump, a
+            // still-active Main job makes resetMain throw
+            // "Dispatchers.Main is used concurrently with setting
+            // it" (HomeNoServerTest pattern, 2026-12-10).
+            runCurrent()
             Dispatchers.resetMain()
         }
     }
@@ -223,8 +233,24 @@ class ServersLoadTest {
         }
     }
 
-    private fun viewModel(h: Harness) =
-        ServersViewModel(h.repo, h.bridge, h.prefs, ServerConnectDelegate { _, _ -> })
+    /** VMs/bridges created by this class: their viewModelScope jobs
+     * (the infinite bridge-status collect in init, in-flight loads)
+     * run on the test Main dispatcher and NEVER stop on their own —
+     * without this, a still-active Main job makes resetMain() throw
+     * "Dispatchers.Main is used concurrently with setting it", and a
+     * Main read racing a setMain/resetMain write arms a poison in
+     * the (JVM-global) TestMainDispatcher that makes the NEXT
+     * test's setMain() throw the same IllegalStateException (the
+     * ServersSmartConnectTest flake in CI run 48691707352 attempt 2;
+     * this class runs immediately before it and leaked the same way).
+     * Cancelled in runLoadTest's finally, before resetMain(). */
+    private val cleanups = mutableListOf<() -> Unit>()
+
+    private fun viewModel(h: Harness): ServersViewModel {
+        val vm = ServersViewModel(h.repo, h.bridge, h.prefs, ServerConnectDelegate { _, _ -> })
+        cleanups += { vm.viewModelScope.cancel(); h.bridge.close() }
+        return vm
+    }
 
     // -- 1. Cached list shows instantly while the refresh hangs ----------
 

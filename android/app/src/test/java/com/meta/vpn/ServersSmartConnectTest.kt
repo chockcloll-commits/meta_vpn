@@ -3,6 +3,7 @@ package com.meta.vpn
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonPrimitive
 import com.meta.vpn.data.MetaRepository
@@ -39,6 +40,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -211,6 +213,14 @@ class ServersSmartConnectTest {
         try {
             block()
         } finally {
+            cleanups.forEach { runCatching { it() } }
+            cleanups.clear()
+            // Let the cancelled scopes actually process their
+            // cancellation before resetMain: without this pump, a
+            // still-active Main job makes resetMain throw
+            // "Dispatchers.Main is used concurrently with setting
+            // it" (HomeNoServerTest pattern, 2026-12-10).
+            runCurrent()
             Dispatchers.resetMain()
         }
     }
@@ -271,8 +281,25 @@ class ServersSmartConnectTest {
         }
     }
 
-    private fun viewModel(h: Harness, delegate: ServerConnectDelegate) =
-        ServersViewModel(h.repo, h.bridge, h.prefs, delegate)
+    /** VMs/bridges created by this class: their viewModelScope jobs
+     * (the infinite bridge-status collect in init, ping-all / smart
+     * jobs) run on the test Main dispatcher and NEVER stop on their
+     * own — without this, a still-active Main job makes resetMain()
+     * throw "Dispatchers.Main is used concurrently with setting it",
+     * and a Main read racing a setMain/resetMain write arms a poison
+     * in the (JVM-global) TestMainDispatcher that makes the NEXT
+     * test's setMain() throw the same IllegalStateException (flaked
+     * in CI run 48691707352 attempt 2:
+     * smartConnect_picksLowestPingVerifiedServer +
+     * pingAll_measuresEveryServerWithProgress). Cancelled in
+     * runVmTest's finally, before resetMain(). */
+    private val cleanups = mutableListOf<() -> Unit>()
+
+    private fun viewModel(h: Harness, delegate: ServerConnectDelegate): ServersViewModel {
+        val vm = ServersViewModel(h.repo, h.bridge, h.prefs, delegate)
+        cleanups += { vm.viewModelScope.cancel(); h.bridge.close() }
+        return vm
+    }
 
     // -- A. Ping-all -----------------------------------------------------------
 
@@ -552,6 +579,13 @@ class ServersSmartConnectTest {
         composeRule.waitUntil(timeoutMillis = 15_000) { navigatedHome.get() }
         assertTrue("smart-connect success must navigate Home", navigatedHome.get())
         assertEquals("lowest-ping server tried first", listOf("605"), delegate.connects)
+        // No runVmTest here (real-time compose waits), so cancel the
+        // VM scope + bridge explicitly: the init status-collect never
+        // stops on its own and would otherwise keep reading
+        // Dispatchers.Main into the next test's setMain() (same
+        // poison as the CI run 48691707352 attempt-2 flake).
+        vm.viewModelScope.cancel()
+        h.bridge.close()
     }
 
     companion object {
