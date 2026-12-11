@@ -687,6 +687,55 @@ class AllScreensScreenshotTest {
     }
 
     @Test
+    fun servers_ping_all_done_light() {
+        // Ping-all COMPLETED (2026-12-11): every leaf has a measured
+        // ping in state.pings and the run is finished — each visible
+        // server row AND the featured card must show its own ping.
+        // No leaf without a measurement shows a number.
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(
+            populatedServers().copy(
+                pings = mapOf(
+                    "599" to 42L, "600" to 87L, "601" to 120L,
+                    "602" to 65L, "603" to 210L, "604" to 155L,
+                ),
+            ),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-ping-all-done-light")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h780dp")
+    fun servers_ping_all_done_360() {
+        // Same ping-all completion state at 360dp: the per-row ping
+        // chips must stay legible with no overlap/clipping.
+        val c = container()
+        val homeVm = HomeViewModel(c)
+        val vm = ServersViewModel(c.repository, c.tunnelBridge, c.preferencesStore, homeVm)
+        vm.setScreenshotState(
+            populatedServers().copy(
+                pings = mapOf(
+                    "599" to 42L, "600" to 87L, "601" to 120L,
+                    "602" to 65L, "603" to 210L, "604" to 155L,
+                ),
+            ),
+        )
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = {})
+            }
+        }
+        capture("servers-ping-all-done-360")
+    }
+
+    @Test
     fun servers_empty_light() {
         val c = container()
         val homeVm = HomeViewModel(c)
@@ -1123,11 +1172,17 @@ class AllScreensScreenshotTest {
     @Test
     fun tour_step2_ring() {
         // Step 2: the two new header buttons (Refresh + Ping-all).
+        // Measured from the servers-light render (2026-12-11, after
+        // the buttons moved left beside the avatar): the buttons
+        // column spans x 64..144, y 12..52 at the default 411dp
+        // width (glyph pixels 76..133 x 24..39). The live tour
+        // reports the real bounds via Modifier.tourAnchor — this
+        // rect is only the overlay-only stand-in.
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
                 TourOverlay(
                     stepIndex = 2,
-                    targetBounds = Rect(150f, 20f, 260f, 80f),
+                    targetBounds = Rect(64f, 12f, 144f, 52f),
                     onNext = {},
                     onSkip = {},
                 )

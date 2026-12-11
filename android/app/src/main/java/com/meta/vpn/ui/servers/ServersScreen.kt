@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -197,12 +198,13 @@ fun ServersScreen(
 // -- header ------------------------------------------------------------------
 
 /**
- * Fixed 64dp header: M-logo + `Meta` / `سرورها`, decorative
- * (non-interactive) person avatar at the end — in the web UI this
- * avatar is a static div, not a button (SPEC §2.4) — and, in the
- * empty middle gap, the two header buttons: ping-all (real ICMP for
- * every server, max 5 in flight) and list refresh (cache-bypassing
- * re-fetch). The buttons are the third tour step's target.
+ * Fixed 64dp header: M-logo + `Meta` / `سرورها` on the right, and on
+ * the LEFT the decorative (non-interactive) person avatar with the
+ * two header buttons (ping-all + list refresh) immediately beside
+ * it — Arshia 2026-12-11: the buttons used to sit centred in the
+ * top bar, far from the avatar. The buttons are the third tour
+ * step's target ([TourAnchor.HEADER_BUTTONS] reports its real
+ * bounds, so the ring follows the move automatically).
  */
 @Composable
 private fun ServersHeader(
@@ -237,10 +239,14 @@ private fun ServersHeader(
                 )
             }
         }
-        // Middle gap: ping-all + refresh. While a ping-all run is in
-        // flight the ping button shows a spinner instead of its icon,
-        // is disabled (a second tap does nothing), and the live
-        // `n/m` count sits under the buttons.
+        // The middle gap is empty now: the spacer pushes the buttons
+        // + avatar group to the far left (end in RTL), buttons
+        // immediately beside the avatar.
+        Spacer(Modifier.weight(1f))
+        // Ping-all + refresh. While a ping-all run is in flight the
+        // ping button shows a spinner instead of its icon, is
+        // disabled (a second tap does nothing), and the live `n/m`
+        // count sits under the buttons.
         Column(
             modifier = Modifier.tourAnchor(TourAnchor.HEADER_BUTTONS),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -286,6 +292,7 @@ private fun ServersHeader(
                 )
             }
         }
+        Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
                 .size(36.dp)
@@ -353,6 +360,9 @@ private fun ServersList(state: ServersUiState, viewModel: ServersViewModel) {
             FeaturedCard(
                 suggested = suggested,
                 country = suggestedCountry,
+                // The suggested server's measured ping (null = not
+                // measured yet: nothing shown, never a fake number).
+                pingMs = suggested?.let { state.pings[it.id] },
                 onConnect = { suggested?.let { viewModel.connectToServer(it.id) } },
             )
         }
@@ -775,12 +785,15 @@ private fun AdSlotCard(slot: AdSlot) {
 /**
  * Featured card: the panel's suggested server. Subtitle is effectively
  * always «پیشنهاد رسمی متا» — the panel never sends a label
- * (SPEC §9.5). No servers → the honest empty state.
+ * (SPEC §9.5). No servers → the honest empty state. [pingMs] is the
+ * server's measured ping (from [ServersUiState.pings], filled by
+ * ping-all / select / smart-connect); null shows nothing.
  */
 @Composable
 private fun FeaturedCard(
     suggested: ServerLeaf?,
     country: ServerCountry?,
+    pingMs: Long?,
     onConnect: () -> Unit,
 ) {
     Surface(
@@ -840,6 +853,20 @@ private fun FeaturedCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                    if (pingMs != null) {
+                        // Measured ping only — never a fake number.
+                        // LTR isolate so «۴۲ms» orders correctly in
+                        // RTL text; same 11sp semibold as the rows.
+                        Text(
+                            text = "\u2066${faNum(pingMs)}ms\u2069",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
                 Button(
                     onClick = onConnect,
