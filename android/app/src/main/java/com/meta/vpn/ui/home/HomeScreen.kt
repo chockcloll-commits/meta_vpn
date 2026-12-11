@@ -183,12 +183,19 @@ fun HomeScreen(
                 // no server loaded): tighten the vertical gaps and
                 // compact the error card so the whole card + button fit
                 // above the nav, as in round 37. 393dp/411dp and every
-                // other state keep the exact current spacing; the stat
-                // cards and the server card are never shrunk.
+                // other state keep the exact current spacing.
+                //
+                // Issue A (2026-12-11, Arshia: «جمع و جور ترش کن»):
+                // the stat cards + server card themselves are now
+                // compact at EVERY width (smaller padding, tighter
+                // gaps, smaller flag tile) — see StatCard and
+                // SelectedServerSection. The extra `compact` tightening
+                // below still applies on top in the narrow error state,
+                // so the e12a14e Retry-button fix is preserved.
                 val narrow = LocalConfiguration.current.screenWidthDp < 380
                 val errorState = ui.serversLoadError && ui.selectedServer == null
                 val compact = narrow && errorState
-                Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
 
                 // 1. Home banner (only when a kind=banner notification is active).
                 // Owned by the Messages agent (`HomeBanner` over the shared
@@ -246,7 +253,7 @@ fun HomeScreen(
                         textAlign = TextAlign.Center,
                     )
                 }
-                Spacer(Modifier.height(if (compact) 10.dp else 24.dp))
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
 
                 // 4. Power button (144dp) with 3 concentric rings (192/240/288dp).
                 PowerButton(
@@ -254,7 +261,7 @@ fun HomeScreen(
                     buttonLabel = copy.buttonLabel,
                     onClick = viewModel::onPowerButton,
                 )
-                Spacer(Modifier.height(if (compact) 10.dp else 24.dp))
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
 
                 // 5. Selected-server section. The speed/ping chip is
                 // collected INSIDE the section (its own StateFlow) so the
@@ -791,7 +798,7 @@ private fun SelectedServerSection(
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
+        Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
         // 2. «سرور انتخابی» label (+ suggested / your-pick tag).
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -817,7 +824,7 @@ private fun SelectedServerSection(
                 }
             }
         }
-        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
         // 3. Server card: flag tile + FULL name + ping chip + chevron.
         // The name wraps onto as many lines as it needs — it is never
         // truncated or squeezed (the old single-row layout clipped it
@@ -878,19 +885,24 @@ private fun SelectedServerSection(
                 }
                 return@Card
             }
+            // Issue A compaction (2026-12-11): card padding 14→10dp,
+            // flag tile 44→40dp, name 15→14sp, ping gap 10→8dp — the
+            // name still wraps onto as many lines as it needs and is
+            // never truncated (gate 1: «انگلیس – England 2 – London»
+            // fits at 360dp).
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
+                    .padding(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Flag tile (44dp, www: gradient tile).
+                    // Flag tile (40dp, www: gradient tile).
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(40.dp)
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
@@ -904,14 +916,14 @@ private fun SelectedServerSection(
                     ) {
                         Text(
                             text = selectedServer?.flag ?: "—",
-                            fontSize = 22.sp,
+                            fontSize = 20.sp,
                             textAlign = TextAlign.Center,
                         )
                     }
                     Text(
                         text = selectedServer?.displayName ?: "سروری در دسترس نیست",
                         style = MaterialTheme.typography.titleMedium,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .weight(1f)
@@ -929,7 +941,7 @@ private fun SelectedServerSection(
                 // nothing was ever measured. Never a fake number.
                 val pingValue = statsValue.ping
                 if (pingValue != null) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(8.dp),
@@ -954,7 +966,9 @@ private fun SelectedServerSection(
     }
 }
 
-/** One large stat card (download / upload): label + big value. */
+/** One large stat card (download / upload): label + big value.
+ * Issue A compaction (2026-12-11): padding 14→10dp, label/value gap
+ * 6→4dp, value 18→16sp — still a big readable number, just less air. */
 @Composable
 private fun StatCard(
     label: String,
@@ -968,17 +982,17 @@ private fun StatCard(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
