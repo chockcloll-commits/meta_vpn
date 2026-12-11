@@ -2,7 +2,6 @@ package com.meta.vpn.ui.tour
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -31,16 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,7 +49,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.messages.toFaDigits
 import com.meta.vpn.ui.navigation.Routes
-import kotlin.math.roundToInt
 
 /**
  * First-run tour overlay (SPEC §2.11).
@@ -136,7 +133,6 @@ fun TourOverlay(
     modifier: Modifier = Modifier,
 ) {
     val step = TOUR_STEPS.getOrNull(stepIndex) ?: return
-    val density = LocalDensity.current
     Box(modifier = modifier.fillMaxSize()) {
         // Dim: consumes every tap (blocks interaction with the screen
         // below) and does nothing with it — a dim tap must NOT finish
@@ -152,6 +148,17 @@ fun TourOverlay(
                 modifier = dimClick.background(Color.Black.copy(alpha = 0.6f)),
             )
         } else {
+            // Highlight ring: drawn in this same Canvas, in PHYSICAL
+            // coordinates, like the spotlight hole — never as a Box
+            // child with Modifier.offset. The old Box version was
+            // placed by its parent at TopStart (= top-right in RTL)
+            // and the offset landed mirrored (ring-left =
+            // width − ringWidth − offsetX), so round 39's step-2 ring
+            // sat over the Meta title instead of the header buttons
+            // while the hole was correct. Canvas coordinates have no
+            // layout direction, so the ring lands exactly on the
+            // target rect in RTL, in both themes, at every step.
+            val ringColor = MaterialTheme.colorScheme.primary
             Canvas(modifier = dimClick) {
                 val dim = Color.Black.copy(alpha = 0.6f)
                 val pad = 8.dp.toPx()
@@ -165,27 +172,24 @@ fun TourOverlay(
                 drawRect(dim, topLeft = Offset(0f, bottom), size = Size(size.width, size.height - bottom))
                 drawRect(dim, topLeft = Offset(0f, top), size = Size(left, bottom - top))
                 drawRect(dim, topLeft = Offset(right, top), size = Size(size.width - right, bottom - top))
-            }
-            // Highlight ring: accent border, 8dp padding around the target.
-            val padPx = with(density) { 8.dp.toPx() }
-            Box(
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (targetBounds.left - padPx).roundToInt(),
-                            (targetBounds.top - padPx).roundToInt(),
-                        )
-                    }
-                    .size(
-                        width = with(density) { (targetBounds.width + padPx * 2).toDp() },
-                        height = with(density) { (targetBounds.height + padPx * 2).toDp() },
-                    )
-                    .border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(12.dp),
+                // Ring: same geometry the old Box border occupied
+                // (2dp stroke, 12dp outer corner radius, 8dp pad
+                // around the target). A Stroke is centred on its
+                // path, so the path is inset by half the stroke and
+                // the radius reduced by the same amount — the ring's
+                // outer edge still sits exactly on the pad rect.
+                val stroke = 2.dp.toPx()
+                drawRoundRect(
+                    color = ringColor,
+                    topLeft = Offset(left + stroke / 2f, top + stroke / 2f),
+                    size = Size(right - left - stroke, bottom - top - stroke),
+                    cornerRadius = CornerRadius(
+                        12.dp.toPx() - stroke / 2f,
+                        12.dp.toPx() - stroke / 2f,
                     ),
-            )
+                    style = Stroke(width = stroke),
+                )
+            }
         }
         // Bottom card: 16dp sides, 96dp above the bottom nav.
         Box(

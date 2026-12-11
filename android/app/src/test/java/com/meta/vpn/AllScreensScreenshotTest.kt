@@ -1104,9 +1104,18 @@ class AllScreensScreenshotTest {
 
     @Test
     fun tour_step0_light() {
+        // Same target as tour_step0_ring: the light step-0 render
+        // must prove its ring too — the old null-bounds version
+        // rendered dim + card only and could not verify the ring
+        // in light (same harness gap as tour-step2-dark).
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
-                TourOverlay(stepIndex = 0, targetBounds = null, onNext = {}, onSkip = {})
+                TourOverlay(
+                    stepIndex = 0,
+                    targetBounds = Rect(20f, 150f, 390f, 210f),
+                    onNext = {},
+                    onSkip = {},
+                )
             }
         }
         capture("tour-step0-light")
@@ -1209,9 +1218,18 @@ class AllScreensScreenshotTest {
 
     @Test
     fun tour_step2_dark() {
+        // Same target as the light step-2 test: the dark render
+        // must prove its ring too. The old null-bounds version
+        // rendered no hole and no ring at all, so dark was never
+        // actually verifiable (round-39 gate gap).
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
-                TourOverlay(stepIndex = 2, targetBounds = null, onNext = {}, onSkip = {})
+                TourOverlay(
+                    stepIndex = 2,
+                    targetBounds = Rect(64f, 12f, 144f, 52f),
+                    onNext = {},
+                    onSkip = {},
+                )
             }
         }
         capture("tour-step2-dark")
