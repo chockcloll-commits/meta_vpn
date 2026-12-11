@@ -297,41 +297,51 @@ open class TunnelBridge(context: Context) {
     }
 
     /**
-     * REAL-connection verification for smart auto-connect (2026-12-10).
+     * REAL-connection verification for smart auto-connect (2026-12-10;
+     * two-way rule hardened 2026-12-11, issue D).
      *
      * The CONNECTED state alone is NOT proof: the service flips to
      * CONNECTED on the first successful stats poll
      * (`MetaVpnService.pollStats` — `queryStatsJSON("proxy")` merely
      * answering), and the fragment bug proved a server can sit at
      * «متصل» with 0 B/s while its proxy never carries a byte. So this
-     * proves traffic actually flows through the tunnel, two ways:
+     * proves traffic actually flows through the tunnel, BOTH ways —
+     * a server with download but no upload (Arshia's report) must
+     * NEVER verify:
      *
-     * 1. **VPN-bound probe (primary).** The app's own traffic bypasses
-     *    the tunnel (`addDisallowedApplication`), so a plain in-app
-     *    HTTP fetch goes DIRECT and proves nothing. Instead the probe
-     *    opens its connection on the VPN [android.net.Network] itself
-     *    (`ConnectivityManager.allNetworks` → the one with
-     *    `TRANSPORT_VPN`, `network.openConnection(...)`) — a socket
-     *    bound to that network is forced onto the TUN interface
-     *    regardless of the disallowed-app bypass, so its packets go
-     *    TUN → Xray → proxy → internet and the 204 must come back the
-     *    same way. Any HTTP 2xx (204 expected) within the probe
-     *    timeout counts. If the OS refuses the bind / no VPN network
-     *    is visible, the probe reports false and the counters decide.
-     * 2. **Proxy counter movement (confirming).** The core's
-     *    `proxy`-outbound totals (`uplinkTotal` / `downlinkTotal`,
-     *    from the same `queryStatsJSON("proxy")`) must move from the
-     *    pre-connect baseline during the window. EITHER direction
-     *    counts — on fragment / dialerProxy chains the DOWNLINK
-     *    counter can stay 0 while data actually flows (known core
-     *    quirk), so downlink alone must never fail a working server;
-     *    the probe above moves the uplink, and background traffic
-     *    from other (non-bypassed) apps moves either.
+     * 1. **VPN-bound probe (primary, decisive).** The app's own
+     *    traffic bypasses the tunnel (`addDisallowedApplication`), so
+     *    a plain in-app HTTP fetch goes DIRECT and proves nothing.
+     *    Instead the probe opens its connection on the VPN
+     *    [android.net.Network] itself (`ConnectivityManager.allNetworks`
+     *    → the one with `TRANSPORT_VPN`, `network.openConnection(...)`)
+     *    — a socket bound to that network is forced onto the TUN
+     *    interface regardless of the disallowed-app bypass, so its
+     *    packets go TUN → Xray → proxy → internet and the 204 must
+     *    come back the same way. A 2xx is two-way proof by
+     *    construction: the request went out AND the response came
+     *    back. Any HTTP 2xx (204 expected) within the probe timeout
+     *    counts. If the OS refuses the bind / no VPN network is
+     *    visible, the probe reports false and the counters decide.
+     * 2. **Proxy counter movement (fallback, both directions).**
+     *    When the probe cannot run, the core's `proxy`-outbound
+     *    totals (`uplinkTotal` / `downlinkTotal`, from the same
+     *    `queryStatsJSON("proxy")`) must BOTH have moved from the
+     *    pre-connect baseline during the window — see
+     *    [trafficFlowsBothWays]. A one-direction move (download-only
+     *    or upload-only) is a one-way server and never verifies: the
+     *    old OR check accepted exactly that, which is how
+     *    auto-connect settled on a download-only server. On fragment
+     *    / dialerProxy chains the DOWNLINK counter can stay 0 while
+     *    data actually flows (known core quirk) — so a stuck
+     *    downlink counter must never FAIL a working server; that case
+     *    is decided by the probe above, not by the counters.
      *
-     * Returns true when the probe answered OR either counter moved
-     * within [timeoutMs]; false when the tunnel drops mid-check, the
-     * baseline is not connected, or nothing moved at all. Open so
-     * tests can script it (see SmartConnectTest).
+     * Returns true when the probe answered, or when BOTH counters
+     * moved within [timeoutMs]; false when the tunnel drops
+     * mid-check, the baseline is not connected, or nothing moved
+     * both ways. Open so tests can script it (see
+     * VerifyTrafficTest).
      */
     open suspend fun verifyTunnelTraffic(timeoutMs: Long = VERIFY_TRAFFIC_WINDOW_MS): Boolean =
         withContext(Dispatchers.IO) {
@@ -342,21 +352,25 @@ open class TunnelBridge(context: Context) {
             while (System.currentTimeMillis() < deadline) {
                 val now = runCatching { getStatus() }.getOrNull() ?: return@withContext false
                 if (!now.isConnected) return@withContext false
-                if (now.uplinkTotal > baseline.uplinkTotal ||
-                    now.downlinkTotal > baseline.downlinkTotal
-                ) {
+                // Two-way counter evidence only: BOTH directions must
+                // have moved since the baseline. A one-direction move
+                // is a one-way server — never proof (issue D).
+                if (trafficFlowsBothWays(baseline, now)) {
                     return@withContext true
                 }
                 if (!probeTried) {
                     probeTried = true
+                    // Decisive: a 2xx through the VPN-bound socket
+                    // proves both directions. Fragment chains: the
+                    // downlink counter may stay 0 while traffic
+                    // flows — the probe, not the counter, decides.
                     if (vpnNetworkProbe()) return@withContext true
                     // The probe itself should have moved the uplink
-                    // counter even if its response was lost — re-read.
+                    // counter even if its response was lost — but an
+                    // uplink-only move is NOT two-way evidence, so
+                    // the re-read still needs BOTH directions.
                     val after = runCatching { getStatus() }.getOrNull()
-                    if (after != null &&
-                        (after.uplinkTotal > baseline.uplinkTotal ||
-                            after.downlinkTotal > baseline.downlinkTotal)
-                    ) {
+                    if (after != null && trafficFlowsBothWays(baseline, after)) {
                         return@withContext true
                     }
                 }
@@ -370,9 +384,10 @@ open class TunnelBridge(context: Context) {
      * [verifyTunnelTraffic]): `generate_204` is the standard
      * captive-portal probe — 0-byte body, 204 on success. Returns
      * false (not an exception) on any failure, so the caller falls
-     * back to the traffic counters.
+     * back to the traffic counters. Protected-open so tests can
+     * script the probe result without a real VPN network.
      */
-    private fun vpnNetworkProbe(): Boolean {
+    protected open fun vpnNetworkProbe(): Boolean {
         return try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
                 as? ConnectivityManager ?: return false
@@ -565,6 +580,22 @@ open class TunnelBridge(context: Context) {
         private const val PROBE_TIMEOUT_MS = 5_000L
     }
 }
+
+/**
+ * Two-way traffic evidence from the proxy counters (issue D,
+ * 2026-12-11): BOTH the uplink and the downlink total must have
+ * grown since [baseline]. A one-direction move is a one-way server
+ * (download-only or upload-only) and is NEVER proof of a working
+ * connection — the old OR check accepted exactly that, which is how
+ * auto-connect settled on a server with download but no upload.
+ * Pure logic, unit-tested on the host JVM (VerifyTrafficTest).
+ */
+internal fun trafficFlowsBothWays(
+    baseline: TunnelBridge.VpnStatus,
+    now: TunnelBridge.VpnStatus,
+): Boolean =
+    now.uplinkTotal > baseline.uplinkTotal &&
+        now.downlinkTotal > baseline.downlinkTotal
 
 /**
  * One network interface, as seen for ping binding. Plain data instead

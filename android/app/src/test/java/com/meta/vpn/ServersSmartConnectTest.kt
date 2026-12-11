@@ -1,6 +1,8 @@
 package com.meta.vpn
 
 import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonPrimitive
 import com.meta.vpn.data.MetaRepository
@@ -27,9 +29,14 @@ import com.meta.vpn.tunnel.TunnelBridge
 import com.meta.vpn.ui.servers.ConnectAttemptResult
 import com.meta.vpn.ui.servers.ServerConnectDelegate
 import com.meta.vpn.ui.servers.ServersEvent
+import com.meta.vpn.ui.servers.ServersScreen
 import com.meta.vpn.ui.servers.ServersViewModel
 import com.meta.vpn.ui.servers.SmartConnectPhase
+import com.meta.vpn.ui.theme.AccentKey
+import com.meta.vpn.ui.theme.MetaTheme
+import com.meta.vpn.ui.theme.ThemeMode
 import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,6 +55,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -76,6 +84,10 @@ import retrofit2.Response
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ServersSmartConnectTest {
+
+    /** Compose rule for the screen-level navigation test (section C). */
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     /** Fake panel service: connect returns a config naming the server. */
     private class FakeService : MetaApiService {
@@ -496,6 +508,50 @@ class ServersSmartConnectTest {
             },
         )
         assertTrue("tunnel left down", h.bridge.disconnectCalls >= 1)
+    }
+
+    // -- C. Smart auto-connect navigation (issue E, 2026-12-11) --------------
+
+    /**
+     * Screen-level navigation test: the VM emitting
+     * `ServersEvent.NavigateHome` is already covered in section B,
+     * but that does not prove the SCREEN acts on it. This renders
+     * the real [ServersScreen] with the real ViewModel and asserts
+     * the `onNavigateHome` callback (wired to `navigateTab(HOME)` in
+     * MetaNavHost) fires when a smart run verifies a server.
+     *
+     * Note the manual row tap navigates IMMEDIATELY (the event is
+     * emitted before the connect starts), while smart connect only
+     * navigates on verified success — so this test scripts the
+     * verification to pass and asserts the callback still fires.
+     */
+    @Test
+    fun smartConnectSuccess_navigatesHomeThroughTheScreen() {
+        val h = harness(FakeService())
+        h.bridge.pingMsById = mapOf(
+            "601" to 120L, "602" to 90L, "603" to 42L,
+            "604" to 200L, "605" to 15L, "606" to 33L,
+        )
+        // 605 (lowest ping) verifies on the first try.
+        h.bridge.verifyQueue.addAll(listOf(true))
+        seedCache(h)
+        runBlocking {
+            h.repo.cachedServers().first()
+            h.prefs.lastServerId.first()
+        }
+        val delegate = FakeDelegate()
+        val vm = viewModel(h, delegate.delegate)
+        val navigatedHome = AtomicBoolean(false)
+        composeRule.setContent {
+            MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
+                ServersScreen(viewModel = vm, onNavigateHome = { navigatedHome.set(true) })
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000) { vm.state.value.leaves.size == 6 }
+        vm.smartConnect()
+        composeRule.waitUntil(timeoutMillis = 15_000) { navigatedHome.get() }
+        assertTrue("smart-connect success must navigate Home", navigatedHome.get())
+        assertEquals("lowest-ping server tried first", listOf("605"), delegate.connects)
     }
 
     companion object {
