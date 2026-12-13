@@ -27,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -294,7 +296,9 @@ class HomeServerSwitchTest {
         setupCache(h)
         val vm = loadedVm(h)
         val seen = mutableListOf<HomeConnectionState>()
-        val collectJob = launch { vm.ui.collect { seen += it.connection } }
+        val collectJob = launch {
+            vm.ui.map { it.connection }.distinctUntilChanged().collect { seen += it }
+        }
         try {
             driveConnected(h, vm, "599")
 
@@ -372,7 +376,9 @@ class HomeServerSwitchTest {
         setupCache(h)
         val vm = loadedVm(h)
         val seen = mutableListOf<HomeConnectionState>()
-        val collectJob = launch { vm.ui.collect { seen += it.connection } }
+        val collectJob = launch {
+            vm.ui.map { it.connection }.distinctUntilChanged().collect { seen += it }
+        }
         try {
             // First connect parks in the server-aware wait (no status
             // change yet — the fake service never emits one).

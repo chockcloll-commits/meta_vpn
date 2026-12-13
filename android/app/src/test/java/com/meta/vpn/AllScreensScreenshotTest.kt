@@ -47,7 +47,6 @@ import com.meta.vpn.ui.home.HomeUiState
 import com.meta.vpn.ui.home.HomeViewModel
 import com.meta.vpn.ui.home.SelectedServer
 import com.meta.vpn.ui.home.HomeStats
-import com.meta.vpn.ui.home.formatPingChip
 import com.meta.vpn.ui.home.formatSpeedCompact
 import com.meta.vpn.ui.messages.DialogMessageDialog
 import com.meta.vpn.ui.messages.HomeBannerCard
@@ -314,7 +313,7 @@ class AllScreensScreenshotTest {
             stats = HomeStats(
                 download = formatSpeedCompact(37_500L),
                 upload = formatSpeedCompact(8_400L),
-                ping = formatPingChip(42L),
+                pingMs = 42L,
             ),
         )
         composeRule.setContent {
@@ -346,7 +345,7 @@ class AllScreensScreenshotTest {
             stats = HomeStats(
                 download = formatSpeedCompact(37_500L),
                 upload = formatSpeedCompact(8_400L),
-                ping = formatPingChip(42L),
+                pingMs = 42L,
             ),
         )
         composeRule.setContent {
@@ -434,7 +433,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            stats = HomeStats(ping = formatPingChip(42L)),
+            stats = HomeStats(pingMs = 42L),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.LIGHT, accent = AccentKey.MINT) {
@@ -462,7 +461,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            stats = HomeStats(ping = formatPingChip(42L)),
+            stats = HomeStats(pingMs = 42L),
         )
         composeRule.setContent {
             MetaTheme(themeMode = ThemeMode.DARK, accent = AccentKey.MINT) {
@@ -490,7 +489,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            stats = HomeStats(ping = formatPingChip(42L)),
+            stats = HomeStats(pingMs = 42L),
         )
         val messagesVm = MessagesViewModel(FakeMessages(result = inboxItems()))
         runBlocking { messagesVm.refresh() }
@@ -537,7 +536,7 @@ class AllScreensScreenshotTest {
             stats = HomeStats(
                 download = formatSpeedCompact(37_500L),
                 upload = formatSpeedCompact(8_400L),
-                ping = formatPingChip(42L),
+                pingMs = 42L,
             ),
         )
         composeRule.setContent {
@@ -569,7 +568,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            stats = HomeStats(ping = formatPingChip(42L)),
+            stats = HomeStats(pingMs = 42L),
         )
         val expiry = java.time.LocalDate.now().plusDays(2).toString()
         val profile = MutableStateFlow<AuthUser?>(AuthUser(username = "app_test", expiryDate = expiry))
@@ -602,7 +601,7 @@ class AllScreensScreenshotTest {
                 serversLoading = false,
             ),
             timer = "۰۰:۰۰:۰۰",
-            stats = HomeStats(ping = formatPingChip(42L)),
+            stats = HomeStats(pingMs = 42L),
         )
         val expiry = java.time.LocalDate.now().plusDays(30).toString()
         val profile = MutableStateFlow<AuthUser?>(AuthUser(username = "app_test", expiryDate = expiry))

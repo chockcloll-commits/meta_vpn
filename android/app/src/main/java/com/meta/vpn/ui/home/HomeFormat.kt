@@ -48,11 +48,17 @@ fun formatSpeedCompact(bytesPerSec: Long): String {
 fun formatSpeedPair(downBytesPerSec: Long, upBytesPerSec: Long): String =
     "↓ ${formatSpeedCompact(downBytesPerSec)} ↑ ${formatSpeedCompact(upBytesPerSec)}"
 
-/** Measured ping while disconnected: `{ms}ms`, Persian digits. */
-fun formatPing(ms: Long): String = "${toFa(ms)}ms"
+/** Measured ping line under a server name: `160ms`, Latin digits
+ * (Arshia's reference 2026-12-13 — no «پینگ» word). */
+fun formatPingLine(ms: Long): String = "${ms}ms"
 
-/** Ping chip text on the Home server card: `پینگ ۴۲ms`. */
-fun formatPingChip(ms: Long): String = "پینگ ${formatPing(ms)}"
+/** Signal bars (1..4) for a measured ping: lower is better. */
+fun pingBars(ms: Long): Int = when {
+    ms <= 100 -> 4
+    ms <= 200 -> 3
+    ms <= 350 -> 2
+    else -> 1
+}
 
 /**
  * Days from [today] until the subscription [expiryDate] (panel

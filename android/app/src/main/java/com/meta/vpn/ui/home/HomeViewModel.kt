@@ -62,13 +62,13 @@ data class SelectedServer(
 /**
  * Home stat cards + ping chip (see [HomeViewModel.refreshStats]):
  * formatted download / upload speeds, or null while not connected
- * (the card shows «—»); [ping] is the `پینگ …ms` chip text, or null
- * when the selected server's ping was never measured.
+ * (the card shows «—»); [pingMs] is the selected server's measured
+ * ping, or null when it was never measured.
  */
 data class HomeStats(
     val download: String? = null,
     val upload: String? = null,
-    val ping: String? = null,
+    val pingMs: Long? = null,
 )
 
 data class HomeUiState(
@@ -374,9 +374,8 @@ class HomeViewModel(
     /** Chip: live speed pair while connected, measured ping while disconnected, else hidden. */
     private fun refreshStats() {
         val state = _ui.value
-        val ping = state.selectedServer
+        val pingMs = state.selectedServer
             ?.let { pingByServer[it.id] }
-            ?.let(::formatPingChip)
         // Stat cards + ping chip: live download / upload speeds while
         // connected, «—» otherwise; the ping chip shows the selected
         // server's measured ping whenever one exists (connected or
@@ -387,10 +386,10 @@ class HomeViewModel(
             HomeConnectionState.CONNECTED -> HomeStats(
                 download = formatSpeedCompact(lastDownBytesPerSec),
                 upload = formatSpeedCompact(lastUpBytesPerSec),
-                ping = ping,
+                pingMs = pingMs,
             )
             HomeConnectionState.DISCONNECTED,
-            HomeConnectionState.CONNECTING -> HomeStats(download = null, upload = null, ping = ping)
+            HomeConnectionState.CONNECTING -> HomeStats(download = null, upload = null, pingMs = pingMs)
         }
     }
 

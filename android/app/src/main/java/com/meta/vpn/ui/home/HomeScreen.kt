@@ -72,6 +72,7 @@ import androidx.navigation.compose.composable
 import com.meta.vpn.data.api.AuthUser
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
+import com.meta.vpn.ui.common.PingLine
 import com.meta.vpn.ui.messages.HomeBanner
 import com.meta.vpn.ui.messages.MessagesViewModel
 import com.meta.vpn.ui.navigation.Routes
@@ -936,30 +937,19 @@ private fun SelectedServerSection(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                // Ping chip: the measured ping only — shown whenever a
+                // Ping line under the name (Arshia's reference
+                // 2026-12-13): signal bars + `160ms` in accent, no
+                // chip. Measured ping only — shown whenever a
                 // measurement exists (connected or not), hidden when
                 // nothing was ever measured. Never a fake number.
-                val pingValue = statsValue.ping
-                if (pingValue != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.10f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                        ),
-                    ) {
-                        Text(
-                            text = pingValue,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
+                // Start padding aligns it under the name column
+                // (40dp flag tile + 12dp gap).
+                val pingMs = statsValue.pingMs
+                if (pingMs != null) {
+                    PingLine(
+                        pingMs = pingMs,
+                        modifier = Modifier.padding(start = 52.dp, top = 2.dp),
+                    )
                 }
             }
         }

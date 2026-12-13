@@ -1,7 +1,8 @@
 package com.meta.vpn
 
 import com.meta.vpn.ui.home.connectErrorMessage
-import com.meta.vpn.ui.home.formatPing
+import com.meta.vpn.ui.home.formatPingLine
+import com.meta.vpn.ui.home.pingBars
 import com.meta.vpn.ui.home.formatSpeedCompact
 import com.meta.vpn.ui.home.formatSpeedPair
 import com.meta.vpn.ui.home.formatTimer
@@ -53,9 +54,18 @@ class LoginHomeTest {
     }
 
     @Test
-    fun formatPing_persianDigitsWithMsSuffix() {
-        assertEquals("۴۲ms", formatPing(42))
-        assertEquals("۱ms", formatPing(1))
+    fun formatPingLine_latinDigitsWithMsSuffix() {
+        assertEquals("42ms", formatPingLine(42))
+        assertEquals("160ms", formatPingLine(160))
+    }
+
+    @Test
+    fun pingBars_reflectsMeasuredQuality() {
+        assertEquals(4, pingBars(42))
+        assertEquals(4, pingBars(100))
+        assertEquals(3, pingBars(160))
+        assertEquals(2, pingBars(300))
+        assertEquals(1, pingBars(900))
     }
 
     @Test

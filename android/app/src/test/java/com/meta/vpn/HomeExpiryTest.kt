@@ -2,7 +2,7 @@ package com.meta.vpn
 
 import com.meta.vpn.ui.home.daysUntilExpiry
 import com.meta.vpn.ui.home.expiryBannerText
-import com.meta.vpn.ui.home.formatPingChip
+import com.meta.vpn.ui.home.formatPingLine
 import com.meta.vpn.ui.home.shouldShowExpiryBanner
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -103,10 +103,10 @@ class HomeExpiryTest {
         assertEquals("اشتراکت تموم شده", expiryBannerText(-1))
     }
 
-    // -- Ping chip ---------------------------------------------------------------
+    // -- Ping line ---------------------------------------------------------------
 
     @Test
-    fun pingChip_hasPersianDigitsAndLabel() {
-        assertEquals("پینگ ۴۲ms", formatPingChip(42L))
+    fun pingLine_hasLatinDigitsNoLabel() {
+        assertEquals("42ms", formatPingLine(42L))
     }
 }

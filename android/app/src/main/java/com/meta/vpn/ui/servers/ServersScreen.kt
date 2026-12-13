@@ -77,6 +77,7 @@ import com.meta.vpn.data.ServerLeaf
 import com.meta.vpn.data.api.AdSlot
 import com.meta.vpn.di.AppContainer
 import com.meta.vpn.ui.MLogo
+import com.meta.vpn.ui.common.PingLine
 import com.meta.vpn.ui.home.HomeViewModel
 import com.meta.vpn.ui.tour.TourAnchor
 import com.meta.vpn.ui.tour.tourAnchor
@@ -855,16 +856,11 @@ private fun FeaturedCard(
                     )
                     if (pingMs != null) {
                         // Measured ping only — never a fake number.
-                        // LTR isolate so «۴۲ms» orders correctly in
-                        // RTL text; same 11sp semibold as the rows.
-                        Text(
-                            text = "\u2066${faNum(pingMs)}ms\u2069",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
+                        // Same bars + `160ms` line as Home/rows.
+                        PingLine(
+                            pingMs = pingMs,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
                     }
                 }
@@ -994,6 +990,16 @@ private fun ServerRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (pingMs != null) {
+                        // Measured ping only — never a fake number.
+                        // Bars + `160ms` under the name, same style
+                        // as the Home card (Arshia 2026-12-13).
+                        PingLine(
+                            pingMs = pingMs,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1006,20 +1012,6 @@ private fun ServerRow(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                         ),
                         color = colors.primary,
-                        modifier = Modifier.padding(end = 8.dp),
-                    )
-                }
-                if (pingMs != null) {
-                    // Measured ping only — never a fake number. LTR
-                    // isolate so «۴۲ms» orders correctly in RTL text.
-                    // www: 11sp semibold.
-                    Text(
-                        text = "\u2066${faNum(pingMs)}ms\u2069",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        ),
-                        color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                 }
