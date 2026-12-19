@@ -354,7 +354,28 @@ jobs:
       - name: Run unit tests (ConfigTranslator)
         # Host-JVM JUnit: decrypt round-trip, Xray/URI translation for the
         # 4 protocols (vless/vmess/trojan/shadowsocks), routing rules.
-        run: cd android && unset ANDROID_SDK_ROOT && ./gradlew testDebugUnitTest --stacktrace
+        # On failure, print the failing test names as ::error annotations
+        # (2026-12-19: two red runs gave only "exit code 1" in
+        # annotations, logs need sign-in, API rate-limited — the failing
+        # test must be visible without either).
+        run: |
+          cd android && unset ANDROID_SDK_ROOT
+          if ! ./gradlew testDebugUnitTest --stacktrace; then
+            python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          found = False
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              root = ET.parse(f).getroot()
+              for tc in root.iter('testcase'):
+                  for bad in list(tc.iter('failure')) + list(tc.iter('error')):
+                      found = True
+                      msg = (bad.get('message') or bad.text or '')[:500].replace('\n', ' ')
+                      print(f"::error::FAILED {tc.get('classname')}.{tc.get('name')}: {msg}")
+          if not found:
+              print('::error::testDebugUnitTest failed with no test-case failures (compile/infra?)')
+          PY
+            exit 1
+          fi
 
       - name: Upload Compose screenshots (visual gate)
         # The screenshot tests (LoginHomeScreenshotTest,
