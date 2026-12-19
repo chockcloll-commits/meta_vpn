@@ -88,8 +88,8 @@ func TestNewXrayPointFailsWithoutAssetPath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected NewXrayPoint to fail without an asset path, it succeeded")
 	}
-	if !strings.Contains(err.Error(), "geosite.dat") {
-		t.Fatalf("expected a geosite.dat failure, got: %v", err)
+	if !strings.Contains(err.Error(), "geosite.dat") && !strings.Contains(err.Error(), "geoip.dat") {
+		t.Fatalf("expected a geodata .dat failure, got: %v", err)
 	}
 }
 
@@ -125,8 +125,12 @@ func TestLoadJSONConfigResolvesGeositeViaAssetEnv(t *testing.T) {
 	}
 	if _, err := serial.LoadJSONConfig(strings.NewReader(cfg)); err == nil {
 		t.Fatal("LoadJSONConfig without asset env succeeded, expected geosite.dat failure")
-	} else if !strings.Contains(err.Error(), "geosite.dat") {
-		t.Fatalf("expected a geosite.dat failure, got: %v", err)
+	} else if !strings.Contains(err.Error(), "geosite.dat") && !strings.Contains(err.Error(), "geoip.dat") {
+		// Either geodata file may be hit first: the config carries both
+		// ip:["geoip:ir"] and domain:["geosite:category-ir"] rules
+		// (2026-12-19: bare "geoip"/"geosite" keys are not routing
+		// fields and were silently dropped by the parser before).
+		t.Fatalf("expected a geodata .dat failure, got: %v", err)
 	}
 }
 

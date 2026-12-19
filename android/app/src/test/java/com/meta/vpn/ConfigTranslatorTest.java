@@ -793,10 +793,12 @@ public class ConfigTranslatorTest {
     }
 
     private static void assertRuleHasEffectiveField(JSONObject rule, int index) {
+        // Exactly infra/conf parseFieldRule's keys; geoip/geosite are
+        // not routing fields and must not count as effective.
         String[] fields = {"domain", "domains", "ip", "port", "network",
                 "source", "sourceIP", "sourcePort", "user", "inboundTag",
                 "protocol", "attrs", "localIP", "localPort", "process",
-                "localOS", "geoip", "geosite", "vlessRoute"};
+                "vlessRoute"};
         for (String f : fields) {
             if (!rule.has(f)) {
                 continue;
@@ -833,17 +835,30 @@ public class ConfigTranslatorTest {
                     "trojan://synthetic-pass@" + HOST + ":443?sni=example.test", opts, TUN_FD);
             JSONObject cfg = new JSONObject(out);
             JSONArray rules = cfg.getJSONObject("routing").getJSONArray("rules");
-            boolean foundGeo = false;
+            // Separate rules per matcher: Xray ANDs fields within one
+            // rule, so a combined domain+geoip+geosite rule would only
+            // match traffic satisfying all three (2026-12-19 fix).
+            boolean foundGeoip = false;
+            boolean foundGeosite = false;
             for (int i = 0; i < rules.length(); i++) {
                 JSONObject r = rules.getJSONObject(i);
-                if ("direct".equals(r.optString("outboundTag"))
-                        && r.has("geoip") && r.has("geosite")) {
-                    assertEquals("ir", r.getJSONArray("geoip").getString(0));
-                    assertEquals("category-ir", r.getJSONArray("geosite").getString(0));
-                    foundGeo = true;
+                // "geoip"/"geosite" are not routing fields in xray-core;
+                // the parser drops them silently. Real forms:
+                // ip:["geoip:ir"], domain:["geosite:category-ir"].
+                assertFalse("geoip is not a routing field", r.has("geoip"));
+                assertFalse("geosite is not a routing field", r.has("geosite"));
+                if ("direct".equals(r.optString("outboundTag")) && r.has("ip")
+                        && r.getJSONArray("ip").toString().contains("geoip:ir")) {
+                    foundGeoip = true;
+                }
+                if ("direct".equals(r.optString("outboundTag")) && r.has("domain")
+                        && r.getJSONArray("domain").toString()
+                                .contains("geosite:category-ir")) {
+                    foundGeosite = true;
                 }
             }
-            assertTrue("geodata present must add geoip:ir + geosite:category-ir to the .ir rule", foundGeo);
+            assertTrue("geodata present must add a geoip:ir direct rule", foundGeoip);
+            assertTrue("geodata present must add a geosite:category-ir direct rule", foundGeosite);
             // The localhost DNS server for .ir domains must be present too.
             JSONObject dns = cfg.getJSONObject("dns");
             JSONObject localDns = dns.getJSONArray("servers").getJSONObject(0);
@@ -863,8 +878,8 @@ public class ConfigTranslatorTest {
         String out = ConfigTranslator.toXrayConfig(
                 "trojan://synthetic-pass@" + HOST + ":443?sni=example.test", opts, TUN_FD);
         assertTrue("suffix rule must still exist without geodata", out.contains("domain:ir"));
-        assertFalse("no geoip rule without geoip.dat", out.contains("\"geoip\""));
-        assertFalse("no geosite rule without geosite.dat", out.contains("\"geosite\""));
+        assertFalse("no geoip rule without geoip.dat", out.contains("geoip:"));
+        assertFalse("no geosite rule without geosite.dat", out.contains("geosite:"));
         JSONObject cfg = new JSONObject(out);
         // The localhost DNS entry still covers .ir by suffix.
         JSONObject localDns = cfg.getJSONObject("dns").getJSONArray("servers").getJSONObject(0);
@@ -1187,7 +1202,9 @@ public class ConfigTranslatorTest {
         JSONObject tun = cfg.getJSONArray("inbounds").getJSONObject(0);
         assertEquals("tun", tun.getString("protocol"));
         assertEquals("tun-in", tun.getString("tag"));
-        assertEquals(1500, tun.getJSONObject("settings").getInt("mtu"));
+        // 1280: 1500 black-holed large packets under proxy encapsulation
+        // (2026-12-19 "only Telegram works").
+        assertEquals(1280, tun.getJSONObject("settings").getInt("mtu"));
         // Regression: an empty tun name makes Xray enumerate system
         // interfaces (net.Interfaces -> netlink), which the Android app
         // sandbox denies — connect failed on the owner's phone with
@@ -1198,11 +1215,20 @@ public class ConfigTranslatorTest {
         JSONArray destOverride = tun.getJSONObject("sniffing").getJSONArray("destOverride");
         assertEquals("http", destOverride.getString(0));
         assertEquals("tls", destOverride.getString(1));
+        assertEquals("quic", destOverride.getString(2));
         // The TUN fd is NOT in the JSON (it travels via the environment).
         assertFalse("tun inbound must not carry an fd", tun.toString().contains("\"fd\""));
 
         JSONObject dns = cfg.getJSONObject("dns");
-        assertEquals("1.1.1.1", dns.getJSONArray("servers").getString(0));
+        // Public resolvers are tagged so routing sends the DNS module's
+        // queries through the proxy (2026-12-19: direct UDP/53 from the
+        // app process is poisoned/blocked; only Telegram worked).
+        JSONObject resolver0 = dns.getJSONArray("servers").getJSONObject(0);
+        assertEquals("1.1.1.1", resolver0.getString("address"));
+        assertEquals(ConfigTranslator.DNS_PROXY_TAG, resolver0.getString("tag"));
+        JSONObject resolver1 = dns.getJSONArray("servers").getJSONObject(1);
+        assertEquals("8.8.8.8", resolver1.getString("address"));
+        assertEquals(ConfigTranslator.DNS_PROXY_TAG, resolver1.getString("tag"));
         assertEquals("UseIPv4", dns.getString("queryStrategy"));
 
         // Stats + policy: level-0 user stats AND system outbound stats.
@@ -1223,12 +1249,18 @@ public class ConfigTranslatorTest {
         assertEquals("blackhole", findOutbound(cfg, "block").getString("protocol"));
         assertEquals("dns", findOutbound(cfg, "dns").getString("protocol"));
 
-        // Routing: port-53 -> dns first, catch-all -> proxy last.
+        // Routing: DNS-module queries -> proxy FIRST (before port-53,
+        // or they would loop into the dns outbound), then port-53 ->
+        // dns, catch-all -> proxy last.
         JSONArray rules = cfg.getJSONObject("routing").getJSONArray("rules");
         assertEquals("IPIfNonMatch", cfg.getJSONObject("routing").getString("domainStrategy"));
         JSONObject first = rules.getJSONObject(0);
-        assertEquals("53", first.getString("port"));
-        assertEquals("dns", first.getString("outboundTag"));
+        assertEquals(ConfigTranslator.DNS_PROXY_TAG,
+                first.getJSONArray("inboundTag").getString(0));
+        assertEquals("proxy", first.getString("outboundTag"));
+        JSONObject second = rules.getJSONObject(1);
+        assertEquals("53", second.getString("port"));
+        assertEquals("dns", second.getString("outboundTag"));
         JSONObject last = rules.getJSONObject(rules.length() - 1);
         assertEquals("proxy", last.getString("outboundTag"));
         // No geoip:/geosite: references without geodata files: a geoip

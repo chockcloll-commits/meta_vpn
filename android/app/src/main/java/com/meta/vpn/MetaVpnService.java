@@ -947,7 +947,18 @@ public class MetaVpnService extends VpnService {
         builder.setBlocking(false);
         builder.addAddress("172.19.0.1", 30);
         builder.addRoute("0.0.0.0", 0);
+        // Claim IPv6 too: without a v6 address and ::/0 route, Android
+        // routes IPv6 around the VPN entirely (2026-12-19 full-tunnel
+        // hole — apps preferring v6 bypassed the tunnel and hit
+        // filtering directly; only Telegram fell back to IPv4). DNS
+        // stays IPv4 with queryStrategy UseIPv4, so apps mostly get A
+        // records; literal v6 destinations still enter the tunnel and
+        // the routing catch-all (tcp,udp) covers them.
+        builder.addAddress(ConfigTranslator.TUN_ADDRESS_V6, ConfigTranslator.TUN_PREFIX_V6);
+        builder.addRoute("::", 0);
         builder.addDnsServer(ConfigTranslator.TUN_DNS);
+        // allowBypass deliberately never called: no app may opt out of
+        // the tunnel except the explicit split-bypass list below.
         // Never route our own app through the tunnel (loop prevention,
         // belt-and-braces alongside protect()).
         builder.addDisallowedApplication(getPackageName());

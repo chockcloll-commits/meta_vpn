@@ -122,7 +122,24 @@ public final class ConfigTranslator {
     public static final String PROXY_TAG = "proxy";
     public static final String TUN_ADDRESS = "172.19.0.1/30";
     public static final String TUN_DNS = "172.19.0.2";
-    public static final int TUN_MTU = 1500;
+    // IPv6 ULA address for the TUN. Without a v6 address + ::/0 route,
+    // Android sends IPv6 traffic around the VPN entirely (full-tunnel
+    // hole found 2026-12-19: only Telegram, which falls back to IPv4,
+    // worked). The address itself is never routed anywhere; it exists
+    // so the interface can claim the v6 default route.
+    public static final String TUN_ADDRESS_V6 = "fdfe:dcba:9876::1";
+    public static final int TUN_PREFIX_V6 = 126;
+    // 1280, not 1500: the TUN payload still gets proxy encapsulation on
+    // top, and a 1500 MTU black-holes large packets (TLS handshakes) on
+    // mobile networks while small packets (Telegram) pass — one of the
+    // 2026-12-19 "only Telegram works" causes.
+    public static final int TUN_MTU = 1280;
+    // Inbound tag stamped on DNS-module queries to the public resolvers
+    // (Xray nameserver "tag" -> session inbound tag). A routing rule
+    // sends that tag to the proxy outbound, so name resolution travels
+    // INSIDE the tunnel instead of direct UDP/53 from the app process,
+    // which is poisoned/blocked on Iranian networks.
+    public static final String DNS_PROXY_TAG = "dns-proxy";
     // Fixed tun inbound name. Xray invents a "utun<N>" name when this is
     // empty by enumerating system interfaces (net.Interfaces() -> netlink),
     // which the Android app sandbox denies (EPERM) — the exact failure
@@ -1269,11 +1286,22 @@ public final class ConfigTranslator {
             policy.put("system", system);
             config.put("policy", policy);
 
-            // --- DNS: plain public resolvers. (The previous core used DoH
-            // through the proxy; Xray's dns servers here are reached
-            // directly — a known tradeoff, see the service log.)
+            // --- DNS: public resolvers reached THROUGH the proxy.
+            // Each server carries DNS_PROXY_TAG; Xray stamps that tag as
+            // the inbound tag of the DNS module's own queries, and the
+            // first routing rule sends that tag to the proxy outbound.
+            // Before 2026-12-19 these were bare strings, so queries left
+            // the app process directly (the app is excluded from its own
+            // TUN) as UDP/53 to 1.1.1.1/8.8.8.8 — poisoned/blocked on
+            // Iranian networks, so apps could not resolve anything and
+            // only Telegram (hardcoded DC IPs, no DNS) worked.
+            // No bootstrap loop: the proxy outbound dials its server
+            // with the system resolver of the excluded app process
+            // (underlying network), never through this DNS module —
+            // nothing here sets sockopt.domainStrategy to UseIP.
             // Iranian domains resolve via the system DNS when direct-ir
-            // is on, so their answers stay correct.
+            // is on, so their answers stay correct; that server is
+            // deliberately untagged (local resolver, direct).
             JSONObject dns = new JSONObject();
             JSONArray dnsServers = new JSONArray();
             if (options.directIr) {
@@ -1287,8 +1315,12 @@ public final class ConfigTranslator {
                 localDns.put("domains", domains);
                 dnsServers.put(localDns);
             }
-            dnsServers.put("1.1.1.1");
-            dnsServers.put("8.8.8.8");
+            for (String resolver : new String[] {"1.1.1.1", "8.8.8.8"}) {
+                JSONObject server = new JSONObject();
+                server.put("address", resolver);
+                server.put("tag", DNS_PROXY_TAG);
+                dnsServers.put(server);
+            }
             dns.put("servers", dnsServers);
             dns.put("queryStrategy", "UseIPv4");
             config.put("dns", dns);
@@ -1311,7 +1343,10 @@ public final class ConfigTranslator {
             tun.put("settings", tunSettings);
             JSONObject sniffing = new JSONObject();
             sniffing.put("enabled", true);
-            sniffing.put("destOverride", new JSONArray(Arrays.asList("http", "tls")));
+            // "quic" included so HTTP/3 (UDP/443) hostnames are visible
+            // to domain routing (ad-block / direct-ir) too; supported by
+            // the pinned core's SniffingConfig.Build.
+            sniffing.put("destOverride", new JSONArray(Arrays.asList("http", "tls", "quic")));
             tun.put("sniffing", sniffing);
             JSONArray inbounds = new JSONArray();
             inbounds.put(tun);
@@ -1374,6 +1409,15 @@ public final class ConfigTranslator {
             JSONObject routing = new JSONObject();
             routing.put("domainStrategy", "IPIfNonMatch");
             JSONArray rules = new JSONArray();
+            // The DNS module's own queries to the public resolvers go
+            // through the proxy. This MUST precede the port-53 rule:
+            // those queries are also port 53, and matching the dns
+            // outbound first would loop them back into the DNS module.
+            JSONObject dnsProxyRule = new JSONObject();
+            dnsProxyRule.put("type", "field");
+            dnsProxyRule.put("inboundTag", new JSONArray(Arrays.asList(DNS_PROXY_TAG)));
+            dnsProxyRule.put("outboundTag", PROXY_TAG);
+            rules.put(dnsProxyRule);
             // DNS requests (port 53 from the TUN) go to the dns outbound.
             JSONObject dnsRule = new JSONObject();
             dnsRule.put("type", "field");
@@ -1406,23 +1450,40 @@ public final class ConfigTranslator {
                 rules.put(adRule);
             }
             if (options.directIr) {
-                JSONObject irRule = new JSONObject();
-                irRule.put("type", "field");
+                // Separate rules per matcher: Xray ANDs the fields of a
+                // single field rule (ConditionChan.Apply), so the old
+                // combined domain+geoip+geosite rule only matched traffic
+                // satisfying ALL of them at once — direct-ir effectively
+                // never matched when geodata was present.
                 // ".ir" suffix, always: "domain:ir" matches ir and *.ir.
-                JSONArray domains = new JSONArray();
-                domains.put("domain:ir");
-                irRule.put("domain", domains);
+                JSONObject irDomainRule = new JSONObject();
+                irDomainRule.put("type", "field");
+                irDomainRule.put("domain", new JSONArray(Arrays.asList("domain:ir")));
+                irDomainRule.put("outboundTag", "direct");
+                rules.put(irDomainRule);
                 // Plus geoip:ir / geosite:category-ir when the geodata
-                // files are actually cached — otherwise the .ir suffix
-                // rule above is the whole rule.
+                // files are actually cached.
+                // NOTE: "geoip"/"geosite" are NOT routing-rule fields in
+                // xray-core — infra/conf parseFieldRule has no such keys
+                // and silently drops them (the old combined rule's geo
+                // matchers therefore never existed; only its domain
+                // matcher worked). The real forms are ip:["geoip:ir"]
+                // and domain:["geosite:category-ir"].
                 if (geodataAvailable(options, GEOIP_FILE)) {
-                    irRule.put("geoip", new JSONArray(Arrays.asList("ir")));
+                    JSONObject irGeoipRule = new JSONObject();
+                    irGeoipRule.put("type", "field");
+                    irGeoipRule.put("ip", new JSONArray(Arrays.asList("geoip:ir")));
+                    irGeoipRule.put("outboundTag", "direct");
+                    rules.put(irGeoipRule);
                 }
                 if (geodataAvailable(options, GEOSITE_FILE)) {
-                    irRule.put("geosite", new JSONArray(Arrays.asList("category-ir")));
+                    JSONObject irGeositeRule = new JSONObject();
+                    irGeositeRule.put("type", "field");
+                    irGeositeRule.put("domain",
+                            new JSONArray(Arrays.asList("geosite:category-ir")));
+                    irGeositeRule.put("outboundTag", "direct");
+                    rules.put(irGeositeRule);
                 }
-                irRule.put("outboundTag", "direct");
-                rules.put(irRule);
             }
             // Catch-all: anything unmatched goes through the proxy.
             // "network": "tcp,udp" is REQUIRED, not decoration: xray-core
@@ -1462,13 +1523,16 @@ public final class ConfigTranslator {
      * empty rule impossible at config-build time instead of failing
      * on the phone at instance creation.
      */
+    // Exactly the keys infra/conf parseFieldRule reads. "geoip",
+    // "geosite" and "localOS" are NOT among them — the parser drops
+    // unknown keys silently, so counting them here once let a rule
+    // with no real matcher through to core.New (2026-12-19).
     private static final java.util.Set<String> RULE_MATCH_FIELDS =
             new java.util.HashSet<>(Arrays.asList(
                     "domain", "domains", "ip", "port", "network",
                     "source", "sourceIP", "sourcePort", "user",
                     "inboundTag", "protocol", "attrs", "localIP",
-                    "localPort", "process", "localOS", "geoip",
-                    "geosite", "vlessRoute"));
+                    "localPort", "process", "vlessRoute"));
 
     private static void assertRulesHaveEffectiveFields(JSONArray rules) {
         for (int i = 0; i < rules.length(); i++) {
