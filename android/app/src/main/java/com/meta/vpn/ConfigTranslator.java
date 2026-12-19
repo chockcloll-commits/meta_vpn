@@ -117,7 +117,7 @@ public final class ConfigTranslator {
     public static final String DECRYPT_KEY = "f7(s9dg4yu63/?m#";
 
     /** Panel usage-report endpoint (also used by MetaVpnService). */
-    public static final String USAGE_URL = "https://meta.socialito.shop/meta-api/profile/set-usage";
+    public static final String USAGE_URL = "https://meta-api.zaramoklo.workers.dev/meta-api/profile/set-usage";
 
     public static final String PROXY_TAG = "proxy";
     public static final String TUN_ADDRESS = "172.19.0.1/30";
