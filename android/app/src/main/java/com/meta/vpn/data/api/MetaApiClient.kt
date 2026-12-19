@@ -12,7 +12,11 @@ import retrofit2.converter.gson.GsonConverterFactory
 /**
  * Retrofit client for the Meta panel.
  *
- * API_BASE is UNCHANGED: https://meta.socialito.shop/meta-api.
+ * API_BASE (worker-api branch): https://meta-api.zaramoklo.workers.dev/meta-api
+ * — Cloudflare Worker API, contract-compatible with prod
+ * (https://meta.socialito.shop/meta-api on compose/ui). The /meta-api
+ * path prefix is kept: the Worker normalizes it to its /api routes,
+ * so every relative Retrofit path resolves identically.
  * Auth interceptor: adds `Authorization: Bearer <JWT>` from the stored
  * token to every call except the public GET /api/v2/splash. The token
  * lives in memory here (set on login / session restore) and in
@@ -23,7 +27,7 @@ class MetaApiClient(
     @Suppress("unused") private val prefs: PreferencesStore,
 ) {
     companion object {
-        const val API_BASE = "https://meta.socialito.shop/meta-api/"
+        const val API_BASE = "https://meta-api.zaramoklo.workers.dev/meta-api/"
         const val DEVICE_INFO = "Meta VPN Android 1.0"
     }
 
