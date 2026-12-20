@@ -41,7 +41,7 @@ name: Android APK (debug)
 
 on:
   push:
-    branches: [main, tunnel/native-vpn, compose/ui, worker-api]
+    branches: [main, tunnel/native-vpn, compose/ui, worker-api, worker-api-doh]
   workflow_dispatch:
     inputs:
       build_release:
