@@ -25,11 +25,11 @@ import retrofit2.converter.gson.GsonConverterFactory
  * the in-memory copy so it never blocks on DataStore.
  */
 class MetaApiClient(
-    @Suppress("unused") private val prefs: PreferencesStore,
+    private val prefs: PreferencesStore,
 ) {
     companion object {
         const val API_BASE = ApiConfig.API_BASE
-        const val DEVICE_INFO = "Meta VPN Android 1.2"
+        const val DEVICE_INFO = "Meta VPN Android 1.3"
     }
 
     @Volatile
@@ -59,11 +59,37 @@ class MetaApiClient(
      * path. Outermost interceptor so the replay still passes through
      * the auth interceptor.
      */
+    private val userAgentInterceptor = Interceptor { chain ->
+        chain.proceed(
+            chain.request().newBuilder()
+                .header("User-Agent", ApiUserAgent.VALUE)
+                .build(),
+        )
+    }
+
+    private val cleanIpProber = CleanIpProber()
+
     private val fallbackInterceptor = Interceptor { chain ->
         val request = chain.request()
         try {
             chain.proceed(request)
         } catch (e: IOException) {
+            // Layer 4: clean Cloudflare IP pool probe (2 s/IP, 12 s
+            // cap); winner cached as last_working_cf_ip, retry once
+            // on the same host (ApiDns dials the cached IP first).
+            if (request.url.host == ApiHosts.WORKER_HOST &&
+                ApiHosts.mayReplay(request.method, request.url.encodedPath)
+            ) {
+                val winner = cleanIpProber.findWorking(ApiHosts.WORKER_HOST)
+                if (winner != null) {
+                    prefs.lastWorkingCfIpStore.set(winner)
+                    try {
+                        return@Interceptor chain.proceed(request)
+                    } catch (_: IOException) {
+                        // Fall through to host fallback below.
+                    }
+                }
+            }
             val nextHost = ApiHosts.nextAfter(request.url.host)
             if (nextHost == null ||
                 !ApiHosts.mayReplay(request.method, request.url.encodedPath)
@@ -78,7 +104,7 @@ class MetaApiClient(
     }
 
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
-        .dns(ApiDns())
+        .dns(ApiDns(lastWorkingIp = prefs.lastWorkingCfIpStore))
         // Bug-3 fix (2026-12-09): the client previously relied on
         // OkHttp's 10 s defaults with NO explicit bound anywhere in
         // the app, and the repository retried once — so one stalled
@@ -90,6 +116,7 @@ class MetaApiClient(
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .addInterceptor(fallbackInterceptor)
+        .addInterceptor(userAgentInterceptor)
         .addInterceptor(authInterceptor)
         .apply {
             // Debug-only body logging; release builds stay silent (and

@@ -35,6 +35,7 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 class ApiDns(
     private val systemDns: Dns = Dns.SYSTEM,
     private val dohProviders: List<Dns> = defaultDohProviders(),
+    private val lastWorkingIp: LastWorkingIpStore? = null,
 ) : Dns {
 
     private data class CacheEntry(val addresses: List<InetAddress>, val expiresAtMs: Long)
@@ -45,7 +46,14 @@ class ApiDns(
         if (!needsDoh(hostname)) return systemDns.lookup(hostname)
 
         val now = System.currentTimeMillis()
-        cache[hostname]?.takeIf { it.expiresAtMs > now }?.let { return it.addresses }
+        // Layer 2: cached last_working_cf_ip dialed first (raw IP,
+        // SNI + cert verification stay on the real hostname).
+        val cachedIp = lastWorkingIp?.get()?.let {
+            try { InetAddress.getByName(it) } catch (_: Exception) { null }
+        }
+        cache[hostname]?.takeIf { it.expiresAtMs > now }?.let {
+            return prependCached(cachedIp, it.addresses)
+        }
 
         var lastError: Exception? = null
         for (provider in dohProviders) {
@@ -53,7 +61,7 @@ class ApiDns(
                 val addresses = provider.lookup(hostname).filterNot { isPoisoned(it) }
                 if (addresses.isNotEmpty()) {
                     cache[hostname] = CacheEntry(addresses, now + CACHE_TTL_MS)
-                    return addresses
+                    return prependCached(cachedIp, addresses)
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -67,11 +75,19 @@ class ApiDns(
             lastError = e
             emptyList()
         }
-        if (system.isNotEmpty()) return system
+        if (system.isNotEmpty()) return prependCached(cachedIp, system)
+        if (cachedIp != null) return listOf(cachedIp)
         throw UnknownHostException(hostname).apply { initCause(lastError) }
     }
 
     companion object {
+        fun prependCached(
+            cached: InetAddress?,
+            addresses: List<InetAddress>,
+        ): List<InetAddress> =
+            if (cached == null) addresses
+            else listOf(cached) + addresses.filterNot { it == cached }
+
         private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
         /** Hosts whose plain-DNS answers are poisoned on Iranian networks. */
@@ -93,6 +109,13 @@ class ApiDns(
                 .writeTimeout(4, TimeUnit.SECONDS)
                 .build()
             return listOf(
+                // Alibaba DoH by IP literal (friend's layer 5; often
+                // reachable where 1.1.1.1 is throttled).
+                DnsOverHttps.Builder()
+                    .client(client)
+                    .url("https://223.5.5.5/dns-query".toHttpUrl())
+                    .bootstrapDnsHosts(InetAddress.getByName("223.5.5.5"))
+                    .build(),
                 // Cloudflare DoH by IP literal (cert carries the IP SAN).
                 DnsOverHttps.Builder()
                     .client(client)

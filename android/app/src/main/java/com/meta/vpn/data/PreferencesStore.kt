@@ -71,6 +71,23 @@ class PreferencesStore(private val context: Context) {
 
     private val dataStore get() = context.composeDataStore
 
+    /** Layered-connection cache: last Cloudflare IP that served the
+     *  API (friend's last_working_cf_ip). Sync SharedPreferences —
+     *  read on the OkHttp dial path, must never block on DataStore. */
+    val lastWorkingCfIpStore =
+        object : com.meta.vpn.data.api.LastWorkingIpStore {
+            private val sp get() = context.getSharedPreferences(
+                "meta-vpn-api-net", Context.MODE_PRIVATE,
+            )
+            override fun get(): String? = sp.getString("last_working_cf_ip", null)
+            override fun set(ip: String?) {
+                sp.edit().apply {
+                    if (ip == null) remove("last_working_cf_ip")
+                    else putString("last_working_cf_ip", ip)
+                }.apply()
+            }
+        }
+
     // -- Auth -----------------------------------------------------------
     val token: Flow<String?> get() = dataStore.data.map { it[KEY_TOKEN] }
     suspend fun setToken(token: String?) {
