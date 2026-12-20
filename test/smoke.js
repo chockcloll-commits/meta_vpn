@@ -391,8 +391,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 13. BUG 6 + BUG 7 — disconnected title is dark in light mode; version is 1.0
   const titleCls = document.getElementById('home-title').className;
   check('disconnected title is not white-on-light (bug #6)', titleCls.includes('text-[#131e1a]'), `class: ${titleCls}`);
-  check('version reads ۱.۰ everywhere (bug #7)',
-    [...document.querySelectorAll('.mv-app-version')].every((el) => el.textContent === 'نسخه ۱.۰'));
+  check('version reads ۱.۱ everywhere (bug #7)',
+    [...document.querySelectorAll('.mv-app-version')].every((el) => el.textContent === 'نسخه ۱.۱'));
 
   // 14. WISH 4 — accent picker re-themes and persists
   document.querySelector('[data-nav="settings"]').dispatchEvent(new window.Event('click', { bubbles: true, cancelable: true }));
@@ -832,7 +832,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 21. Panel wiring — real API, no simulation left
   check('API base points at the live Meta panel',
-    appJs.includes("const API_BASE = 'https://meta.socialito.shop/meta-api'"));
+    appJs.includes("const API_BASE = 'https://meta-api.zaramoklo.workers.dev/meta-api'"));
   check('login goes through POST /auth/login (not a local check)',
     appJs.includes("api.request('/auth/login'"));
   check('server list comes from GET /servers',
@@ -1185,13 +1185,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     mockFetch.readPosts.includes(1));
   check('notifications: badge clears after the tap',
     doc7c.getElementById('messages-unread-badge').classList.contains('hidden'));
-  // 25c. Forced update: min_version_code 2 blocks with no dismiss and
-  // the panel's update link; last_version_code 2 alone is dismissible.
-  Object.assign(MOCK_SPLASH, { min_version_code: '2', force_update_version_code: '1', last_version_code: '2', link_update_app: 'https://example.com/meta.apk' });
+  // 25c. Forced update: min_version_code 3 blocks with no dismiss and
+  // the panel's update link; last_version_code 3 alone is dismissible.
+  // (This build is versionCode 2 / 1.1 since the 2026-12-20 final switch.)
+  Object.assign(MOCK_SPLASH, { min_version_code: '3', force_update_version_code: '1', last_version_code: '3', link_update_app: 'https://example.com/meta.apk' });
   const dom8 = freshDom();
   const win8 = dom8.window; const doc8 = win8.document;
   await sleep(150);
-  check('forced update: blocking screen appears when min_version_code > 1',
+  check('forced update: blocking screen appears when min_version_code > 2',
     !doc8.getElementById('update-screen').classList.contains('hidden'));
   check('forced update: no dismiss button in forced mode',
     doc8.getElementById('update-dismiss-btn').classList.contains('hidden'));
@@ -1200,11 +1201,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     && !doc8.getElementById('update-link').classList.contains('hidden'));
   check('forced update: title says اجباری',
     doc8.getElementById('update-title').textContent.includes('اجباری'));
-  Object.assign(MOCK_SPLASH, { min_version_code: '1', force_update_version_code: '1', last_version_code: '2', link_update_app: '' });
+  Object.assign(MOCK_SPLASH, { min_version_code: '1', force_update_version_code: '1', last_version_code: '3', link_update_app: '' });
   const dom9 = freshDom();
   const win9 = dom9.window; const doc9 = win9.document;
   await sleep(150);
-  check('optional update: prompt appears when only last_version_code > 1',
+  check('optional update: prompt appears when only last_version_code > 2',
     !doc9.getElementById('update-screen').classList.contains('hidden'));
   check('optional update: dismiss button is shown',
     !doc9.getElementById('update-dismiss-btn').classList.contains('hidden'));
