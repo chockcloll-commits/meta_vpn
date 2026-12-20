@@ -211,6 +211,9 @@ dependencies {
     implementation 'com.squareup.retrofit2:retrofit:2.11.0'
     implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
     implementation 'com.squareup.okhttp3:logging-interceptor:4.12.0'
+    // DoH resolver for the API host: *.workers.dev plain-DNS answers
+    // are poisoned on Iranian networks (2026-12-20); see ApiDns.kt.
+    implementation 'com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0'
     // FCM directly (no Capacitor PushNotifications bridge in the new UI):
     // Firebase Messaging + google-services.json (already in the repo,
     // Firebase project meta-9387a). Token posts to the same
