@@ -2,6 +2,7 @@ package com.meta.vpn.data.api
 
 import com.google.gson.GsonBuilder
 import com.meta.vpn.data.PreferencesStore
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -47,7 +48,37 @@ class MetaApiClient(
         chain.proceed(builder.build())
     }
 
+    /**
+     * Reachability fallback (2026-12-20): on Iranian networks
+     * `*.workers.dev` is DNS-poisoned and possibly SNI-filtered, so
+     * the Worker host can be unreachable without another VPN even
+     * though the same URL opens in the phone browser (DoH + ECH).
+     * [ApiDns] fixes the DNS half; if the connection still fails,
+     * replayable requests (GETs + login, see [ApiHosts.mayReplay])
+     * are retried once against the fallback host with the identical
+     * path. Outermost interceptor so the replay still passes through
+     * the auth interceptor.
+     */
+    private val fallbackInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        try {
+            chain.proceed(request)
+        } catch (e: IOException) {
+            val nextHost = ApiHosts.nextAfter(request.url.host)
+            if (nextHost == null ||
+                !ApiHosts.mayReplay(request.method, request.url.encodedPath)
+            ) {
+                throw e
+            }
+            val retry = request.newBuilder()
+                .url(request.url.newBuilder().host(nextHost).build())
+                .build()
+            chain.proceed(retry)
+        }
+    }
+
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
+        .dns(ApiDns())
         // Bug-3 fix (2026-12-09): the client previously relied on
         // OkHttp's 10 s defaults with NO explicit bound anywhere in
         // the app, and the repository retried once — so one stalled
@@ -58,6 +89,7 @@ class MetaApiClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .addInterceptor(fallbackInterceptor)
         .addInterceptor(authInterceptor)
         .apply {
             // Debug-only body logging; release builds stay silent (and
