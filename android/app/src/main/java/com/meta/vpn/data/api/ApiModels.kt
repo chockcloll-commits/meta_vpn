@@ -5,7 +5,7 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * Panel API DTOs — same endpoints and wire shapes as www/app.js
- * (API_BASE https://meta-api.zaramoklo.workers.dev/meta-api, Cloudflare Worker).
+ * (API_BASE https://meta.awmeiiir.cv/meta-api, Cloudflare Worker).
  *
  * The panel is loosely typed: version codes arrive as strings ("1"),
  * settings values as booleans / 1 / 0 / "true" / "false", ids as

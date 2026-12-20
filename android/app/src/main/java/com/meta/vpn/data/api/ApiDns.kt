@@ -76,7 +76,8 @@ class ApiDns(
 
         /** Hosts whose plain-DNS answers are poisoned on Iranian networks. */
         fun needsDoh(hostname: String): Boolean =
-            hostname == "workers.dev" || hostname.endsWith(".workers.dev")
+            hostname == "workers.dev" || hostname.endsWith(".workers.dev") ||
+            hostname == "awmeiiir.cv" || hostname.endsWith(".awmeiiir.cv")
 
         /** Iran's DNS-hijack sinkhole address for blocked names. */
         fun isPoisoned(address: InetAddress): Boolean =
@@ -121,8 +122,9 @@ class ApiDns(
  * app self-heals back to the Worker the moment it is reachable again
  * and can never silently stick to the old backend. Production (VPS)
  * is kept only as a last-resort safety net for networks where
- * workers.dev is SNI-filtered despite DoH (phone-tested 2026-12-20,
- * build f2b3e46: app works with no other VPN).
+ * the primary host is filtered despite DoH (DoH build f2b3e46
+ * phone-tested 2026-12-20: app works with no other VPN; primary is
+ * now the custom domain meta.awmeiiir.cv, resolved via DoH too).
  *
  * Why keeping it cannot mask a Worker failure harmfully: replay is
  * limited to GETs + login (see [mayReplay]); connect/config/redeem
@@ -135,7 +137,7 @@ class ApiDns(
  * entry.
  */
 object ApiHosts {
-    const val WORKER_HOST = "meta-api.zaramoklo.workers.dev"
+    const val WORKER_HOST = "meta.awmeiiir.cv"
     const val FALLBACK_HOST = "meta.socialito.shop"
     val ordered: List<String> = listOf(WORKER_HOST, FALLBACK_HOST)
 

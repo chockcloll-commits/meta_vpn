@@ -13,7 +13,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 /**
  * Retrofit client for the Meta panel.
  *
- * API_BASE: https://meta-api.zaramoklo.workers.dev/meta-api
+ * API_BASE: https://meta.awmeiiir.cv/meta-api
  * — Cloudflare Worker API (production since the 2026-12-20 final
  * switch; contract-compatible with the old VPS panel). The /meta-api
  * path prefix is kept: the Worker normalizes it to its /api routes,

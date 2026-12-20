@@ -2,7 +2,7 @@
 /* ============================================================================
    Meta VPN — scaffold app logic
    ----------------------------------------------------------------------------
-   LIVE DATA — wired to the Meta panel API (https://meta-api.zaramoklo.workers.dev/meta-api)
+   LIVE DATA — wired to the Meta panel API (https://meta.awmeiiir.cv/meta-api)
    on 2026-12-09: real username+password login (JWT), real server list,
    real «پیام‌های روز» inbox, real invite-code redeem. The server list is
    EMPTY until Meta gets its own upstream accounts — the UI says so honestly
@@ -17,7 +17,7 @@
    ========================================================================== */
 
 /* ---------- Meta panel API (live) ---------- */
-const API_BASE = 'https://meta-api.zaramoklo.workers.dev/meta-api';
+const API_BASE = 'https://meta.awmeiiir.cv/meta-api';
 
 /* Minimal API client. request() throws { code, status, message } on HTTP
    errors ('network' when the server cannot be reached at all — retried

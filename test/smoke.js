@@ -832,7 +832,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 21. Panel wiring — real API, no simulation left
   check('API base points at the live Meta panel',
-    appJs.includes("const API_BASE = 'https://meta-api.zaramoklo.workers.dev/meta-api'"));
+    appJs.includes("const API_BASE = 'https://meta.awmeiiir.cv/meta-api'"));
   check('login goes through POST /auth/login (not a local check)',
     appJs.includes("api.request('/auth/login'"));
   check('server list comes from GET /servers',

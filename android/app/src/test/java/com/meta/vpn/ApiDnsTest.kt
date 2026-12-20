@@ -29,6 +29,7 @@ class ApiDnsTest {
     fun workersDevHostsNeedDoh() {
         assertTrue(ApiDns.needsDoh("meta-api.zaramoklo.workers.dev"))
         assertTrue(ApiDns.needsDoh("workers.dev"))
+        assertTrue(ApiDns.needsDoh("meta.awmeiiir.cv"))
         assertFalse(ApiDns.needsDoh("meta.socialito.shop"))
         assertFalse(ApiDns.needsDoh("notworkers.dev"))
     }
@@ -45,7 +46,7 @@ class ApiDnsTest {
             systemDns = dnsOf("10.10.34.34"),
             dohProviders = listOf(dnsOf("104.21.56.133", "172.67.152.25")),
         )
-        val result = dns.lookup("meta-api.zaramoklo.workers.dev")
+        val result = dns.lookup("meta.awmeiiir.cv")
         assertEquals(listOf("104.21.56.133", "172.67.152.25"), result.map { it.hostAddress })
     }
 
@@ -55,7 +56,7 @@ class ApiDnsTest {
             systemDns = dnsOf("10.10.34.34"),
             dohProviders = listOf(failingDns, dnsOf("8.8.8.8")),
         )
-        assertEquals("8.8.8.8", dns.lookup("meta-api.zaramoklo.workers.dev")[0].hostAddress)
+        assertEquals("8.8.8.8", dns.lookup("meta.awmeiiir.cv")[0].hostAddress)
     }
 
     @Test
@@ -64,7 +65,7 @@ class ApiDnsTest {
             systemDns = dnsOf("10.10.34.34", "104.21.56.133"),
             dohProviders = listOf(failingDns),
         )
-        val result = dns.lookup("meta-api.zaramoklo.workers.dev")
+        val result = dns.lookup("meta.awmeiiir.cv")
         assertEquals(listOf("104.21.56.133"), result.map { it.hostAddress })
     }
 
@@ -75,7 +76,7 @@ class ApiDnsTest {
             dohProviders = listOf(failingDns),
         )
         try {
-            dns.lookup("meta-api.zaramoklo.workers.dev")
+            dns.lookup("meta.awmeiiir.cv")
             fail("expected UnknownHostException")
         } catch (expected: UnknownHostException) {
             // expected
