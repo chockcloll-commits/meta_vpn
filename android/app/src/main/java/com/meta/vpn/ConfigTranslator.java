@@ -1,5 +1,7 @@
 package com.meta.vpn;
 
+import com.meta.vpn.data.api.ApiConfig;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -116,8 +118,9 @@ public final class ConfigTranslator {
     /** AES-128 key shared with the panel (UTF-8 bytes, 16 chars). */
     public static final String DECRYPT_KEY = "f7(s9dg4yu63/?m#";
 
-    /** Panel usage-report endpoint (also used by MetaVpnService). */
-    public static final String USAGE_URL = "https://meta-api.zaramoklo.workers.dev/meta-api/profile/set-usage";
+    /** Panel usage-report endpoint (also used by MetaVpnService).
+     *  Derived from ApiConfig.API_BASE — the single endpoint constant. */
+    public static final String USAGE_URL = ApiConfig.API_BASE + "profile/set-usage";
 
     public static final String PROXY_TAG = "proxy";
     public static final String TUN_ADDRESS = "172.19.0.1/30";

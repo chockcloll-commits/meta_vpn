@@ -126,11 +126,11 @@ class UpdatePolicyTest {
     @Test
     fun `forced version line uses Persian digits`() {
         assertEquals(
-            "نسخهٔ فعلی: ۱.۰ • حداقل نسخهٔ لازم: ۲",
+            "نسخهٔ فعلی: ۱.۱ • حداقل نسخهٔ لازم: ۲",
             forcedVersionLine(2),
         )
         assertEquals(
-            "نسخهٔ فعلی: ۱.۰ • حداقل نسخهٔ لازم: ?",
+            "نسخهٔ فعلی: ۱.۱ • حداقل نسخهٔ لازم: ?",
             forcedVersionLine(null),
         )
     }

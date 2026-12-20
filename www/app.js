@@ -2,7 +2,7 @@
 /* ============================================================================
    Meta VPN — scaffold app logic
    ----------------------------------------------------------------------------
-   LIVE DATA — wired to the Meta panel API (https://meta.socialito.shop/meta-api)
+   LIVE DATA — wired to the Meta panel API (https://meta-api.zaramoklo.workers.dev/meta-api)
    on 2026-12-09: real username+password login (JWT), real server list,
    real «پیام‌های روز» inbox, real invite-code redeem. The server list is
    EMPTY until Meta gets its own upstream accounts — the UI says so honestly
@@ -17,7 +17,7 @@
    ========================================================================== */
 
 /* ---------- Meta panel API (live) ---------- */
-const API_BASE = 'https://meta.socialito.shop/meta-api';
+const API_BASE = 'https://meta-api.zaramoklo.workers.dev/meta-api';
 
 /* Minimal API client. request() throws { code, status, message } on HTTP
    errors ('network' when the server cannot be reached at all — retried
@@ -185,7 +185,7 @@ async function apiLogin(username, password, force) {
     body: {
       username, password,
       unique_id: api.getDeviceId(),
-      device_info: 'Meta VPN Android 1.0',
+      device_info: 'Meta VPN Android 1.1',
       force: !!force,
     },
   });
@@ -259,7 +259,7 @@ async function apiFetchAds() {
 async function apiPostFcmToken(token) {
   return api.request('/api/v2/fcm-token', {
     method: 'POST',
-    body: { token, device_info: 'Meta VPN Android 1.0' },
+    body: { token, device_info: 'Meta VPN Android 1.1' },
   });
 }
 /* Change password — POST /profile/change-password reads form data

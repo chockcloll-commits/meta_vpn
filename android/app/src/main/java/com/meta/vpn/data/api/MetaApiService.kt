@@ -16,7 +16,7 @@ import retrofit2.http.Path
  *
  * Auth: the OkHttp interceptor in MetaApiClient adds
  * `Authorization: Bearer <JWT>` to every call EXCEPT the public
- * /api/v2/splash. device_info is always 'Meta VPN Android 1.0'.
+ * /api/v2/splash. device_info is always 'Meta VPN Android 1.1'.
  */
 interface MetaApiService {
 
