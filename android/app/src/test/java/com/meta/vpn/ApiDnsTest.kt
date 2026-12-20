@@ -16,9 +16,14 @@ class ApiDnsTest {
 
     private fun addr(ip: String): InetAddress = InetAddress.getByName(ip)
 
-    private fun dnsOf(vararg ips: String): Dns = Dns { ips.map { addr(it) } }
+    private fun dnsOf(vararg ips: String): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = ips.map { addr(it) }
+    }
 
-    private val failingDns = Dns { throw UnknownHostException(it) }
+    private val failingDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            throw UnknownHostException(hostname)
+    }
 
     @Test
     fun workersDevHostsNeedDoh() {
