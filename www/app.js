@@ -185,7 +185,7 @@ async function apiLogin(username, password, force) {
     body: {
       username, password,
       unique_id: api.getDeviceId(),
-      device_info: 'Meta VPN Android 1.1',
+      device_info: 'Meta VPN Android 1.2',
       force: !!force,
     },
   });
@@ -259,7 +259,7 @@ async function apiFetchAds() {
 async function apiPostFcmToken(token) {
   return api.request('/api/v2/fcm-token', {
     method: 'POST',
-    body: { token, device_info: 'Meta VPN Android 1.1' },
+    body: { token, device_info: 'Meta VPN Android 1.2' },
   });
 }
 /* Change password — POST /profile/change-password reads form data
@@ -724,8 +724,8 @@ async function refreshServers() {
 const countryOf = (server) => COUNTRIES.find((c) => c.id === server.country);
 
 /* ---------- app version (single source; shown in Settings/Profile/Login) ---------- */
-const APP_VERSION = '۱.۱'; // package.json 1.1.0 / versionCode 2 / versionName "1.1"
-const APP_VERSION_CODE = 2; // versionCode — compared against the panel's min_version_code (forced update)
+const APP_VERSION = '۱.۲'; // package.json 1.2.0 / versionCode 3 / versionName "1.2"
+const APP_VERSION_CODE = 3; // versionCode — compared against the panel's min_version_code (forced update)
 
 /* ---------- app state ---------- */
 const state = {

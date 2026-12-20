@@ -29,7 +29,7 @@ class MetaApiClient(
 ) {
     companion object {
         const val API_BASE = ApiConfig.API_BASE
-        const val DEVICE_INFO = "Meta VPN Android 1.1"
+        const val DEVICE_INFO = "Meta VPN Android 1.2"
     }
 
     @Volatile
